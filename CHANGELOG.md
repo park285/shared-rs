@@ -2,6 +2,9 @@
 
 ## 미출시
 
+- HTTP/3 종료 정리. `iris_h3::Client::close`는 연결을 닫은 뒤 최대 100 ms 동안 endpoint가 비기를 기다려, 곧바로 끝나는 프로세스(healthprobe 등)도
+  CONNECTION_CLOSE를 보냄. `iris_h3::Server`는 종료 중 GOAWAY를 보낸 연결에 진행 중 요청이 없으면 1초 뒤 연결을 닫아, 닫지 않는 유휴 클라이언트가
+  `drain_timeout`까지 종료를 붙잡지 않음.
 - Rust 규칙 점검 반영. `iris_h3::Error`가 원인 오류를 `source()`로 돌려줘 CA·인증서·키 파일 읽기 실패의 `io::Error`가 남음.
   `Env::get`을 더해 기본값 없이 `Option`으로 읽고, healthprobe가 빈 문자열을 "없음"으로 쓰지 않게 함. PEM 크기 상한은 `usize`로 비교함.
 - 구현 리뷰 반영. `jsonv::validate`는 serde_json과 같은 127단계까지만 중첩을 받고, f64로 유한하지 않은 정수(400자리 등)도 거부하며, 값 자리 문자열은 복사하지 않고 검사함.

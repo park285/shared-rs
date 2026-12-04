@@ -144,7 +144,7 @@ impl Client {
     pub async fn close(&self) {
         let connection = self.cached.lock().await.take();
         if let Some(connection) = connection {
-            connection.close();
+            connection.close_flushed().await;
         }
     }
 }

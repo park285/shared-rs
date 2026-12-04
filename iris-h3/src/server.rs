@@ -24,6 +24,7 @@ use crate::error::{Error, Kind};
 const ALPN_H3: &[u8] = b"h3";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_FIELD_SECTION_SIZE: u64 = 1 << 20;
+const IDLE_LINGER: Duration = Duration::from_secs(1);
 
 pub struct ServerOptions {
     pub address: SocketAddr,
@@ -172,8 +173,10 @@ async fn next(
     requests: &mut JoinSet<()>,
     closing: bool,
 ) -> Next {
+    let idle = closing && requests.is_empty();
     tokio::select! {
         _ = closed.changed(), if !closing => Next::Close,
+        () = tokio::time::sleep(IDLE_LINGER), if idle => Next::End,
         accepted = connection.accept() => match accepted {
             Ok(Some(resolver)) => Next::Request(Box::new(resolver)),
             _ => Next::End,
