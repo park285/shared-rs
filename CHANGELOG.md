@@ -2,6 +2,7 @@
 
 ## 미출시
 
+- 크레이트마다 `LICENSE`(저장소 루트 `LICENSE`를 가리키는 symlink)를 둠. Git 의존으로 받은 크레이트 디렉터리에 라이선스 원문이 없어 iris-console 릴리스의 제3자 라이선스 수집이 거절하던 문제를 고침.
 - HTTP/3 종료 정리. `iris_h3::Client::close`는 연결을 닫은 뒤 최대 100 ms 동안 endpoint가 비기를 기다려, 곧바로 끝나는 프로세스(healthprobe 등)도
   CONNECTION_CLOSE를 보냄. `iris_h3::Server`는 종료 중 GOAWAY를 보낸 연결에 진행 중 요청이 없으면 1초 뒤 연결을 닫아, 닫지 않는 유휴 클라이언트가
   `drain_timeout`까지 종료를 붙잡지 않음.
