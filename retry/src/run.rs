@@ -1,3 +1,4 @@
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use crate::backoff::exponential_backoff;
@@ -5,9 +6,9 @@ use crate::backoff::exponential_backoff;
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RetryPolicy {
-    pub max_attempts: u32,
+    pub max_attempts: NonZeroU32,
     pub base_delay: Duration,
     pub max_delay: Option<Duration>,
     pub jitter: Duration,
@@ -48,7 +49,7 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, E>>,
 {
-    let attempts = policy.max_attempts.max(1);
+    let attempts = policy.max_attempts.get();
     let mut failed = 0;
     loop {
         let error = match operation().await {
@@ -56,7 +57,7 @@ where
             Err(error) => error,
         };
         failed += 1;
-        if !hooks.should_retry(&error) || failed >= attempts {
+        if failed >= attempts || !hooks.should_retry(&error) {
             return Err(error);
         }
         let delay = policy.delay(failed - 1, &error, hooks);

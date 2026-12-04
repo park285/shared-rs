@@ -28,7 +28,10 @@ pub fn run_main(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write)
         }
     };
     let env = Env::from_process();
-    let settings = Arc::new(Settings::from_env(&env));
+    let settings = match Settings::from_env(&env) {
+        Ok(settings) => Arc::new(settings),
+        Err(error) => return cli::report(Err(Failure::failed(error.to_string())), stdout, stderr),
+    };
     let deadline = Instant::now() + CLI_TIMEOUT;
     let fetch = move |target: String, key: Option<HeaderValue>| {
         let settings = Arc::clone(&settings);

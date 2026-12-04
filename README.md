@@ -60,7 +60,7 @@ Go 구현과 다른 점은 다음과 같습니다.
 ## jsonv
 
 `jsonv/`는 serde_json으로 디코딩하기 전에 JSON 문서를 엄격하게 검사하는 `validate` 하나만 둡니다. serde_json이 받아들이는
-중복 이름(이스케이프를 푼 뒤 비교)과 함께 외톨이 서로게이트, 제어 문자, 뒤따르는 값, 128단계를 넘는 중첩, `1e400`처럼 유한하지 않은 수를 거부합니다.
+중복 이름(이스케이프를 푼 뒤 비교)과 함께 외톨이 서로게이트, 제어 문자, 뒤따르는 값, 127단계를 넘는 중첩(serde_json의 한도와 같음), `1e400`이나 400자리 정수처럼 f64로 유한하지 않은 수를 거부합니다.
 `iris-client`와 `workercontract`는 본문을 serde로 디코딩하기 전에 이 함수로 검사합니다. 값 모델과 직렬화는 두지 않으며, 소비자는 serde_json을 씁니다.
 
 ## iris-h3
@@ -88,8 +88,9 @@ handler가 본문을 돌려줘도 보내지 않으며, HEAD 응답의 `Content-L
 Go 구현과 다른 점은 다음과 같습니다.
 
 - CA 묶음에 든 인증서를 서버가 그대로 내밀면, Go `crypto/x509`처럼 발급자 확인 없이 이름·유효 기간·서버 용도(EKU)만 확인하고 신뢰합니다. 배포가 `HEALTHCHECK_CA_CERT_FILE`에 서버 leaf 인증서를 지정하는 방식이 이 규칙에 기댑니다. 다른 인증서는 webpki 검증을 거치며, `Roots::from(Arc<RootCertStore>)`로 만든 신뢰 목록(시스템 저장소 등)은 webpki 검증만 씁니다.
-- 클라이언트 인증서(mTLS)와 시스템 신뢰 저장소 기본값은 옮기지 않았습니다. 지금 이를 쓰는 소비자가 없으며, CA는 호출자가 `parse_roots`로 넘깁니다.
-- 인증서 재적재는 TLS 핸드셰이크 안에서 하지 않고, `serve`가 항상 띄우는 재적재 작업이 맡습니다.
+- 클라이언트 인증서(mTLS)와 시스템 신뢰 저장소 기본값은 옮기지 않았습니다. 지금 이를 쓰는 소비자가 없으며, CA는 호출자가 `load_roots`(파일)나 `parse_roots`(바이트)로 넘깁니다.
+- CA·서버 인증서·키 파일은 막히지 않게(`O_NONBLOCK`) 열어 정규 파일만 받고, 1 MiB를 넘으면 거부합니다. 심볼릭 링크는 따라갑니다. FIFO나 장치 파일이 지정되어도 읽기가 멈추지 않습니다.
+- 인증서 재적재는 TLS 핸드셰이크 안에서 하지 않고, `serve`가 항상 띄우는 재적재 작업이 블로킹 스레드(`spawn_blocking`)에서 맡습니다.
 - 호출별 `context`와 요청 전체 제한 시간은 없습니다. 호출자가 future를 drop하거나 `tokio::time::timeout`으로 감쌉니다.
 - `ClientOptions::server_name`은 `Option<String>`이며, `None`이면 `host`로 인증서 이름을 확인합니다(Go는 빈 문자열).
   `Client::close`는 아직 읽는 응답 본문이 연결을 쥐고 있어도 Go `Close`처럼 연결을 바로 닫습니다.
@@ -120,6 +121,7 @@ Go 구현과 다른 점은 다음과 같습니다. 같은 인자·환경 21가�
 - 리다이렉트를 따라가지 않고 3xx를 실패로 봅니다. 상태 확인 경로는 리다이렉트하지 않습니다.
 - `https`에는 `HEALTHCHECK_CA_CERT_FILE`이 필요합니다(시스템 신뢰 저장소를 쓰지 않음).
   `HEALTHCHECK_CLIENT_CERT_FILE`·`HEALTHCHECK_CLIENT_KEY_FILE`이 설정되어 있으면 클라이언트 인증서를 보내지 않고 오류로 알립니다.
+- 환경 값은 `envutil::Env` 규칙대로 앞뒤 공백을 지우고, UTF-8이 아니면 미설정으로 넘기지 않고 오류(종료 코드 1)로 알립니다.
 
 ## workercontract
 
@@ -228,6 +230,7 @@ Go 구현과 다른 점은 다음과 같습니다.
 Go 구현과 다른 점은 다음과 같습니다.
 
 - 상한 없음은 `None`입니다(Go는 0). `Duration`에는 음수가 없으므로 Go의 음수 덮어쓰기 오류가 없습니다.
+- `max_attempts`는 `NonZeroU32`이므로 Go처럼 0을 1로 바꾸지 않습니다. 마지막 시도가 실패하면 `should_retry`를 부르지 않고 오류를 돌려줍니다.
 - 마지막 오류를 감싸지 않고 그대로 돌려줍니다. Go는 `ShouldRetry`가 거절한 오류를 `retry aborted by ShouldRetry predicate`로 감쌉니다.
 - 대기 함수 주입(`Sleep`)은 없고, 시험은 tokio의 멈춘 시계(`start_paused`)로 합니다.
 - `max_delay`가 있으면 jitter를 뺀 값까지만 지수 대기를 키운 뒤 jitter를 더하므로, 상한에 닿은 뒤에도 대기가 `[max_delay - jitter, max_delay)`에 흩어집니다.

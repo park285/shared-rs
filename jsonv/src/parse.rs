@@ -13,7 +13,7 @@ impl fmt::Display for Invalid {
 
 impl std::error::Error for Invalid {}
 
-const MAX_DEPTH: usize = 128;
+const MAX_DEPTH: usize = 127;
 
 pub fn validate(text: &str) -> Result<(), Invalid> {
     let mut parser = Parser {
@@ -63,7 +63,7 @@ impl<'a> Parser<'a> {
             b'n' => self.literal("null"),
             b't' => self.literal("true"),
             b'f' => self.literal("false"),
-            b'"' => self.string().map(drop),
+            b'"' => self.skip_string(),
             b'-' | b'0'..=b'9' => self.number(),
             b'[' => self.array(),
             b'{' => self.object(),
@@ -177,8 +177,7 @@ impl<'a> Parser<'a> {
             }
         }
         let lexeme = &self.text[start..self.position];
-        let integer = !lexeme.contains(['.', 'e', 'E']);
-        if integer || lexeme.parse::<f64>().is_ok_and(f64::is_finite) {
+        if lexeme.parse::<f64>().is_ok_and(f64::is_finite) {
             Ok(())
         } else {
             Err(Invalid)
@@ -198,7 +197,7 @@ impl<'a> Parser<'a> {
         Ok(value)
     }
 
-    fn escape(&mut self, output: &mut String) -> Result<(), Invalid> {
+    fn escape(&mut self) -> Result<char, Invalid> {
         let byte = self.peek().ok_or(Invalid)?;
         self.position += 1;
         let decoded = match byte {
@@ -213,8 +212,7 @@ impl<'a> Parser<'a> {
             b'u' => self.unicode_escape()?,
             _ => return Err(Invalid),
         };
-        output.push(decoded);
-        Ok(())
+        Ok(decoded)
     }
 
     fn unicode_escape(&mut self) -> Result<char, Invalid> {
@@ -253,6 +251,24 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn skip_string(&mut self) -> Result<(), Invalid> {
+        self.position += 1;
+        loop {
+            match self.peek().ok_or(Invalid)? {
+                b'"' => {
+                    self.position += 1;
+                    return Ok(());
+                }
+                b'\\' => {
+                    self.position += 1;
+                    self.escape()?;
+                }
+                0x00..=0x1F => return Err(Invalid),
+                _ => self.position += 1,
+            }
+        }
+    }
+
     fn escaped(&mut self, mut start: usize) -> Result<String, Invalid> {
         let mut output = String::new();
         loop {
@@ -266,7 +282,7 @@ impl<'a> Parser<'a> {
                 b'\\' => {
                     output.push_str(&self.text[start..self.position]);
                     self.position += 1;
-                    self.escape(&mut output)?;
+                    output.push(self.escape()?);
                     start = self.position;
                 }
                 0x00..=0x1F => return Err(Invalid),

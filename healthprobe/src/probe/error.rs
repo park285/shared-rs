@@ -27,7 +27,6 @@ pub enum UrlError {
 pub enum ClientError {
     IdentityUnsupported,
     CaRequired,
-    ReadCa(io::Error),
     Tls(iris_h3::Error),
 }
 
@@ -68,7 +67,6 @@ impl fmt::Display for ClientError {
         match self {
             Self::IdentityUnsupported => f.write_str(IDENTITY_UNSUPPORTED),
             Self::CaRequired => f.write_str(CA_REQUIRED),
-            Self::ReadCa(error) => write!(f, "read H3 CA cert file: {error}"),
             Self::Tls(error) => error.fmt(f),
         }
     }

@@ -2,6 +2,7 @@ mod certificate;
 mod client;
 mod connection;
 mod error;
+mod pemfile;
 mod roots;
 mod server;
 #[cfg(test)]
@@ -16,5 +17,5 @@ pub use connection::{
     ClientConfig, Connection, QuicSettings, RecvBody, Response, client_config, connect,
 };
 pub use error::{Error, Kind};
-pub use roots::{Roots, parse_roots};
+pub use roots::{Roots, load_roots, parse_roots};
 pub use server::{RequestBody, Server, ServerOptions};

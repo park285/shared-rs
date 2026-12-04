@@ -4,10 +4,10 @@ mod http3;
 #[cfg(test)]
 mod tests;
 
-use std::ffi::OsString;
+use std::path::PathBuf;
 
 use bytes::Bytes;
-use envutil::Env;
+use envutil::{Env, Error as EnvError};
 use http::{HeaderName, HeaderValue, Uri};
 use httputil::ReadError;
 use tokio::time::Instant;
@@ -22,25 +22,24 @@ const API_KEY: HeaderName = HeaderName::from_static("x-api-key");
 const BODY_LIMIT: u64 = 64 << 10;
 
 pub struct Settings {
-    ca_file: Option<String>,
+    ca_file: Option<PathBuf>,
     server_name: Option<String>,
     client_identity: bool,
 }
 
-pub fn text(env: &Env, name: &str) -> Option<String> {
-    env.var_os(name)
-        .and_then(|value| OsString::into_string(value).ok())
+pub fn text(env: &Env, name: &str) -> Result<Option<String>, EnvError> {
+    let value = env.string(name, "")?;
+    Ok((!value.is_empty()).then_some(value))
 }
 
 impl Settings {
-    pub fn from_env(env: &Env) -> Self {
-        let set = |name: &str| text(env, name).filter(|value| !value.is_empty());
-        Self {
-            ca_file: set(CA_CERT_FILE_ENV),
-            server_name: set(SERVER_NAME_ENV),
-            client_identity: set(CLIENT_CERT_FILE_ENV).is_some()
-                || set(CLIENT_KEY_FILE_ENV).is_some(),
-        }
+    pub fn from_env(env: &Env) -> Result<Self, EnvError> {
+        Ok(Self {
+            ca_file: text(env, CA_CERT_FILE_ENV)?.map(PathBuf::from),
+            server_name: text(env, SERVER_NAME_ENV)?,
+            client_identity: text(env, CLIENT_CERT_FILE_ENV)?.is_some()
+                || text(env, CLIENT_KEY_FILE_ENV)?.is_some(),
+        })
     }
 }
 

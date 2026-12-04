@@ -19,6 +19,7 @@ http-body = { workspace = true }
 quinn = { workspace = true }
 rustls = { workspace = true }
 rustls-pki-types = { workspace = true }
+rustix = { workspace = true }
 tokio = { workspace = true, features = ["rt", "net", "time", "sync", "macros"] }
 tracing = { workspace = true }
 x509-parser = { workspace = true }
