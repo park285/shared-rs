@@ -4,7 +4,7 @@ use super::validate;
 
 #[test]
 fn accepts_strict_json() {
-    let deep = format!("{}{}", "[".repeat(128), "]".repeat(128));
+    let deep = format!("{}{}", "[".repeat(127), "]".repeat(127));
     for input in [
         r#"{"b":1,"2":true,"a":[9007199254740993,-0,1.50,1e2],"0":null}"#,
         r#"{"a":{"b":1},"c":{"b":2}}"#,
@@ -24,7 +24,9 @@ fn accepts_strict_json() {
 
 #[test]
 fn refuses_ambiguous_or_malformed_json() {
-    let too_deep = format!("{}{}", "[".repeat(129), "]".repeat(129));
+    let too_deep = format!("{}{}", "[".repeat(128), "]".repeat(128));
+    let huge = "1".repeat(400);
+    let huge_negative = format!("-{}", "9".repeat(310));
     for input in [
         "",
         " ",
@@ -63,6 +65,8 @@ fn refuses_ambiguous_or_malformed_json() {
         "tru",
         "nul",
         too_deep.as_str(),
+        huge.as_str(),
+        huge_negative.as_str(),
     ] {
         assert!(validate(input).is_err(), "accepted {input:?}");
     }
@@ -114,10 +118,7 @@ fn numbers_follow_the_json_grammar_and_stay_finite() {
     );
     for raw in seeds {
         let lexeme = raw.trim_matches([' ', '\t', '\r', '\n']);
-        let mut want = grammar(lexeme);
-        if want && lexeme.contains(['.', 'e', 'E']) {
-            want = lexeme.parse::<f64>().is_ok_and(f64::is_finite);
-        }
+        let want = grammar(lexeme) && lexeme.parse::<f64>().is_ok_and(f64::is_finite);
         assert_eq!(validate(&raw).is_ok(), want, "{raw:?}");
     }
 }

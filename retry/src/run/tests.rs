@@ -1,4 +1,5 @@
 use std::future::{Ready, ready};
+use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
@@ -39,6 +40,7 @@ type Note = (u32, u32, Duration);
 
 #[derive(Default)]
 struct Hooks {
+    asked: u32,
     notes: Vec<Note>,
     refuse_from: Option<u32>,
     override_first: Option<Duration>,
@@ -46,6 +48,7 @@ struct Hooks {
 
 impl RetryHooks<u32> for Hooks {
     fn should_retry(&mut self, error: &u32) -> bool {
+        self.asked += 1;
         self.refuse_from.is_none_or(|limit| *error < limit)
     }
 
@@ -60,9 +63,10 @@ impl RetryHooks<u32> for Hooks {
 
 fn policy(max_attempts: u32, base_delay: Duration) -> RetryPolicy {
     RetryPolicy {
-        max_attempts,
+        max_attempts: NonZeroU32::new(max_attempts).expect("positive attempts"),
         base_delay,
-        ..RetryPolicy::default()
+        max_delay: None,
+        jitter: Duration::ZERO,
     }
 }
 
@@ -90,10 +94,11 @@ async fn the_last_error_is_returned_after_every_attempt_fails() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn zero_attempts_still_run_once() {
+async fn the_final_failure_is_not_offered_for_retry() {
     let script = Script::new(0);
-    let result = with_retry(&RetryPolicy::default(), &mut (), || script.call()).await;
-    assert_eq!((result, script.calls()), (Err(1), 1));
+    let mut hooks = Hooks::default();
+    let result = with_retry(&policy(3, SECOND), &mut hooks, || script.call()).await;
+    assert_eq!((result, hooks.asked), (Err(3), 2));
 }
 
 #[tokio::test(start_paused = true)]

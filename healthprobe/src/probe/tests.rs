@@ -15,7 +15,7 @@ use tokio::time::Instant;
 use super::{BODY_LIMIT, Settings, fetch};
 
 fn plain() -> Settings {
-    Settings::from_env(&Env::default())
+    Settings::from_env(&Env::default()).expect("settings")
 }
 
 fn soon() -> Instant {
@@ -192,7 +192,8 @@ async fn https_needs_a_ca_file_and_no_client_identity() {
     let absent = Settings::from_env(&Env::from_vars([(
         "HEALTHCHECK_CA_CERT_FILE",
         "/nonexistent/ca.pem",
-    )]));
+    )]))
+    .expect("settings");
     let error = fetch(target, None, &absent, soon())
         .await
         .expect_err("absent CA")
@@ -204,7 +205,8 @@ async fn https_needs_a_ca_file_and_no_client_identity() {
     let identity = Settings::from_env(&Env::from_vars([(
         "HEALTHCHECK_CLIENT_KEY_FILE",
         "client.key",
-    )]));
+    )]))
+    .expect("settings");
     let error = fetch(target, None, &identity, soon())
         .await
         .expect_err("mTLS")
@@ -278,7 +280,8 @@ async fn https_trusts_the_certificate_named_by_the_ca_file_under_a_server_name()
     let settings = Settings::from_env(&Env::from_vars([
         ("HEALTHCHECK_CA_CERT_FILE", ca_file.as_str()),
         ("HEALTHCHECK_SERVER_NAME", name),
-    ]));
+    ]))
+    .expect("settings");
     let target = format!("https://{}/ready", server.address);
     let key = HeaderValue::from_static("probe-secret");
     let body = fetch(&target, Some(&key), &settings, soon())
@@ -292,4 +295,15 @@ async fn https_trusts_the_certificate_named_by_the_ca_file_under_a_server_name()
     assert_eq!(error, format!("{target} status: 401"));
     let _ = server.stop.send(());
     server.serving.await.expect("serve");
+}
+
+#[test]
+fn settings_follow_envutil_rules() {
+    use std::os::unix::ffi::OsStringExt;
+    let invalid = std::ffi::OsString::from_vec(vec![0xff]);
+    let refused = Settings::from_env(&Env::from_vars([("HEALTHCHECK_CLIENT_CERT_FILE", invalid)]));
+    assert!(refused.is_err());
+    let blank =
+        Settings::from_env(&Env::from_vars([("HEALTHCHECK_CA_CERT_FILE", "  ")])).expect("blank");
+    assert!(blank.ca_file.is_none());
 }

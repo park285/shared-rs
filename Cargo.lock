@@ -487,6 +487,7 @@ dependencies = [
  "http-body",
  "quinn",
  "rcgen",
+ "rustix",
  "rustls",
  "rustls-pki-types",
  "tempfile",

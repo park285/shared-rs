@@ -75,10 +75,9 @@ fn api_key(name: &str, env: &Env) -> Result<HeaderValue, Failure> {
             message: "api key env name must not be empty".to_owned(),
         });
     }
-    let value = text(env, name).unwrap_or_default();
-    if value.trim().is_empty() {
-        return Err(Failure::failed(format!("{name} is empty or not set")));
-    }
+    let value = text(env, name)
+        .map_err(|error| Failure::failed(error.to_string()))?
+        .ok_or_else(|| Failure::failed(format!("{name} is empty or not set")))?;
     let mut header = HeaderValue::from_str(&value)
         .map_err(|_| Failure::failed(format!("{name} is not a valid header value")))?;
     header.set_sensitive(true);

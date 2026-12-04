@@ -11,8 +11,7 @@ fn config(settings: &Settings) -> Result<ClientConfig, ClientError> {
         return Err(ClientError::IdentityUnsupported);
     }
     let ca_file = settings.ca_file.as_ref().ok_or(ClientError::CaRequired)?;
-    let pem = std::fs::read(ca_file).map_err(ClientError::ReadCa)?;
-    let roots = iris_h3::parse_roots(&pem).map_err(ClientError::Tls)?;
+    let roots = iris_h3::load_roots(ca_file).map_err(ClientError::Tls)?;
     iris_h3::client_config(&roots, QuicSettings::STACK).map_err(ClientError::Tls)
 }
 

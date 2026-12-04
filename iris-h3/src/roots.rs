@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod tests;
 
+use std::path::Path;
 use std::sync::Arc;
 
 use rustls::RootCertStore;
@@ -84,6 +85,12 @@ fn frame(pem_bytes: &[u8]) -> Result<Framed, Error> {
         return Err(invalid("malformed PEM block"));
     }
     Ok(Framed { text, blocks })
+}
+
+pub fn load_roots(path: &Path) -> Result<Roots, Error> {
+    let pem = crate::pemfile::read(path)
+        .map_err(|error| Error::new(Kind::Config, format!("read H3 CA cert file: {error}")))?;
+    parse_roots(&pem)
 }
 
 pub fn parse_roots(pem_bytes: &[u8]) -> Result<Roots, Error> {
