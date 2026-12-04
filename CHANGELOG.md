@@ -2,6 +2,8 @@
 
 ## 미출시
 
+- Rust 규칙 점검 반영. `iris_h3::Error`가 원인 오류를 `source()`로 돌려줘 CA·인증서·키 파일 읽기 실패의 `io::Error`가 남음.
+  `Env::get`을 더해 기본값 없이 `Option`으로 읽고, healthprobe가 빈 문자열을 "없음"으로 쓰지 않게 함. PEM 크기 상한은 `usize`로 비교함.
 - 구현 리뷰 반영. `jsonv::validate`는 serde_json과 같은 127단계까지만 중첩을 받고, f64로 유한하지 않은 정수(400자리 등)도 거부하며, 값 자리 문자열은 복사하지 않고 검사함.
   `iris_h3::load_roots`를 더하고 CA·서버 인증서·키 파일을 막히지 않게 열어 정규 파일만 1 MiB까지 읽으며, 인증서 재적재를 블로킹 스레드에서 함.
   healthprobe는 환경 값을 `envutil::Env` 규칙(앞뒤 공백 제거, UTF-8 아니면 오류)으로 읽음. `retry::RetryPolicy::max_attempts`는 `NonZeroU32`이고

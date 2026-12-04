@@ -36,7 +36,7 @@ fn refuses_a_fifo_without_blocking() {
 fn refuses_files_over_the_limit() {
     let directory = tempfile::tempdir().expect("tempdir");
     let path = directory.path().join("ca.pem");
-    let limit = usize::try_from(MAX_PEM_BYTES).expect("limit fits");
+    let limit = MAX_PEM_BYTES;
     std::fs::write(&path, vec![b'a'; limit]).expect("write");
     assert_eq!(read(&path).expect("at limit").len(), limit);
     std::fs::write(&path, vec![b'a'; limit + 1]).expect("write");

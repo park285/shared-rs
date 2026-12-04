@@ -259,7 +259,7 @@ Go 구현과 다른 점은 다음과 같습니다.
 | shared-go `envutil` | Rust |
 |---|---|
 | `LoadDotenv(DotenvOptions{LocalEnableKey, LocalPathKey})` | `Env::load(DotenvOptions { enable_key, path_key })` |
-| `String`, `IntE`·`Int64E`, `BoolE` | `Env::string`, `Env::int`(i64), `Env::bool` |
+| `String`, `IntE`·`Int64E`, `BoolE` | `Env::string`, `Env::int`(i64), `Env::bool`; 기본값 없이 `Option`으로 읽을 때는 `Env::get`(비었거나 없으면 `None`) |
 | `StringOrSecretFile` | `Env::string_or_secret_file`(둘 다 없으면 `None`) |
 | `os.Getenv`, `os.LookupEnv` | `Env::var_os` |
 

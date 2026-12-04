@@ -12,10 +12,13 @@ pub enum Kind {
     Failed,
 }
 
+type Source = Box<dyn std::error::Error + Send + Sync>;
+
 #[derive(Debug)]
 pub struct Error {
     kind: Kind,
     message: String,
+    source: Option<Source>,
 }
 
 impl Error {
@@ -23,6 +26,16 @@ impl Error {
         Self {
             kind,
             message: message.to_string(),
+            source: None,
+        }
+    }
+
+    pub(crate) fn caused(kind: Kind, context: &str, source: impl Into<Source>) -> Self {
+        let source = source.into();
+        Self {
+            kind,
+            message: format!("{context}: {source}"),
+            source: Some(source),
         }
     }
 
@@ -37,4 +50,10 @@ impl fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.source
+            .as_deref()
+            .map(|source| source as &(dyn std::error::Error + 'static))
+    }
+}

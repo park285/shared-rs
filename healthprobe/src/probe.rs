@@ -27,18 +27,13 @@ pub struct Settings {
     client_identity: bool,
 }
 
-pub fn text(env: &Env, name: &str) -> Result<Option<String>, EnvError> {
-    let value = env.string(name, "")?;
-    Ok((!value.is_empty()).then_some(value))
-}
-
 impl Settings {
     pub fn from_env(env: &Env) -> Result<Self, EnvError> {
         Ok(Self {
-            ca_file: text(env, CA_CERT_FILE_ENV)?.map(PathBuf::from),
-            server_name: text(env, SERVER_NAME_ENV)?,
-            client_identity: text(env, CLIENT_CERT_FILE_ENV)?.is_some()
-                || text(env, CLIENT_KEY_FILE_ENV)?.is_some(),
+            ca_file: env.get(CA_CERT_FILE_ENV)?.map(PathBuf::from),
+            server_name: env.get(SERVER_NAME_ENV)?,
+            client_identity: env.get(CLIENT_CERT_FILE_ENV)?.is_some()
+                || env.get(CLIENT_KEY_FILE_ENV)?.is_some(),
         })
     }
 }
