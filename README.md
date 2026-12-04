@@ -59,10 +59,9 @@ Go 구현과 다른 점은 다음과 같습니다.
 
 ## jsonv
 
-`jsonv/`는 Go `encoding/json/jsontext`와 같은 판정으로 JSON을 읽고 쓰는 값 모델입니다. 중복 이름, 잘못된 UTF-8,
-외톨이 서로게이트, 제어 문자, 뒤따르는 값, 128단계를 넘는 중첩을 거부하고, 숫자 표기를 보존합니다. 객체 멤버는 JavaScript 속성 순서를 따라
-배열 색인 모양의 이름(`"0"`, `"10"`)을 수 크기 순으로 앞에 두고, 나머지 이름은 입력 순서를 지킵니다.
-iris-console gateway에서 옮겼고, `iris-client`는 serde로 디코딩하기 전에 이 파서로 본문을 검증합니다.
+`jsonv/`는 serde_json으로 디코딩하기 전에 JSON 문서를 엄격하게 검사하는 `validate` 하나만 둡니다. serde_json이 받아들이는
+중복 이름(이스케이프를 푼 뒤 비교)과 함께 외톨이 서로게이트, 제어 문자, 뒤따르는 값, 128단계를 넘는 중첩, `1e400`처럼 유한하지 않은 수를 거부합니다.
+`iris-client`와 `workercontract`는 본문을 serde로 디코딩하기 전에 이 함수로 검사합니다. 값 모델과 직렬화는 두지 않으며, 소비자는 serde_json을 씁니다.
 
 ## iris-h3
 
@@ -92,6 +91,8 @@ Go 구현과 다른 점은 다음과 같습니다.
 - 클라이언트 인증서(mTLS)와 시스템 신뢰 저장소 기본값은 옮기지 않았습니다. 지금 이를 쓰는 소비자가 없으며, CA는 호출자가 `parse_roots`로 넘깁니다.
 - 인증서 재적재는 TLS 핸드셰이크 안에서 하지 않고, `serve`가 항상 띄우는 재적재 작업이 맡습니다.
 - 호출별 `context`와 요청 전체 제한 시간은 없습니다. 호출자가 future를 drop하거나 `tokio::time::timeout`으로 감쌉니다.
+- `ClientOptions::server_name`은 `Option<String>`이며, `None`이면 `host`로 인증서 이름을 확인합니다(Go는 빈 문자열).
+  `Client::close`는 아직 읽는 응답 본문이 연결을 쥐고 있어도 Go `Close`처럼 연결을 바로 닫습니다.
 - `reload_interval`이 0이거나 `body_read_timeout`이 `Some(Duration::ZERO)`이면 `Server::bind`가 `Kind::Config`로 거절합니다. Go는 0 이하를
   기본값(30초)과 제한 없음으로 읽으므로, 옮길 때 기본값은 `DEFAULT_RELOAD_INTERVAL`로, 제한 없음은 `None`으로 넘깁니다.
 - 요청한 쪽이 스트림을 끊거나 연결이 닫혀도 handler future는 취소되지 않고 끝까지 실행됩니다. 종료 중에는 `drain_timeout`이 지나면 중단됩니다.
@@ -138,8 +139,8 @@ Go 구현과 다른 점은 다음과 같습니다. 같은 인자·환경 21가�
 
 `ProfileFileChecker::run`과 `QueueSampler::run`은 끝나지 않는 반복이므로 호출자가 작업으로 띄우고 종료할 때 멈춥니다.
 
-`load_profile_from(identity, lookup)`은 `STACK_WORKER_PROFILE_FILE`·`STACK_WORKER_PROFILE_SOURCE_FILE`을 프로세스 환경 대신 호출자가 준
-조회 함수(`ProfileLookup`)로 읽습니다. 프로세스 환경을 바꾸지 않는 `envutil::Env` 스냅샷에서 dotenv로 정한 경로를 쓸 때 사용하며,
+`load_profile_from(identity, &env)`은 `STACK_WORKER_PROFILE_FILE`·`STACK_WORKER_PROFILE_SOURCE_FILE`을 프로세스 환경 대신 호출자가 준
+`envutil::Env` 스냅샷에서 읽습니다. 프로세스 환경을 바꾸지 않는 스냅샷에서 dotenv로 정한 경로를 쓸 때 사용하며,
 Go `LoadProfileFromEnv`가 dotenv 적재 뒤 환경을 읽는 순서와 같은 결과를 냅니다. 판정은 `load_profile_from_env`와 같습니다.
 
 Go와 같은 점은 다음과 같습니다. 고정 자료 19건과 변형 73건, 모두 92건을 Go와 Rust에 함께 넣어 아래 한 건 말고는 적재 판정과
@@ -160,7 +161,8 @@ Go 구현과 다른 점은 다음과 같습니다.
 - settings 안의 유한하지 않은 수(`1e400`)를 Go는 설정 해석 때, Rust는 프로필 적재 때 거부합니다.
 - 다시 직렬화한 배열의 항목 수가 원본과 다르면 거부합니다. `BTreeSet` 같은 집합 필드에서 같은 항목이 합쳐지는 경우이며, Go에는 집합 형식이 없습니다.
 - 등록은 `seal`이 `Registry`를 돌려주는 형태라 봉인 전 조회와 봉인 뒤 등록이 없습니다. `SettingsValidated`·`Runtime` 필드는 없고,
-  큐 표본은 생성자로만 만들어 음수 깊이 같은 잘못된 값을 표현할 수 없습니다.
+  큐 표본은 생성자로만 만들어 음수 깊이 같은 잘못된 값을 표현할 수 없습니다. 큐 위치는 `QueueTarget`(`Memory`, `Sqlite(scope)`,
+  `Postgres(scope)`, `Valkey(scope)`) 하나로 받으므로, Go가 등록 때 거부하던 공유 범위의 메모리 큐를 표현할 수 없습니다.
 
 ## sqlitedb
 
@@ -171,7 +173,7 @@ rusqlite 0.43.0 `bundled`의 SQLite 3.54.1로, Go 드라이버(ncruces go-sqlite
 | shared-go `sqlitedb` | Rust |
 |---|---|
 | `Open`, `Attach`, `Options`, `Close` | `Db::open`, `Db::attach`, `Options`, `Db::close` |
-| `LoadMigrations`, `Migrate` | `Migration::new(이름, include_str!(...))` 목록과 `Db::migrate` |
+| `LoadMigrations`, `Migrate` | `Migration::from_static(이름, include_str!(...))`(소유 문자열은 `Migration::new`) 목록과 `Db::migrate` |
 | `WriteTx`, `WithWritePriority`, `ErrCommit` | `Db::write(WriteOptions { priority, deadline }, \|tx\| ...)`, `Priority::High`, `WriteError::CommitUnknown` |
 | `Reader()` | `Db::read(\|connection\| ...)`. 닫힘의 오류 형식은 `From<sqlitedb::Error>`를 구현하며, `rusqlite::Error`는 `?`로 `sqlitedb::Error`가 됩니다. |
 | `MustQuery` | `include_str!` |
@@ -213,11 +215,13 @@ Go 구현과 다른 점은 다음과 같습니다.
 | shared-go | Rust |
 |---|---|
 | `backoff.ComputeExponentialBackoff(attempt, base, max, jitter)` | `retry::exponential_backoff(attempt, base, max_interval, jitter)` |
-| `retry.WithRetry(ctx, RetryOptions{...}, fn)` | `retry::with_retry(&RetryOptions { .. }, \|\| async { ... })` |
+| `retry.WithRetry(ctx, RetryOptions{...}, fn)` | `retry::with_retry(&RetryPolicy { .. }, &mut hooks, \|\| async { ... })` |
 
-`RetryOptions`는 `max_attempts`, `base_delay`, `max_delay`, `jitter`, `should_retry`, `delay_override`, `on_retry`를 받습니다.
-대기 시간은 시도마다 두 배로 늘고, 덮어쓰기를 적용한 뒤 `max_delay`로 자릅니다. `on_retry`는 실패한 시도 번호(1부터)와 오류, 대기 시간을 받습니다.
-jitter는 상한을 적용한 뒤 `[0, jitter)` 범위에서 더하므로 결과가 `max_interval`을 넘을 수 있고, 최댓값에서 포화합니다.
+`RetryPolicy`는 `max_attempts`, `base_delay`, `max_delay`, `jitter` 값만 담습니다. Go의 `ShouldRetry`·`DelayOverride`·`OnRetry`는
+`RetryHooks<E>` 트레이트의 `should_retry`·`delay`·`on_retry` 메서드이며, 모두 기본 구현이 있어 필요한 것만 구현합니다. 훅이 필요 없으면 `&mut ()`을 넘깁니다.
+메서드는 `&mut self`를 받으므로 훅이 상태를 쌓을 수 있습니다. 대기 시간은 시도마다 두 배로 늘고, 덮어쓰기를 적용한 뒤 `max_delay`로 자릅니다.
+`on_retry`는 실패한 시도 번호(1부터)와 오류, 대기 시간을 받습니다.
+`exponential_backoff`의 jitter는 상한을 적용한 뒤 `[0, jitter)` 범위에서 더하므로 결과가 `max_interval`을 넘을 수 있고, 최댓값에서 포화합니다.
 대기는 `tokio::time::sleep`이고 취소는 future를 drop해 이뤄집니다. 대기가 0이면 Go처럼 타이머 없이 곧바로 다시 시도합니다. 대기 계산 504가지, 재시도 사례 192가지(시도 횟수, 성공 시점,
 `should_retry` 거절, 덮어쓰기, 상한), jitter 범위 5가지를 Go 구현과 대조해 모두 같았습니다.
 
@@ -226,6 +230,8 @@ Go 구현과 다른 점은 다음과 같습니다.
 - 상한 없음은 `None`입니다(Go는 0). `Duration`에는 음수가 없으므로 Go의 음수 덮어쓰기 오류가 없습니다.
 - 마지막 오류를 감싸지 않고 그대로 돌려줍니다. Go는 `ShouldRetry`가 거절한 오류를 `retry aborted by ShouldRetry predicate`로 감쌉니다.
 - 대기 함수 주입(`Sleep`)은 없고, 시험은 tokio의 멈춘 시계(`start_paused`)로 합니다.
+- `max_delay`가 있으면 jitter를 뺀 값까지만 지수 대기를 키운 뒤 jitter를 더하므로, 상한에 닿은 뒤에도 대기가 `[max_delay - jitter, max_delay)`에 흩어집니다.
+  Go는 jitter를 더한 뒤 상한으로 잘라 이 구간에서 모든 대기가 `max_delay`로 같아집니다.
 
 ## httputil
 
@@ -251,7 +257,7 @@ Go 구현과 다른 점은 다음과 같습니다.
 |---|---|
 | `LoadDotenv(DotenvOptions{LocalEnableKey, LocalPathKey})` | `Env::load(DotenvOptions { enable_key, path_key })` |
 | `String`, `IntE`·`Int64E`, `BoolE` | `Env::string`, `Env::int`(i64), `Env::bool` |
-| `StringOrSecretFile` | `Env::string_or_secret_file` |
+| `StringOrSecretFile` | `Env::string_or_secret_file`(둘 다 없으면 `None`) |
 | `os.Getenv`, `os.LookupEnv` | `Env::var_os` |
 
 `Env::from_process`는 dotenv 없이 프로세스 환경만 담고, `Env::from_vars`는 주어진 쌍으로 만듭니다. dotenv는 이미 있는 키를 덮지 않으며,
@@ -268,6 +274,8 @@ Go 구현과 다른 점은 다음과 같습니다.
 - 서비스 dotenv(`EnvFileKey`·`RequireStaticSecretsKey`·`DefaultPath`), `LocalPaths`, `StringRaw`·`DurationE`·`List`·`Map`은 옮기지 않았습니다.
   소비자 둘이 함께 쓰지 않는 기능입니다.
 - 정수 오류 문구의 종류는 `int` 하나입니다(Go `Int64E`는 `int64`).
+- `string_or_secret_file`은 값도 파일도 없을 때 빈 문자열 대신 `None`을 돌려줍니다.
+- 비밀 파일은 64 KiB까지만 읽고, 더 크면 `is larger than 65536 bytes` 오류로 거부합니다. Go는 크기 제한 없이 읽습니다.
 
 
 ## 라이선스

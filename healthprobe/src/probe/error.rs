@@ -1,0 +1,89 @@
+use std::{fmt, io};
+
+use http::StatusCode;
+
+const CA_REQUIRED: &str = "healthprobe: HEALTHCHECK_CA_CERT_FILE is required for https";
+const IDENTITY_UNSUPPORTED: &str =
+    "healthprobe: HEALTHCHECK_CLIENT_CERT_FILE and HEALTHCHECK_CLIENT_KEY_FILE are not supported";
+
+#[derive(Debug)]
+pub enum Error {
+    Url(UrlError),
+    Client(ClientError),
+    Build(http::Error),
+    Request { target: String, cause: Cause },
+    Body { target: String, cause: Cause },
+    Status { target: String, status: StatusCode },
+}
+
+#[derive(Debug)]
+pub enum UrlError {
+    Parse(http::uri::InvalidUri),
+    Scheme(String),
+    MissingHost,
+}
+
+#[derive(Debug)]
+pub enum ClientError {
+    IdentityUnsupported,
+    CaRequired,
+    ReadCa(io::Error),
+    Tls(iris_h3::Error),
+}
+
+#[derive(Debug)]
+pub enum Cause {
+    Deadline,
+    TooLarge,
+    Connect(io::Error),
+    Http1(hyper::Error),
+    Http3(iris_h3::Error),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Url(error) => write!(f, "validate url: {error}"),
+            Self::Client(error) => write!(f, "client: {error}"),
+            Self::Build(error) => write!(f, "build request: {error}"),
+            Self::Request { target, cause } => write!(f, "request {target}: {cause}"),
+            Self::Body { target, cause } => write!(f, "read body {target}: {cause}"),
+            Self::Status { target, status } => write!(f, "{target} status: {}", status.as_u16()),
+        }
+    }
+}
+
+impl fmt::Display for UrlError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Parse(error) => write!(f, "parse url: {error}"),
+            Self::Scheme(scheme) => write!(f, "unsupported url scheme: {scheme}"),
+            Self::MissingHost => f.write_str("url missing host"),
+        }
+    }
+}
+
+impl fmt::Display for ClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::IdentityUnsupported => f.write_str(IDENTITY_UNSUPPORTED),
+            Self::CaRequired => f.write_str(CA_REQUIRED),
+            Self::ReadCa(error) => write!(f, "read H3 CA cert file: {error}"),
+            Self::Tls(error) => error.fmt(f),
+        }
+    }
+}
+
+impl fmt::Display for Cause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Deadline => f.write_str("deadline exceeded"),
+            Self::TooLarge => f.write_str("healthprobe: response body exceeds limit"),
+            Self::Connect(error) => error.fmt(f),
+            Self::Http1(error) => error.fmt(f),
+            Self::Http3(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for Error {}

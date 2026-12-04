@@ -107,8 +107,8 @@ fn a_value_and_its_file_cannot_both_be_set() {
         read,
         [
             Err("envutil: TOKEN and TOKEN_FILE are both set".to_owned()),
-            Ok(String::new()),
-            Ok("inline-secret".to_owned()),
+            Ok(None),
+            Ok(Some("inline-secret".to_owned())),
         ]
     );
 }

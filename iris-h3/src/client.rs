@@ -41,7 +41,7 @@ pub async fn resolve(host: &str, port: u16, want_ipv6: bool) -> Result<SocketAdd
 pub struct ClientOptions {
     pub host: String,
     pub port: u16,
-    pub server_name: String,
+    pub server_name: Option<String>,
     pub guard: Option<Arc<dyn DialGuard>>,
     pub handshake_timeout: Option<Duration>,
 }
@@ -88,11 +88,11 @@ impl Client {
 
     async fn dial(&self) -> Result<Connection, Error> {
         let address = self.address().await?;
-        let server_name = if self.options.server_name.is_empty() {
-            &self.options.host
-        } else {
-            &self.options.server_name
-        };
+        let server_name = self
+            .options
+            .server_name
+            .as_deref()
+            .unwrap_or(&self.options.host);
         connect(
             &self.config,
             address,
@@ -142,6 +142,9 @@ impl Client {
     }
 
     pub async fn close(&self) {
-        self.cached.lock().await.take();
+        let connection = self.cached.lock().await.take();
+        if let Some(connection) = connection {
+            connection.close();
+        }
     }
 }

@@ -70,15 +70,15 @@ impl Env {
         }
     }
 
-    pub fn string_or_secret_file(&self, key: &str) -> Result<String, Error> {
+    pub fn string_or_secret_file(&self, key: &str) -> Result<Option<String>, Error> {
         let file_key = format!("{key}_FILE");
         match (self.trimmed(key)?, self.trimmed(&file_key)?) {
             (Some(_), Some(_)) => Err(Error::new(format!(
                 "envutil: {key} and {file_key} are both set"
             ))),
-            (Some(value), None) => Ok(value.to_owned()),
-            (None, Some(path)) => secret::read(&file_key, path),
-            (None, None) => Ok(String::new()),
+            (Some(value), None) => Ok(Some(value.to_owned())),
+            (None, Some(path)) => secret::read(&file_key, path).map(Some),
+            (None, None) => Ok(None),
         }
     }
 

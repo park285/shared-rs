@@ -7,6 +7,7 @@ use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
+use envutil::Env;
 use http::HeaderValue;
 use tokio::time::Instant;
 
@@ -14,8 +15,6 @@ use crate::cli::Failure;
 use crate::probe::Settings;
 
 const CLI_TIMEOUT: Duration = Duration::from_secs(4);
-
-type Lookup<'a> = dyn Fn(&str) -> Option<String> + Sync + 'a;
 
 pub fn run_main(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -28,7 +27,7 @@ pub fn run_main(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write)
             return cli::report(Err(failure), stdout, stderr);
         }
     };
-    let env = |name: &str| std::env::var(name).ok();
+    let env = Env::from_process();
     let settings = Arc::new(Settings::from_env(&env));
     let deadline = Instant::now() + CLI_TIMEOUT;
     let fetch = move |target: String, key: Option<HeaderValue>| {

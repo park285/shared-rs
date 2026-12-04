@@ -2,4 +2,17 @@
 
 ## 미출시
 
+- 공개 API에서 Go식 빈 값과 콜백 묶음을 걷어냄. `Env::string_or_secret_file`은 `Option<String>`, `iris_h3::ClientOptions::server_name`과
+  healthprobe 설정의 CA·서버 이름은 `Option<String>`을 씀. `retry`는 `RetryOptions` 대신 `RetryPolicy`와 `RetryHooks<E>`를 받음.
+  `workercontract`는 `queue_backend`·`queue_scope` 대신 `QueueTarget`을, `load_profile_from`은 `ProfileLookup` 대신 `&envutil::Env`를 받음.
+  `sqlitedb::Migration`은 `Cow<'static, str>`을 담고 `const fn from_static`을 더함.
+- `jsonv`를 `validate`만 남기고 JavaScript 속성 순서를 따르는 값 모델, `must_marshal`·`to_vec`·`format_float`, 문자열 도우미를 지움.
+  `validate`는 유한하지 않은 수도 거부함.
+- `iris_h3::Client::close`가 응답 본문이 쥔 연결도 바로 닫음.
+- `retry`가 `max_delay`에 닿은 뒤에도 jitter를 유지함.
+- 비밀 파일을 64 KiB까지만 읽음.
+- `sqlitedb::Error::Joined`가 첫 오류를 `source`로 드러냄.
+- `iris-h3`의 손으로 짠 PEM 해석기를 지우고 `rustls-pki-types`로 읽음. 비 PEM 자료·인증서 밖 블록·헤더를 거부하는 규칙은 그대로 둠.
+- healthprobe 오류를 문자열 대신 `Error` 열거형으로 바꾸고, 본문은 `httputil::read_limited`로 읽음. 환경은 `envutil::Env`로 읽음.
+
 - iris-client-go f0c3de2의 범용 Rust 크레이트 9개(`envutil`, `healthprobe`, `httputil`, `iris-h3`, `jsonv`, `kakaoformat`, `retry`, `sqlitedb`, `workercontract`)를 그대로 옮김.

@@ -139,7 +139,26 @@ impl std::error::Error for Error {
         match self {
             Self::Io { source, .. } => Some(source),
             Self::Sqlite { source, .. } | Self::MigrationFailed { source, .. } => Some(source),
+            Self::Joined(errors) => errors
+                .first()
+                .map(|error| error as &(dyn std::error::Error + 'static)),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error as _;
+
+    use super::Error;
+
+    #[test]
+    fn joined_errors_expose_the_first_as_their_source() {
+        let joined = Error::Joined(vec![Error::Closed, Error::Shutdown]);
+        assert_eq!(
+            joined.source().map(ToString::to_string),
+            Some("sqlitedb: database is closed".to_owned())
+        );
     }
 }

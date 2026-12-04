@@ -2,6 +2,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use bytes::Bytes;
+use envutil::Env;
 use http::{HeaderValue, StatusCode};
 use iris_h3::{RequestBody, Server, ServerOptions};
 use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair};
@@ -14,7 +15,7 @@ use tokio::time::Instant;
 use super::{BODY_LIMIT, Settings, fetch};
 
 fn plain() -> Settings {
-    Settings::from_env(&|_| None)
+    Settings::from_env(&Env::default())
 }
 
 fn soon() -> Instant {
@@ -121,22 +122,25 @@ async fn non_success_statuses_fail_and_redirects_are_not_followed() {
         let target = format!("{base}/ready");
         let error = fetch(&target, None, &plain(), soon())
             .await
-            .expect_err("non-2xx");
+            .expect_err("non-2xx")
+            .to_string();
         assert_eq!(error, format!("{target} status: {code}"));
     }
 }
 
 #[tokio::test]
 async fn bodies_are_capped_at_64_kib() {
-    let (base, _server) = serve_once(response("200 OK", &vec![b'a'; BODY_LIMIT])).await;
+    let limit = usize::try_from(BODY_LIMIT).expect("limit");
+    let (base, _server) = serve_once(response("200 OK", &vec![b'a'; limit])).await;
     let body = fetch(&base, None, &plain(), soon())
         .await
         .expect("at limit");
-    assert_eq!(body.len(), BODY_LIMIT);
-    let (base, _server) = serve_once(response("200 OK", &vec![b'a'; BODY_LIMIT + 1])).await;
+    assert_eq!(body.len(), limit);
+    let (base, _server) = serve_once(response("200 OK", &vec![b'a'; limit + 1])).await;
     let error = fetch(&base, None, &plain(), soon())
         .await
-        .expect_err("over limit");
+        .expect_err("over limit")
+        .to_string();
     assert_eq!(
         error,
         format!("read body {base}: healthprobe: response body exceeds limit")
@@ -151,7 +155,10 @@ async fn invalid_urls_are_rejected_before_any_request() {
         "http:///ready",
         "/ready",
     ] {
-        let error = fetch(raw, None, &plain(), soon()).await.expect_err(raw);
+        let error = fetch(raw, None, &plain(), soon())
+            .await
+            .expect_err(raw)
+            .to_string();
         assert!(error.starts_with("validate url: "), "{raw}: {error}");
     }
 }
@@ -165,7 +172,8 @@ async fn the_deadline_bounds_a_silent_server() {
     let deadline = Instant::now() + Duration::from_millis(200);
     let error = fetch(&target, None, &plain(), deadline)
         .await
-        .expect_err("silent server");
+        .expect_err("silent server")
+        .to_string();
     assert_eq!(error, format!("request {target}: deadline exceeded"));
     drop(listener);
 }
@@ -175,27 +183,32 @@ async fn https_needs_a_ca_file_and_no_client_identity() {
     let target = "https://127.0.0.1:1/ready";
     let missing = fetch(target, None, &plain(), soon())
         .await
-        .expect_err("no CA");
+        .expect_err("no CA")
+        .to_string();
     assert_eq!(
         missing,
         "client: healthprobe: HEALTHCHECK_CA_CERT_FILE is required for https"
     );
-    let absent = Settings::from_env(&|name| {
-        (name == "HEALTHCHECK_CA_CERT_FILE").then(|| "/nonexistent/ca.pem".to_owned())
-    });
+    let absent = Settings::from_env(&Env::from_vars([(
+        "HEALTHCHECK_CA_CERT_FILE",
+        "/nonexistent/ca.pem",
+    )]));
     let error = fetch(target, None, &absent, soon())
         .await
-        .expect_err("absent CA");
+        .expect_err("absent CA")
+        .to_string();
     assert!(
         error.starts_with("client: read H3 CA cert file: "),
         "{error}"
     );
-    let identity = Settings::from_env(&|name| {
-        (name == "HEALTHCHECK_CLIENT_KEY_FILE").then(|| "client.key".to_owned())
-    });
+    let identity = Settings::from_env(&Env::from_vars([(
+        "HEALTHCHECK_CLIENT_KEY_FILE",
+        "client.key",
+    )]));
     let error = fetch(target, None, &identity, soon())
         .await
-        .expect_err("mTLS");
+        .expect_err("mTLS")
+        .to_string();
     assert!(error.ends_with("are not supported"), "{error}");
 }
 
@@ -262,11 +275,10 @@ async fn https_trusts_the_certificate_named_by_the_ca_file_under_a_server_name()
     let name = "healthprobe-h3.local";
     let server = serve_h3(name);
     let ca_file = server.certificate.to_string_lossy().into_owned();
-    let settings = Settings::from_env(&|variable| match variable {
-        "HEALTHCHECK_CA_CERT_FILE" => Some(ca_file.clone()),
-        "HEALTHCHECK_SERVER_NAME" => Some(name.to_owned()),
-        _ => None,
-    });
+    let settings = Settings::from_env(&Env::from_vars([
+        ("HEALTHCHECK_CA_CERT_FILE", ca_file.as_str()),
+        ("HEALTHCHECK_SERVER_NAME", name),
+    ]));
     let target = format!("https://{}/ready", server.address);
     let key = HeaderValue::from_static("probe-secret");
     let body = fetch(&target, Some(&key), &settings, soon())
@@ -275,7 +287,8 @@ async fn https_trusts_the_certificate_named_by_the_ca_file_under_a_server_name()
     assert_eq!(body, Bytes::from_static(b"ready"));
     let error = fetch(&target, None, &settings, soon())
         .await
-        .expect_err("no API key");
+        .expect_err("no API key")
+        .to_string();
     assert_eq!(error, format!("{target} status: 401"));
     let _ = server.stop.send(());
     server.serving.await.expect("serve");

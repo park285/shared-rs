@@ -66,6 +66,32 @@ impl QueueScope {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueTarget {
+    Memory,
+    Sqlite(QueueScope),
+    Postgres(QueueScope),
+    Valkey(QueueScope),
+}
+
+impl QueueTarget {
+    pub const fn backend(self) -> QueueBackend {
+        match self {
+            Self::Memory => QueueBackend::Memory,
+            Self::Sqlite(_) => QueueBackend::Sqlite,
+            Self::Postgres(_) => QueueBackend::Postgres,
+            Self::Valkey(_) => QueueBackend::Valkey,
+        }
+    }
+
+    pub const fn scope(self) -> QueueScope {
+        match self {
+            Self::Memory => QueueScope::Process,
+            Self::Sqlite(scope) | Self::Postgres(scope) | Self::Valkey(scope) => scope,
+        }
+    }
+}
+
 pub enum Totals {
     Counters(Arc<Counters>),
     Snapshot(TotalsSource),
@@ -82,8 +108,7 @@ impl Totals {
 
 pub struct Registration {
     pub worker_id: String,
-    pub queue_backend: QueueBackend,
-    pub queue_scope: QueueScope,
+    pub queue_target: QueueTarget,
     pub per_job_deadline_validated: bool,
     pub executor: Option<ExecutorSource>,
     pub queue: Option<QueueSource>,
@@ -151,14 +176,10 @@ fn registration_problem(
     registration: &Registration,
 ) -> Option<&'static str> {
     let enabled = worker.executor.enabled;
-    if registration.queue_backend == QueueBackend::Memory
-        && registration.queue_scope != QueueScope::Process
-    {
-        Some("memory queue must use process scope")
-    } else if enabled && registration.executor.is_none() {
+    if enabled && registration.executor.is_none() {
         Some("executor snapshot source required")
     } else if registration.queue.is_none()
-        && (registration.queue_backend != QueueBackend::Memory || enabled)
+        && (registration.queue_target != QueueTarget::Memory || enabled)
     {
         Some("queue snapshot source required")
     } else if worker.executor.attempt_timeout.mode() == DurationMode::PerJob
@@ -282,8 +303,8 @@ fn queue_diagnostics(
         snapshot
     };
     QueueDiagnostics {
-        backend: registration.queue_backend,
-        scope: registration.queue_scope,
+        backend: registration.queue_target.backend(),
+        scope: registration.queue_target.scope(),
         bounded: worker.queue.capacity.items().is_some(),
         capacity: worker.queue.capacity.items(),
         depth: snapshot.depth(),

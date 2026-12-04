@@ -2,7 +2,6 @@ mod certificate;
 mod client;
 mod connection;
 mod error;
-mod pem;
 mod roots;
 mod server;
 #[cfg(test)]

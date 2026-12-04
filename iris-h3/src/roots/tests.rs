@@ -16,6 +16,16 @@ fn ca_bundle_accepts_certificate_blocks_with_blank_lines() {
 }
 
 #[test]
+fn ca_bundle_accepts_crlf_and_trailing_whitespace() {
+    let crlf = format!("{}{}", certificate(), certificate()).replace('\n', "\r\n");
+    let padded = certificate().replace('\n', " \t\n");
+    for bundle in [crlf, padded] {
+        let roots = parse_roots(bundle.as_bytes()).expect(&bundle);
+        assert!(!roots.is_empty(), "{bundle}");
+    }
+}
+
+#[test]
 fn ca_bundle_rejects_anything_but_plain_certificates() {
     let first = certificate();
     let with_headers = first.replacen(
@@ -27,6 +37,8 @@ fn ca_bundle_rejects_anything_but_plain_certificates() {
         format!("leading\n{first}"),
         format!("{first}trailing"),
         format!("{first}-----BEGIN PRIVATE KEY-----\naW52YWxpZA==\n-----END PRIVATE KEY-----\n"),
+        format!("-----BEGIN FOO-----\naW52YWxpZA==\n-----END FOO-----\n{first}"),
+        format!("{first}-----BEGIN CERTIFICATE-----\n"),
         with_headers,
         "-----BEGIN CERTIFICATE-----\naW52YWxpZA==\n-----END CERTIFICATE-----\n".to_owned(),
         "-----BEGIN CERTIFICATE-----\nnot base64\n".to_owned(),

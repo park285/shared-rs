@@ -6,6 +6,8 @@ use rustix::fs::{Mode, OFlags};
 
 use crate::error::Error;
 
+const MAX_SECRET_BYTES: u64 = 64 * 1024;
+
 #[cfg(test)]
 mod tests;
 
@@ -15,7 +17,7 @@ pub fn read(file_key: &str, path: &str) -> Result<String, Error> {
     let before = fs::symlink_metadata(path)
         .map_err(|error| Error::io(describe("is not readable"), error))?;
     check(&before).map_err(|problem| Error::new(describe(&problem)))?;
-    let mut file = open(path).map_err(|error| Error::io(describe("is not readable"), error))?;
+    let file = open(path).map_err(|error| Error::io(describe("is not readable"), error))?;
     let opened = file
         .metadata()
         .map_err(|error| Error::io(describe("cannot be inspected"), error))?;
@@ -24,8 +26,14 @@ pub fn read(file_key: &str, path: &str) -> Result<String, Error> {
         return Err(Error::new(describe("changed while opening")));
     }
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
+    file.take(MAX_SECRET_BYTES + 1)
+        .read_to_end(&mut bytes)
         .map_err(|error| Error::io(describe("cannot be read"), error))?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_SECRET_BYTES {
+        return Err(Error::new(describe(&format!(
+            "is larger than {MAX_SECRET_BYTES} bytes"
+        ))));
+    }
     let text = String::from_utf8(bytes).map_err(|_| Error::new(describe("is not valid UTF-8")))?;
     let value = text.trim();
     if value.is_empty() {

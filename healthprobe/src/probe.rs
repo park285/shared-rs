@@ -1,37 +1,45 @@
+mod error;
 mod http1;
 mod http3;
 #[cfg(test)]
 mod tests;
 
-use std::fmt::Display;
+use std::ffi::OsString;
 
 use bytes::Bytes;
+use envutil::Env;
 use http::{HeaderName, HeaderValue, Uri};
+use httputil::ReadError;
 use tokio::time::Instant;
 
-use crate::Lookup;
+pub use error::{Cause, ClientError, Error, UrlError};
 
 const CA_CERT_FILE_ENV: &str = "HEALTHCHECK_CA_CERT_FILE";
 const SERVER_NAME_ENV: &str = "HEALTHCHECK_SERVER_NAME";
 const CLIENT_CERT_FILE_ENV: &str = "HEALTHCHECK_CLIENT_CERT_FILE";
 const CLIENT_KEY_FILE_ENV: &str = "HEALTHCHECK_CLIENT_KEY_FILE";
 const API_KEY: HeaderName = HeaderName::from_static("x-api-key");
-const BODY_LIMIT: usize = 64 << 10;
-const BODY_TOO_LARGE: &str = "healthprobe: response body exceeds limit";
+const BODY_LIMIT: u64 = 64 << 10;
 
 pub struct Settings {
-    ca_file: String,
-    server_name: String,
+    ca_file: Option<String>,
+    server_name: Option<String>,
     client_identity: bool,
 }
 
+pub fn text(env: &Env, name: &str) -> Option<String> {
+    env.var_os(name)
+        .and_then(|value| OsString::into_string(value).ok())
+}
+
 impl Settings {
-    pub fn from_env(env: &Lookup<'_>) -> Self {
-        let set = |name: &str| env(name).is_some_and(|value| !value.is_empty());
+    pub fn from_env(env: &Env) -> Self {
+        let set = |name: &str| text(env, name).filter(|value| !value.is_empty());
         Self {
-            ca_file: env(CA_CERT_FILE_ENV).unwrap_or_default(),
-            server_name: env(SERVER_NAME_ENV).unwrap_or_default(),
-            client_identity: set(CLIENT_CERT_FILE_ENV) || set(CLIENT_KEY_FILE_ENV),
+            ca_file: set(CA_CERT_FILE_ENV),
+            server_name: set(SERVER_NAME_ENV),
+            client_identity: set(CLIENT_CERT_FILE_ENV).is_some()
+                || set(CLIENT_KEY_FILE_ENV).is_some(),
         }
     }
 }
@@ -44,22 +52,17 @@ struct Target<'a> {
     https: bool,
 }
 
-fn parse(raw: &str) -> Result<Target<'_>, String> {
-    let uri: Uri = raw.parse().map_err(|error| format!("parse url: {error}"))?;
+fn parse(raw: &str) -> Result<Target<'_>, UrlError> {
+    let uri: Uri = raw.parse().map_err(UrlError::Parse)?;
     let https = match uri.scheme_str() {
         Some("http") => false,
         Some("https") => true,
-        other => {
-            return Err(format!(
-                "unsupported url scheme: {}",
-                other.unwrap_or_default()
-            ));
-        }
+        other => return Err(UrlError::Scheme(other.unwrap_or_default().to_owned())),
     };
     let host = uri
         .host()
         .filter(|host| !host.is_empty())
-        .ok_or_else(|| "url missing host".to_owned())?;
+        .ok_or(UrlError::MissingHost)?;
     let bare = host
         .strip_prefix('[')
         .and_then(|rest| rest.strip_suffix(']'));
@@ -73,29 +76,30 @@ fn parse(raw: &str) -> Result<Target<'_>, String> {
     })
 }
 
-#[derive(Default)]
-struct Capped(Vec<u8>);
-
-impl Capped {
-    fn push(&mut self, chunk: &[u8]) -> Result<(), &'static str> {
-        if self.0.len() + chunk.len() > BODY_LIMIT {
-            return Err(BODY_TOO_LARGE);
-        }
-        self.0.extend_from_slice(chunk);
-        Ok(())
-    }
-
-    fn into_bytes(self) -> Bytes {
-        Bytes::from(self.0)
+fn request_error(target: &Target<'_>, cause: Cause) -> Error {
+    Error::Request {
+        target: target.raw.to_owned(),
+        cause,
     }
 }
 
-fn request_error(target: &Target<'_>, error: impl Display) -> String {
-    format!("request {}: {error}", target.raw)
+fn read_error<E>(
+    target: &Target<'_>,
+    error: ReadError<E>,
+    cause: impl FnOnce(E) -> Cause,
+) -> Error {
+    let cause = match error {
+        ReadError::TooLarge { .. } => Cause::TooLarge,
+        ReadError::Body(error) => cause(error),
+    };
+    body_error(target, cause)
 }
 
-fn body_error(target: &Target<'_>, error: impl Display) -> String {
-    format!("read body {}: {error}", target.raw)
+fn body_error(target: &Target<'_>, cause: Cause) -> Error {
+    Error::Body {
+        target: target.raw.to_owned(),
+        cause,
+    }
 }
 
 pub async fn fetch(
@@ -103,8 +107,8 @@ pub async fn fetch(
     key: Option<&HeaderValue>,
     settings: &Settings,
     deadline: Instant,
-) -> Result<Bytes, String> {
-    let target = parse(raw).map_err(|error| format!("validate url: {error}"))?;
+) -> Result<Bytes, Error> {
+    let target = parse(raw).map_err(Error::Url)?;
     let exchange = async {
         if target.https {
             http3::get(&target, key, settings).await
@@ -114,9 +118,12 @@ pub async fn fetch(
     };
     let (status, body) = tokio::time::timeout_at(deadline, exchange)
         .await
-        .map_err(|_| request_error(&target, "deadline exceeded"))??;
+        .map_err(|_| request_error(&target, Cause::Deadline))??;
     if !status.is_success() {
-        return Err(format!("{raw} status: {}", status.as_u16()));
+        return Err(Error::Status {
+            target: raw.to_owned(),
+            status,
+        });
     }
     Ok(body)
 }

@@ -1,9 +1,9 @@
-use std::ffi::OsString;
 use std::os::unix::fs::symlink;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use envutil::Env;
 use rustix::fs::{CWD, FileType, Mode, mknodat};
 use tempfile::TempDir;
 
@@ -176,13 +176,12 @@ fn identity_and_roster_must_match() {
     );
 }
 
-fn lookup(file: Option<&str>, source: Option<&str>) -> impl Fn(&str) -> Option<OsString> + use<> {
-    let (file, source) = (file.map(OsString::from), source.map(OsString::from));
-    move |name| match name {
-        PROFILE_FILE_ENV => file.clone(),
-        PROFILE_SOURCE_FILE_ENV => source.clone(),
-        _ => None,
-    }
+fn lookup(file: Option<&str>, source: Option<&str>) -> Env {
+    Env::from_vars(
+        [(PROFILE_FILE_ENV, file), (PROFILE_SOURCE_FILE_ENV, source)]
+            .into_iter()
+            .filter_map(|(name, value)| value.map(|value| (name, value))),
+    )
 }
 
 #[test]

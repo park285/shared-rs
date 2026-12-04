@@ -11,7 +11,6 @@ name = "iris_h3"
 path = "src/lib.rs"
 
 [dependencies]
-base64ct = { workspace = true }
 bytes = { workspace = true }
 h3 = { workspace = true }
 h3-quinn = { workspace = true }

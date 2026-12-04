@@ -75,7 +75,7 @@ pub fn client_for(roots_pem: &str, address: SocketAddr, server_name: &str) -> Cl
         ClientOptions {
             host: address.ip().to_string(),
             port: address.port(),
-            server_name: server_name.to_owned(),
+            server_name: Some(server_name.to_owned()),
             guard: None,
             handshake_timeout: Some(Duration::from_secs(2)),
         },
