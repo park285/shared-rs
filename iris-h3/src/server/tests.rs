@@ -43,9 +43,21 @@ where
     F: Fn(http::Request<RequestBody>) -> R + Send + Sync + 'static,
     R: Future<Output = http::Response<Bytes>> + Send + 'static,
 {
+    start_draining(identity, handler, Duration::from_secs(1))
+}
+
+fn start_draining<F, R>(identity: &Pair, handler: F, drain_timeout: Duration) -> Running
+where
+    F: Fn(http::Request<RequestBody>) -> R + Send + Sync + 'static,
+    R: Future<Output = http::Response<Bytes>> + Send + 'static,
+{
     let directory = tempfile::tempdir().expect("tempdir");
     files(directory.path()).write(&identity.certificate, &identity.key);
-    let server = Server::bind(&options(directory.path())).expect("bind");
+    let server = Server::bind(&ServerOptions {
+        drain_timeout,
+        ..options(directory.path())
+    })
+    .expect("bind");
     let address = server.local_addr().expect("address");
     let (stop, stopped) = oneshot::channel();
     let serving = tokio::spawn(server.serve(handler, async move {
@@ -305,6 +317,25 @@ async fn closing_a_client_ends_the_connection_a_response_still_holds() {
     let elapsed = started.elapsed();
     drop(response);
     assert!(elapsed < Duration::from_millis(500), "{elapsed:?}");
+}
+
+#[tokio::test]
+async fn shutdown_does_not_wait_for_an_idle_client_to_close() {
+    let identity = pair();
+    let running = start_draining(&identity, echo, Duration::from_secs(10));
+    let address = running.address;
+    let idle = client(&identity.authority, address);
+    let response = idle
+        .send(&post(address, "/idle"), &[])
+        .await
+        .expect("response");
+    assert_eq!(read_all(response.body).await, b"POST /idle 0");
+    let started = Instant::now();
+    let _ = running.stop.send(());
+    running.serving.await.expect("serve");
+    let elapsed = started.elapsed();
+    drop(idle);
+    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
 }
 
 #[tokio::test]

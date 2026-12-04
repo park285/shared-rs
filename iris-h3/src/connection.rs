@@ -16,6 +16,7 @@ use crate::roots::Roots;
 use crate::verifier::Verifier;
 
 const ALPN_H3: &[u8] = b"h3";
+const CLOSE_FLUSH: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct QuicSettings {
@@ -80,7 +81,7 @@ pub struct Connection {
     sender: h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>,
     quic: quinn::Connection,
     _driver: Driver,
-    _endpoint: quinn::Endpoint,
+    endpoint: quinn::Endpoint,
 }
 
 impl Drop for Connection {
@@ -156,7 +157,7 @@ pub async fn connect(
         sender,
         quic,
         _driver: DropGuard::new(task, |handle| handle.abort()),
-        _endpoint: endpoint,
+        endpoint,
     })
 }
 
@@ -201,6 +202,11 @@ impl Body for RecvBody {
 impl Connection {
     pub fn close(&self) {
         self.quic.close(0_u32.into(), b"");
+    }
+
+    pub(crate) async fn close_flushed(&self) {
+        self.close();
+        let _ = tokio::time::timeout(CLOSE_FLUSH, self.endpoint.wait_idle()).await;
     }
 
     pub fn is_closed(&self) -> bool {
