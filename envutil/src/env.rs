@@ -46,6 +46,10 @@ impl Env {
         Ok(self.trimmed(key)?.unwrap_or(default).to_owned())
     }
 
+    pub fn get(&self, key: &str) -> Result<Option<String>, Error> {
+        Ok(self.trimmed(key)?.map(str::to_owned))
+    }
+
     pub fn int(&self, key: &str, default: i64) -> Result<i64, Error> {
         let Some(value) = self.trimmed(key)? else {
             return Ok(default);

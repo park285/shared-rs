@@ -112,3 +112,14 @@ fn a_value_and_its_file_cannot_both_be_set() {
         ]
     );
 }
+
+#[test]
+fn get_trims_and_reports_blank_as_unset() {
+    let env = env(&[("SET", "  value \t"), ("BLANK", " \n ")]);
+    let read = [
+        shown(env.get("SET")),
+        shown(env.get("BLANK")),
+        shown(env.get("UNSET")),
+    ];
+    assert_eq!(read, [Ok(Some("value".to_owned())), Ok(None), Ok(None)]);
+}

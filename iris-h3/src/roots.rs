@@ -89,7 +89,7 @@ fn frame(pem_bytes: &[u8]) -> Result<Framed, Error> {
 
 pub fn load_roots(path: &Path) -> Result<Roots, Error> {
     let pem = crate::pemfile::read(path)
-        .map_err(|error| Error::new(Kind::Config, format!("read H3 CA cert file: {error}")))?;
+        .map_err(|error| Error::caused(Kind::Config, "read H3 CA cert file", error))?;
     parse_roots(&pem)
 }
 

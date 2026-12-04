@@ -1,4 +1,6 @@
-use super::parse_roots;
+use std::assert_matches;
+
+use super::{load_roots, parse_roots};
 use crate::Kind;
 
 fn certificate() -> String {
@@ -52,4 +54,16 @@ fn ca_bundle_rejects_anything_but_plain_certificates() {
             "{error}"
         );
     }
+}
+
+#[test]
+fn load_roots_keeps_the_io_error_as_source() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let error = load_roots(&directory.path().join("missing.pem")).expect_err("missing");
+    let source = std::error::Error::source(&error)
+        .and_then(|source| source.downcast_ref::<std::io::Error>());
+    assert_matches!(
+        source.map(std::io::Error::kind),
+        Some(std::io::ErrorKind::NotFound)
+    );
 }

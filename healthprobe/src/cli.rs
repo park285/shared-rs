@@ -11,8 +11,6 @@ use envutil::Env;
 use http::HeaderValue;
 use tokio::task::JoinSet;
 
-use crate::probe::text;
-
 const USAGE: &str = "usage: healthcheck <url> [url...]|--api-key-env <env> <url> [url...]|--body <url>|--body-api-key-env <env> <url>";
 
 pub struct Failure {
@@ -75,7 +73,8 @@ fn api_key(name: &str, env: &Env) -> Result<HeaderValue, Failure> {
             message: "api key env name must not be empty".to_owned(),
         });
     }
-    let value = text(env, name)
+    let value = env
+        .get(name)
         .map_err(|error| Failure::failed(error.to_string()))?
         .ok_or_else(|| Failure::failed(format!("{name} is empty or not set")))?;
     let mut header = HeaderValue::from_str(&value)
