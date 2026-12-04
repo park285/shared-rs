@@ -30,12 +30,12 @@ pub use metrics::{Labels, MetricFamily, MetricSample, MetricType, MetricValue, w
 pub use profile::{
     CapacityMode, CapacityPolicy, DurationMode, DurationPolicy, ExecutorProfile, Identity,
     IdentitySummary, LoadedProfile, PROFILE_FILE_ENV, PROFILE_SOURCE_FILE_ENV, Profile,
-    ProfileFileErrorCode, ProfileLookup, QueueProfile, WorkerProfile, load_profile_file,
-    load_profile_from, load_profile_from_env,
+    ProfileFileErrorCode, QueueProfile, WorkerProfile, load_profile_file, load_profile_from,
+    load_profile_from_env,
 };
 pub use registry::{
-    ExecutorSource, QueueBackend, QueueScope, QueueSource, Registration, Registry, RegistryBuilder,
-    Totals, TotalsSource,
+    ExecutorSource, QueueBackend, QueueScope, QueueSource, QueueTarget, Registration, Registry,
+    RegistryBuilder, Totals, TotalsSource,
 };
 pub use sampler::{
     QUEUE_SAMPLE_INTERVAL, QUEUE_SAMPLE_TIMEOUT, QueueSampler, QueueSnapshot,

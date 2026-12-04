@@ -6,7 +6,7 @@ use http::StatusCode;
 use http::header::CONTENT_TYPE;
 use serde_json::Value;
 
-use super::{QueueBackend, QueueScope, Registration, Registry, RegistryBuilder, Totals};
+use super::{QueueScope, QueueTarget, Registration, Registry, RegistryBuilder, Totals};
 use crate::counters::{AdmissionTotals, AttemptTotals, DiscardTotals, WorkerTotals};
 use crate::diagnostics::QueueDiagnostics;
 use crate::sampler::{QueueSnapshot, QueueSnapshotErrorCode, QueueSnapshotStatus, QueueValues};
@@ -28,8 +28,7 @@ pub fn running(workers: u64, in_flight: u64, oldest: u64) -> super::ExecutorSour
 pub fn memory(id: &str, executor: Option<super::ExecutorSource>) -> Registration {
     Registration {
         worker_id: id.to_owned(),
-        queue_backend: QueueBackend::Memory,
-        queue_scope: QueueScope::Process,
+        queue_target: QueueTarget::Memory,
         per_job_deadline_validated: true,
         executor,
         queue: Some(Box::new(|| {
@@ -69,8 +68,7 @@ pub fn fixture_registry() -> Registry {
     let mut builder = builder(load_profile_file(valid_profile_path(), CHATBOT).unwrap());
     builder
         .register(Registration {
-            queue_backend: QueueBackend::Postgres,
-            queue_scope: QueueScope::Shared,
+            queue_target: QueueTarget::Postgres(QueueScope::Shared),
             queue: Some(Box::new(|| {
                 QueueSnapshot::unavailable(QueueSnapshotErrorCode::Failed, Some(OBSERVED - 16_000))
             })),
@@ -124,10 +122,6 @@ fn registration_needs_matching_sources_and_policies() {
     let rejected = [
         memory("unknown", Some(running(1, 0, 0))),
         memory("draw", None),
-        Registration {
-            queue_scope: QueueScope::Shared,
-            ..memory("draw", Some(running(1, 0, 0)))
-        },
         Registration {
             queue: None,
             ..memory("draw", Some(running(1, 0, 0)))

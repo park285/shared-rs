@@ -12,8 +12,10 @@ path = "src/lib.rs"
 
 [dependencies]
 bytes = { workspace = true }
+envutil = { workspace = true }
 http = { workspace = true }
 http-body-util = { workspace = true }
+httputil = { workspace = true }
 hyper = { workspace = true, features = ["client", "http1"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 iris-h3 = { workspace = true }

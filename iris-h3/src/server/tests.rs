@@ -289,6 +289,25 @@ async fn shutdown_finishes_in_flight_requests_and_refuses_new_ones() {
 }
 
 #[tokio::test]
+async fn closing_a_client_ends_the_connection_a_response_still_holds() {
+    let identity = pair();
+    let running = start(&identity, echo);
+    let address = running.address;
+    let held = client(&identity.authority, address);
+    let response = held
+        .send(&post(address, "/held"), &[])
+        .await
+        .expect("response");
+    held.close().await;
+    let started = Instant::now();
+    let _ = running.stop.send(());
+    running.serving.await.expect("serve");
+    let elapsed = started.elapsed();
+    drop(response);
+    assert!(elapsed < Duration::from_millis(500), "{elapsed:?}");
+}
+
+#[tokio::test]
 async fn new_connections_use_a_reloaded_certificate() {
     let first = pair();
     let second = pair();

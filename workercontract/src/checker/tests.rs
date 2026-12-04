@@ -3,6 +3,7 @@ use std::os::unix::fs::symlink;
 use std::sync::Arc;
 use std::time::Duration;
 
+use envutil::Env;
 use rustix::fs::{CWD, FileType, Mode, mknodat};
 use tempfile::TempDir;
 
@@ -93,11 +94,10 @@ fn unopenable_paths_are_unreadable() {
     let loaded = load_profile_file(valid_profile_path(), CHATBOT).unwrap();
     let source = blocker.join("profile.json").to_string_lossy().into_owned();
     let release = valid_profile_path().to_string_lossy().into_owned();
-    let lookup = |name: &str| match name {
-        PROFILE_FILE_ENV => Some(release.clone().into()),
-        PROFILE_SOURCE_FILE_ENV => Some(source.clone().into()),
-        _ => None,
-    };
+    let lookup = Env::from_vars([
+        (PROFILE_FILE_ENV, release.as_str()),
+        (PROFILE_SOURCE_FILE_ENV, source.as_str()),
+    ]);
     let observed = load_profile_from(CHATBOT, &lookup).unwrap();
     assert_eq!(observed.hash(), loaded.hash());
     assert_eq!(
@@ -112,11 +112,10 @@ fn a_desired_source_is_compared_at_creation() {
     let source = write_file(&dir, "desired.json", valid_profile_text());
     let release = valid_profile_path().to_string_lossy().into_owned();
     let desired = source.to_string_lossy().into_owned();
-    let lookup = |name: &str| match name {
-        PROFILE_FILE_ENV => Some(release.clone().into()),
-        PROFILE_SOURCE_FILE_ENV => Some(desired.clone().into()),
-        _ => None,
-    };
+    let lookup = Env::from_vars([
+        (PROFILE_FILE_ENV, release.as_str()),
+        (PROFILE_SOURCE_FILE_ENV, desired.as_str()),
+    ]);
     let loaded = load_profile_from(CHATBOT, &lookup).unwrap();
     assert!(ProfileFileChecker::new(&loaded, at(1)).status().matches);
     fs::write(&source, "a different, undecodable desired profile").unwrap();

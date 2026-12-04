@@ -4,11 +4,14 @@ mod tests;
 use std::future::Future;
 use std::io::Write;
 
+use std::fmt::Display;
+
 use bytes::Bytes;
+use envutil::Env;
 use http::HeaderValue;
 use tokio::task::JoinSet;
 
-use crate::Lookup;
+use crate::probe::text;
 
 const USAGE: &str = "usage: healthcheck <url> [url...]|--api-key-env <env> <url> [url...]|--body <url>|--body-api-key-env <env> <url>";
 
@@ -64,7 +67,7 @@ fn command(args: &[String]) -> Option<Command<'_>> {
     Some(command)
 }
 
-fn api_key(name: &str, env: &Lookup<'_>) -> Result<HeaderValue, Failure> {
+fn api_key(name: &str, env: &Env) -> Result<HeaderValue, Failure> {
     let name = name.trim();
     if name.is_empty() {
         return Err(Failure {
@@ -72,7 +75,7 @@ fn api_key(name: &str, env: &Lookup<'_>) -> Result<HeaderValue, Failure> {
             message: "api key env name must not be empty".to_owned(),
         });
     }
-    let value = env(name).unwrap_or_default();
+    let value = text(env, name).unwrap_or_default();
     if value.trim().is_empty() {
         return Err(Failure::failed(format!("{name} is empty or not set")));
     }
@@ -82,14 +85,15 @@ fn api_key(name: &str, env: &Lookup<'_>) -> Result<HeaderValue, Failure> {
     Ok(header)
 }
 
-pub async fn execute<F, Fut>(
+pub async fn execute<F, Fut, E>(
     args: &[String],
-    env: &Lookup<'_>,
+    env: &Env,
     fetch: F,
 ) -> Result<Option<Bytes>, Failure>
 where
     F: Fn(String, Option<HeaderValue>) -> Fut + Sync,
-    Fut: Future<Output = Result<Bytes, String>> + Send + 'static,
+    Fut: Future<Output = Result<Bytes, E>> + Send + 'static,
+    E: Display + Send + 'static,
 {
     let Command { key_env, mode } = command(args).ok_or_else(Failure::usage)?;
     let key = key_env.map(|name| api_key(name, env)).transpose()?;
@@ -100,18 +104,19 @@ where
         Mode::Body(target) => fetch(target.to_owned(), key)
             .await
             .map(Some)
-            .map_err(Failure::failed),
+            .map_err(|error| Failure::failed(error.to_string())),
     }
 }
 
-async fn check_all<F, Fut>(
+async fn check_all<F, Fut, E>(
     targets: &[String],
     key: Option<&HeaderValue>,
     fetch: &F,
 ) -> Result<(), Failure>
 where
     F: Fn(String, Option<HeaderValue>) -> Fut + Sync,
-    Fut: Future<Output = Result<Bytes, String>> + Send + 'static,
+    Fut: Future<Output = Result<Bytes, E>> + Send + 'static,
+    E: Display + Send + 'static,
 {
     let mut checks = JoinSet::new();
     for target in targets {

@@ -85,7 +85,7 @@ pub struct Connection {
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        self.quic.close(0_u32.into(), b"");
+        self.close();
     }
 }
 
@@ -199,6 +199,10 @@ impl Body for RecvBody {
 }
 
 impl Connection {
+    pub fn close(&self) {
+        self.quic.close(0_u32.into(), b"");
+    }
+
     pub fn is_closed(&self) -> bool {
         self.quic.close_reason().is_some()
     }

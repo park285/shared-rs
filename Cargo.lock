@@ -60,12 +60,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
-name = "base64ct"
-version = "1.8.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
-
-[[package]]
 name = "bit-vec"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -385,8 +379,10 @@ name = "healthprobe"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "envutil",
  "http",
  "http-body-util",
+ "httputil",
  "hyper",
  "hyper-util",
  "iris-h3",
@@ -484,7 +480,6 @@ dependencies = [
 name = "iris-h3"
 version = "0.1.0"
 dependencies = [
- "base64ct",
  "bytes",
  "h3",
  "h3-quinn",
@@ -1379,6 +1374,7 @@ name = "workercontract"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "envutil",
  "http",
  "jsonv",
  "ring",

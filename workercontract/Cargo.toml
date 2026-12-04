@@ -12,6 +12,7 @@ path = "src/lib.rs"
 
 [dependencies]
 bytes = { workspace = true }
+envutil = { workspace = true }
 http = { workspace = true }
 jsonv = { workspace = true }
 ring = { workspace = true }

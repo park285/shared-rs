@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
+use envutil::Env;
 use http::HeaderValue;
 use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::{Barrier, Notify, oneshot};
@@ -22,11 +23,7 @@ where
     F: Fn(String, Option<HeaderValue>) -> Fut + Sync,
     Fut: Future<Output = Result<Bytes, String>> + Send + 'static,
 {
-    let lookup = |name: &str| {
-        env.iter()
-            .find(|(key, _)| *key == name)
-            .map(|(_, value)| (*value).to_owned())
-    };
+    let lookup = Env::from_vars(env.iter().copied());
     let outcome = execute(&strings(args), &lookup, fetch).await;
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     let code = report(outcome, &mut stdout, &mut stderr);
@@ -209,7 +206,7 @@ async fn body_mode_writes_the_response_and_reports_write_failures() {
         run_cli(&args, &[], failing).await,
         (1, String::new(), "http://x/ready status: 500\n".to_owned())
     );
-    let outcome = execute(&strings(&args), &|_| None, answer("body")).await;
+    let outcome = execute(&strings(&args), &Env::default(), answer("body")).await;
     let mut stderr = Vec::new();
     let code = report(outcome, &mut Failing, &mut stderr);
     assert_eq!((code, stderr.as_slice()), (1, &b"write failed\n"[..]));

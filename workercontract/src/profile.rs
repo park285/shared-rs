@@ -4,10 +4,11 @@ mod file;
 mod tests;
 
 use std::collections::BTreeMap;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use envutil::Env;
 use serde::Serialize;
 
 pub use file::ProfileFileErrorCode;
@@ -18,8 +19,6 @@ pub const PROFILE_FILE_ENV: &str = "STACK_WORKER_PROFILE_FILE";
 pub const PROFILE_SOURCE_FILE_ENV: &str = "STACK_WORKER_PROFILE_SOURCE_FILE";
 
 const BOM: &[u8] = b"\xef\xbb\xbf";
-
-pub type ProfileLookup<'a> = dyn Fn(&str) -> Option<OsString> + 'a;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Identity<'a> {
@@ -217,14 +216,12 @@ pub fn read_file(path: &Path) -> Result<Vec<u8>, ProfileFileErrorCode> {
 }
 
 pub fn load_profile_from_env(identity: Identity<'_>) -> Result<LoadedProfile, Error> {
-    load_profile_from(identity, &|name| std::env::var_os(name))
+    load_profile_from(identity, &Env::from_process())
 }
 
-pub fn load_profile_from(
-    identity: Identity<'_>,
-    lookup: &ProfileLookup<'_>,
-) -> Result<LoadedProfile, Error> {
-    let path = lookup(PROFILE_FILE_ENV)
+pub fn load_profile_from(identity: Identity<'_>, env: &Env) -> Result<LoadedProfile, Error> {
+    let path = env
+        .var_os(PROFILE_FILE_ENV)
         .filter(|path| !path.is_empty())
         .ok_or_else(|| Error::new(format!("workercontract: {PROFILE_FILE_ENV} is required")))?;
     if padded(&path) {
@@ -232,7 +229,7 @@ pub fn load_profile_from(
             "workercontract: {PROFILE_FILE_ENV} must not contain surrounding whitespace"
         )));
     }
-    let source = lookup(PROFILE_SOURCE_FILE_ENV);
+    let source = env.var_os(PROFILE_SOURCE_FILE_ENV);
     if source
         .as_deref()
         .is_some_and(|source| source.is_empty() || padded(source))

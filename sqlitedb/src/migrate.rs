@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ring::digest::{Digest, SHA256, digest};
@@ -15,12 +16,19 @@ const FOREIGN_KEY_CHECK_SQL: &str = include_str!("../queries/foreign_key_check.s
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Migration {
-    pub name: String,
-    pub sql: String,
+    pub name: Cow<'static, str>,
+    pub sql: Cow<'static, str>,
 }
 
 impl Migration {
-    pub fn new(name: impl Into<String>, sql: impl Into<String>) -> Self {
+    pub const fn from_static(name: &'static str, sql: &'static str) -> Self {
+        Self {
+            name: Cow::Borrowed(name),
+            sql: Cow::Borrowed(sql),
+        }
+    }
+
+    pub fn new(name: impl Into<Cow<'static, str>>, sql: impl Into<Cow<'static, str>>) -> Self {
         Self {
             name: name.into(),
             sql: sql.into(),
@@ -158,7 +166,7 @@ fn record(
     let failed = |action| {
         move |source| Error::MigrationFailed {
             action,
-            name: migration.name.clone(),
+            name: migration.name.clone().into_owned(),
             source,
         }
     };

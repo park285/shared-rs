@@ -5,9 +5,12 @@ use std::sync::Arc;
 
 use rustls::RootCertStore;
 use rustls_pki_types::CertificateDer;
+use rustls_pki_types::pem::{PemObject, SectionKind};
 
 use crate::error::{Error, Kind};
-use crate::pem;
+
+const BEGIN: &[u8] = b"-----BEGIN CERTIFICATE-----";
+const END: &[u8] = b"-----END CERTIFICATE-----";
 
 fn trim_space(bytes: &[u8]) -> &[u8] {
     let space = |byte: &u8| matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c);
@@ -51,25 +54,56 @@ impl From<Arc<RootCertStore>> for Roots {
     }
 }
 
-pub fn parse_roots(pem_bytes: &[u8]) -> Result<Roots, Error> {
-    let mut roots = RootCertStore::empty();
-    let mut certificates = Vec::new();
-    let mut remaining = pem_bytes;
-    while !trim_space(remaining).is_empty() {
-        let trimmed = trim_space(remaining);
-        if !trimmed.starts_with(b"-----BEGIN ") {
-            return Err(invalid("non-PEM data"));
+struct Framed {
+    text: Vec<u8>,
+    blocks: usize,
+}
+
+fn frame(pem_bytes: &[u8]) -> Result<Framed, Error> {
+    let mut text = Vec::with_capacity(pem_bytes.len());
+    let mut blocks = 0;
+    let mut inside = false;
+    for line in pem_bytes.split(|byte| *byte == b'\n').map(trim_space) {
+        text.extend_from_slice(line);
+        text.push(b'\n');
+        match (inside, line) {
+            (false, BEGIN) => {
+                inside = true;
+                blocks += 1;
+            }
+            (false, []) => {}
+            (false, _) => return Err(invalid("non-PEM data")),
+            (true, END) => inside = false,
+            (true, _) if line.starts_with(b"-----") || line.contains(&b':') => {
+                return Err(invalid("unexpected PEM block"));
+            }
+            (true, _) => {}
         }
-        let decoded = pem::decode(trimmed).ok_or_else(|| invalid("malformed PEM block"))?;
-        if decoded.block.kind != b"CERTIFICATE" || decoded.block.headers {
+    }
+    if inside {
+        return Err(invalid("malformed PEM block"));
+    }
+    Ok(Framed { text, blocks })
+}
+
+pub fn parse_roots(pem_bytes: &[u8]) -> Result<Roots, Error> {
+    let framed = frame(pem_bytes)?;
+    let mut roots = RootCertStore::empty();
+    let mut certificates = Vec::with_capacity(framed.blocks);
+    for section in <(SectionKind, Vec<u8>)>::pem_slice_iter(&framed.text) {
+        let (kind, der) =
+            section.map_err(|error| invalid(format!("malformed PEM block: {error}")))?;
+        if kind != SectionKind::Certificate {
             return Err(invalid("unexpected PEM block"));
         }
-        let certificate = CertificateDer::from(decoded.block.bytes);
+        let certificate = CertificateDer::from(der);
         roots
             .add(certificate.clone())
             .map_err(|error| invalid(format!("invalid certificate: {error}")))?;
         certificates.push(certificate);
-        remaining = decoded.rest;
+    }
+    if certificates.len() != framed.blocks {
+        return Err(invalid("malformed PEM block"));
     }
     if roots.is_empty() {
         return Err(invalid("no PEM certificate"));

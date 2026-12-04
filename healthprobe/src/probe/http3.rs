@@ -2,31 +2,26 @@ use bytes::Bytes;
 use http::{HeaderValue, Method, Request, StatusCode};
 use iris_h3::{Client, ClientConfig, ClientOptions, QuicSettings};
 
-use super::{API_KEY, Capped, Settings, Target, body_error, request_error};
+use super::{
+    API_KEY, BODY_LIMIT, Cause, ClientError, Error, Settings, Target, read_error, request_error,
+};
 
-const CA_REQUIRED: &str = "healthprobe: HEALTHCHECK_CA_CERT_FILE is required for https";
-const IDENTITY_UNSUPPORTED: &str =
-    "healthprobe: HEALTHCHECK_CLIENT_CERT_FILE and HEALTHCHECK_CLIENT_KEY_FILE are not supported";
-
-fn config(settings: &Settings) -> Result<ClientConfig, String> {
+fn config(settings: &Settings) -> Result<ClientConfig, ClientError> {
     if settings.client_identity {
-        return Err(IDENTITY_UNSUPPORTED.to_owned());
+        return Err(ClientError::IdentityUnsupported);
     }
-    if settings.ca_file.is_empty() {
-        return Err(CA_REQUIRED.to_owned());
-    }
-    let pem = std::fs::read(&settings.ca_file)
-        .map_err(|error| format!("read H3 CA cert file: {error}"))?;
-    let roots = iris_h3::parse_roots(&pem).map_err(|error| error.to_string())?;
-    iris_h3::client_config(&roots, QuicSettings::STACK).map_err(|error| error.to_string())
+    let ca_file = settings.ca_file.as_ref().ok_or(ClientError::CaRequired)?;
+    let pem = std::fs::read(ca_file).map_err(ClientError::ReadCa)?;
+    let roots = iris_h3::parse_roots(&pem).map_err(ClientError::Tls)?;
+    iris_h3::client_config(&roots, QuicSettings::STACK).map_err(ClientError::Tls)
 }
 
 pub async fn get(
     target: &Target<'_>,
     key: Option<&HeaderValue>,
     settings: &Settings,
-) -> Result<(StatusCode, Bytes), String> {
-    let config = config(settings).map_err(|error| format!("client: {error}"))?;
+) -> Result<(StatusCode, Bytes), Error> {
+    let config = config(settings).map_err(Error::Client)?;
     let client = Client::new(
         config,
         ClientOptions {
@@ -46,27 +41,19 @@ async fn exchange(
     client: &Client,
     target: &Target<'_>,
     key: Option<&HeaderValue>,
-) -> Result<(StatusCode, Bytes), String> {
+) -> Result<(StatusCode, Bytes), Error> {
     let mut message = Request::new(());
     *message.method_mut() = Method::GET;
     *message.uri_mut() = target.uri.clone();
     if let Some(key) = key {
         message.headers_mut().insert(API_KEY, key.clone());
     }
-    let mut response = client
+    let response = client
         .send(&message, &[])
         .await
-        .map_err(|error| request_error(target, error))?;
-    let mut capped = Capped::default();
-    while let Some(chunk) = response
-        .body
-        .next()
+        .map_err(|error| request_error(target, Cause::Http3(error)))?;
+    let bytes = httputil::read_limited(response.body, BODY_LIMIT)
         .await
-        .map_err(|error| body_error(target, error))?
-    {
-        capped
-            .push(&chunk)
-            .map_err(|error| body_error(target, error))?;
-    }
-    Ok((response.head.status, capped.into_bytes()))
+        .map_err(|error| read_error(target, error, Cause::Http3))?;
+    Ok((response.head.status, bytes))
 }

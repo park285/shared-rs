@@ -18,6 +18,7 @@ fn secret_file(dir: &TempDir, name: &str, content: &str, mode: u32) -> String {
 fn read(path: &str) -> Result<String, String> {
     Env::from_vars([("TOKEN_FILE", path)])
         .string_or_secret_file("TOKEN")
+        .map(|value| value.expect("TOKEN_FILE is set"))
         .map_err(|error| error.to_string())
 }
 
@@ -91,4 +92,11 @@ fn a_missing_file_is_not_readable() {
     let missing = Path::new("/nonexistent/secret");
     let message = read(missing.to_str().expect("path")).expect_err("missing");
     assert!(message.contains("is not readable"), "{message}");
+}
+
+#[test]
+fn oversized_files_are_refused() {
+    let dir = TempDir::new().expect("dir");
+    let path = secret_file(&dir, "big", &"a".repeat(64 * 1024 + 1), 0o600);
+    assert_eq!(problem(&path), "is larger than 65536 bytes");
 }
