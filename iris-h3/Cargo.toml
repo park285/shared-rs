@@ -1,0 +1,32 @@
+[package]
+name = "iris-h3"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "iris_h3"
+path = "src/lib.rs"
+
+[dependencies]
+base64ct = { workspace = true }
+bytes = { workspace = true }
+h3 = { workspace = true }
+h3-quinn = { workspace = true }
+http = { workspace = true }
+http-body = { workspace = true }
+quinn = { workspace = true }
+rustls = { workspace = true }
+rustls-pki-types = { workspace = true }
+tokio = { workspace = true, features = ["rt", "net", "time", "sync", "macros"] }
+tracing = { workspace = true }
+x509-parser = { workspace = true }
+
+[dev-dependencies]
+rcgen = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,282 @@
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::time::Duration;
+
+use bytes::Bytes;
+use http::{HeaderValue, StatusCode};
+use iris_h3::{RequestBody, Server, ServerOptions};
+use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+
+use super::{BODY_LIMIT, Settings, fetch};
+
+fn plain() -> Settings {
+    Settings::from_env(&|_| None)
+}
+
+fn soon() -> Instant {
+    Instant::now() + Duration::from_secs(4)
+}
+
+fn response(status: &str, body: &[u8]) -> Vec<u8> {
+    let mut bytes = format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nLocation: /elsewhere\r\nConnection: close\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    bytes.extend_from_slice(body);
+    bytes
+}
+
+async fn serve_once(reply: Vec<u8>) -> (String, JoinHandle<String>) {
+    serve_once_on(Ipv4Addr::LOCALHOST.into(), reply).await
+}
+
+async fn serve_once_on(ip: IpAddr, reply: Vec<u8>) -> (String, JoinHandle<String>) {
+    let listener = TcpListener::bind((ip, 0)).await.expect("listen");
+    let address = listener.local_addr().expect("address");
+    let task = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        let mut request = Vec::new();
+        let mut buffer = [0; 1024];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = stream.read(&mut buffer).await.expect("read");
+            assert!(read > 0, "request ended early");
+            request.extend_from_slice(&buffer[..read]);
+        }
+        stream.write_all(&reply).await.expect("write");
+        String::from_utf8(request)
+            .expect("request")
+            .to_ascii_lowercase()
+    });
+    (format!("http://{address}"), task)
+}
+
+#[tokio::test]
+async fn http_targets_return_success_bodies_and_send_the_api_key() {
+    let (base, server) = serve_once(response("200 OK", br#"{"mode":"active-active"}"#)).await;
+    let key = HeaderValue::from_static("probe-secret");
+    let body = fetch(
+        &format!("{base}/ready?full=1"),
+        Some(&key),
+        &plain(),
+        soon(),
+    )
+    .await
+    .expect("body");
+    assert_eq!(body, Bytes::from_static(br#"{"mode":"active-active"}"#));
+    let request = server.await.expect("server");
+    let host = base.trim_start_matches("http://");
+    assert!(
+        request.starts_with("get /ready?full=1 http/1.1\r\n"),
+        "{request}"
+    );
+    assert!(request.contains("x-api-key: probe-secret\r\n"), "{request}");
+    assert!(request.contains(&format!("host: {host}\r\n")), "{request}");
+}
+
+async fn last_reachable(resolved: &[SocketAddr]) -> IpAddr {
+    for address in resolved.iter().rev() {
+        let Ok(listener) = TcpListener::bind((address.ip(), 0)).await else {
+            continue;
+        };
+        let Ok(local) = listener.local_addr() else {
+            continue;
+        };
+        if TcpStream::connect(local).await.is_ok() {
+            return address.ip();
+        }
+    }
+    panic!("no resolved localhost address accepts connections: {resolved:?}");
+}
+
+#[tokio::test]
+async fn http_targets_try_every_resolved_address() {
+    let resolved: Vec<SocketAddr> = tokio::net::lookup_host(("localhost", 0))
+        .await
+        .expect("resolve localhost")
+        .collect();
+    let last = last_reachable(&resolved).await;
+    let (base, server) = serve_once_on(last, response("200 OK", b"ok")).await;
+    let port = base.rsplit(':').next().expect("port");
+    let body = fetch(
+        &format!("http://localhost:{port}/ready"),
+        None,
+        &plain(),
+        soon(),
+    )
+    .await
+    .expect("body");
+    assert_eq!(body, Bytes::from_static(b"ok"));
+    server.await.expect("server");
+}
+
+#[tokio::test]
+async fn non_success_statuses_fail_and_redirects_are_not_followed() {
+    for (status, code) in [("500 Internal Server Error", 500), ("302 Found", 302)] {
+        let (base, _server) = serve_once(response(status, b"boom")).await;
+        let target = format!("{base}/ready");
+        let error = fetch(&target, None, &plain(), soon())
+            .await
+            .expect_err("non-2xx");
+        assert_eq!(error, format!("{target} status: {code}"));
+    }
+}
+
+#[tokio::test]
+async fn bodies_are_capped_at_64_kib() {
+    let (base, _server) = serve_once(response("200 OK", &vec![b'a'; BODY_LIMIT])).await;
+    let body = fetch(&base, None, &plain(), soon())
+        .await
+        .expect("at limit");
+    assert_eq!(body.len(), BODY_LIMIT);
+    let (base, _server) = serve_once(response("200 OK", &vec![b'a'; BODY_LIMIT + 1])).await;
+    let error = fetch(&base, None, &plain(), soon())
+        .await
+        .expect_err("over limit");
+    assert_eq!(
+        error,
+        format!("read body {base}: healthprobe: response body exceeds limit")
+    );
+}
+
+#[tokio::test]
+async fn invalid_urls_are_rejected_before_any_request() {
+    for raw in [
+        "localhost:30001/ready",
+        "ftp://localhost/ready",
+        "http:///ready",
+        "/ready",
+    ] {
+        let error = fetch(raw, None, &plain(), soon()).await.expect_err(raw);
+        assert!(error.starts_with("validate url: "), "{raw}: {error}");
+    }
+}
+
+#[tokio::test]
+async fn the_deadline_bounds_a_silent_server() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .expect("listen");
+    let target = format!("http://{}/ready", listener.local_addr().expect("address"));
+    let deadline = Instant::now() + Duration::from_millis(200);
+    let error = fetch(&target, None, &plain(), deadline)
+        .await
+        .expect_err("silent server");
+    assert_eq!(error, format!("request {target}: deadline exceeded"));
+    drop(listener);
+}
+
+#[tokio::test]
+async fn https_needs_a_ca_file_and_no_client_identity() {
+    let target = "https://127.0.0.1:1/ready";
+    let missing = fetch(target, None, &plain(), soon())
+        .await
+        .expect_err("no CA");
+    assert_eq!(
+        missing,
+        "client: healthprobe: HEALTHCHECK_CA_CERT_FILE is required for https"
+    );
+    let absent = Settings::from_env(&|name| {
+        (name == "HEALTHCHECK_CA_CERT_FILE").then(|| "/nonexistent/ca.pem".to_owned())
+    });
+    let error = fetch(target, None, &absent, soon())
+        .await
+        .expect_err("absent CA");
+    assert!(
+        error.starts_with("client: read H3 CA cert file: "),
+        "{error}"
+    );
+    let identity = Settings::from_env(&|name| {
+        (name == "HEALTHCHECK_CLIENT_KEY_FILE").then(|| "client.key".to_owned())
+    });
+    let error = fetch(target, None, &identity, soon())
+        .await
+        .expect_err("mTLS");
+    assert!(error.ends_with("are not supported"), "{error}");
+}
+
+struct H3 {
+    address: SocketAddr,
+    stop: oneshot::Sender<()>,
+    serving: JoinHandle<()>,
+    certificate: std::path::PathBuf,
+    _directory: tempfile::TempDir,
+}
+
+async fn ready(request: http::Request<RequestBody>) -> http::Response<Bytes> {
+    let authorized = request.uri().path() == "/ready"
+        && request
+            .headers()
+            .get("x-api-key")
+            .is_some_and(|key| key == "probe-secret");
+    let mut response = http::Response::new(Bytes::from_static(b"ready"));
+    if !authorized {
+        *response.status_mut() = StatusCode::UNAUTHORIZED;
+    }
+    response
+}
+
+fn serve_h3(name: &str) -> H3 {
+    let mut params = CertificateParams::new(vec![name.to_owned()]).expect("params");
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    params.extended_key_usages = vec![
+        ExtendedKeyUsagePurpose::ServerAuth,
+        ExtendedKeyUsagePurpose::ClientAuth,
+    ];
+    let key = KeyPair::generate().expect("key");
+    let certificate = params.self_signed(&key).expect("certificate");
+    let directory = tempfile::tempdir().expect("tempdir");
+    let cert_file = directory.path().join("cert.pem");
+    let key_file = directory.path().join("key.pem");
+    std::fs::write(&cert_file, certificate.pem()).expect("write certificate");
+    std::fs::write(&key_file, key.serialize_pem()).expect("write key");
+    let server = Server::bind(&ServerOptions {
+        address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+        cert_file: cert_file.clone(),
+        key_file,
+        reload_interval: iris_h3::DEFAULT_RELOAD_INTERVAL,
+        body_read_timeout: None,
+        drain_timeout: Duration::from_secs(1),
+    })
+    .expect("bind");
+    let address = server.local_addr().expect("address");
+    let (stop, stopped) = oneshot::channel();
+    let serving = tokio::spawn(server.serve(ready, async move {
+        let _ = stopped.await;
+    }));
+    H3 {
+        address,
+        stop,
+        serving,
+        certificate: cert_file,
+        _directory: directory,
+    }
+}
+
+#[tokio::test]
+async fn https_trusts_the_certificate_named_by_the_ca_file_under_a_server_name() {
+    let name = "healthprobe-h3.local";
+    let server = serve_h3(name);
+    let ca_file = server.certificate.to_string_lossy().into_owned();
+    let settings = Settings::from_env(&|variable| match variable {
+        "HEALTHCHECK_CA_CERT_FILE" => Some(ca_file.clone()),
+        "HEALTHCHECK_SERVER_NAME" => Some(name.to_owned()),
+        _ => None,
+    });
+    let target = format!("https://{}/ready", server.address);
+    let key = HeaderValue::from_static("probe-secret");
+    let body = fetch(&target, Some(&key), &settings, soon())
+        .await
+        .expect("h3 health");
+    assert_eq!(body, Bytes::from_static(b"ready"));
+    let error = fetch(&target, None, &settings, soon())
+        .await
+        .expect_err("no API key");
+    assert_eq!(error, format!("{target} status: 401"));
+    let _ = server.stop.send(());
+    server.serving.await.expect("serve");
+}

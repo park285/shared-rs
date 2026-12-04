@@ -1,0 +1,106 @@
+use std::collections::VecDeque;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use bytes::Bytes;
+use http_body::{Body, Frame, SizeHint};
+
+use super::{ReadError, read_limited};
+
+type Step = Result<Frame<Bytes>, &'static str>;
+
+struct Frames {
+    steps: VecDeque<Step>,
+    declared: Option<u64>,
+    polls: usize,
+}
+
+impl Frames {
+    fn new(steps: impl IntoIterator<Item = Step>) -> Self {
+        Self {
+            steps: steps.into_iter().collect(),
+            declared: None,
+            polls: 0,
+        }
+    }
+
+    fn data(chunks: &[&'static str]) -> Self {
+        Self::new(
+            chunks
+                .iter()
+                .map(|chunk| Ok(Frame::data(Bytes::from_static(chunk.as_bytes())))),
+        )
+    }
+}
+
+impl Body for Frames {
+    type Data = Bytes;
+    type Error = &'static str;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, &'static str>>> {
+        self.polls += 1;
+        Poll::Ready(self.steps.pop_front())
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.declared
+            .map_or_else(SizeHint::default, SizeHint::with_exact)
+    }
+}
+
+fn outcome(read: Result<Bytes, ReadError<&'static str>>) -> Result<Bytes, String> {
+    read.map_err(|error| error.to_string())
+}
+
+#[tokio::test]
+async fn bodies_up_to_the_limit_are_read_whole() {
+    let read = [
+        outcome(read_limited(Frames::data(&["ab", "cd"]), 4).await),
+        outcome(read_limited(Frames::data(&[]), 0).await),
+        outcome(read_limited(Frames::data(&["ab", "cd"]), 3).await),
+        outcome(read_limited(Frames::data(&["x"]), 0).await),
+    ];
+    assert_eq!(
+        read,
+        [
+            Ok(Bytes::from_static(b"abcd")),
+            Ok(Bytes::new()),
+            Err("httputil: response body exceeds limit: max_bytes=3".to_owned()),
+            Err("httputil: response body exceeds limit: max_bytes=0".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_declared_length_over_the_limit_is_refused_before_reading() {
+    let mut body = Frames::data(&["abcdef"]);
+    body.declared = Some(6);
+    let read = read_limited(&mut body, 5).await;
+    assert_eq!(
+        (outcome(read), body.polls),
+        (
+            Err("httputil: response body exceeds limit: max_bytes=5".to_owned()),
+            0
+        )
+    );
+}
+
+#[tokio::test]
+async fn trailers_are_skipped_and_body_errors_are_kept() {
+    let trailers = Frames::new([
+        Ok(Frame::data(Bytes::from_static(b"ok"))),
+        Ok(Frame::trailers(http::HeaderMap::new())),
+    ]);
+    let failing = Frames::new([Ok(Frame::data(Bytes::from_static(b"a"))), Err("reset")]);
+    let read = (
+        read_limited(trailers, 2).await.ok(),
+        matches!(
+            read_limited(failing, 8).await,
+            Err(ReadError::Body("reset"))
+        ),
+    );
+    assert_eq!(read, (Some(Bytes::from_static(b"ok")), true));
+}
