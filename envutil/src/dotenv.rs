@@ -11,6 +11,7 @@ mod tests;
 
 const DEFAULT_PATH: &str = ".env";
 const MAX_LINE_BYTES: usize = 64 * 1024;
+const MAX_FILE_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DotenvOptions<'a> {
@@ -35,8 +36,9 @@ pub fn apply(env: &mut Env, options: DotenvOptions<'_>) -> Result<(), Error> {
     let Some(file) = open(&path).map_err(fail)? else {
         return Ok(());
     };
-    let mut reader = BufReader::new(file);
+    let mut reader = BufReader::new(file.take(MAX_FILE_BYTES as u64 + 1));
     let mut line = Vec::new();
+    let mut total = 0;
     loop {
         line.clear();
         let read = reader
@@ -46,6 +48,12 @@ pub fn apply(env: &mut Env, options: DotenvOptions<'_>) -> Result<(), Error> {
             .map_err(|error| fail(DotenvProblem::Read(error)))?;
         if read == 0 {
             return Ok(());
+        }
+        total += read;
+        if total > MAX_FILE_BYTES {
+            return Err(fail(DotenvProblem::TooLarge {
+                limit: MAX_FILE_BYTES,
+            }));
         }
         let body = line.trim_suffix(b"\n");
         if body.len() >= MAX_LINE_BYTES {

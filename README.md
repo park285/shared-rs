@@ -330,6 +330,8 @@ Go 구현과 다른 점은 다음과 같습니다.
   디렉터리를 가리키는 symlink는 `dotenv path is directory`로 거부합니다. Go는 `Lstat`으로 판정해 열기까지 한 뒤 읽기 오류(`is a directory`)로 실패합니다.
 - `string_or_secret_file`은 값도 파일도 없을 때 빈 문자열 대신 `None`을 돌려줍니다.
 - 비밀 파일은 64 KiB까지만 읽고, 더 크면 `is larger than 65536 bytes` 오류로 거부합니다. Go는 크기 제한 없이 읽습니다.
+- dotenv 파일은 1 MiB까지만 읽고, 더 크면 `dotenv file is larger than 1048576 bytes` 오류로 거부합니다. Go는 64 KiB 줄 한도만 두고
+  파일 전체 크기는 제한하지 않습니다.
 
 
 ## 라이선스

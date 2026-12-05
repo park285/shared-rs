@@ -149,6 +149,21 @@ fn lines_stop_one_byte_short_of_64_kib() {
 }
 
 #[test]
+fn files_stop_at_1_mib() {
+    let block = format!("A={}\n", "x".repeat(1021)).repeat(1024);
+    assert_eq!(block.len(), 1 << 20);
+    let fits = outcome(&block).map(|(length, _)| length);
+    let over = loaded(format!("{block}B=1\n").as_bytes(), &[], false).err();
+    assert_eq!(
+        (fits, over),
+        (
+            Ok(1021),
+            Some("envutil: dotenv file is larger than 1048576 bytes path=PATH".to_owned())
+        )
+    );
+}
+
+#[test]
 fn unusable_content_is_refused() {
     let refused = [
         loaded(b"A=1\0\n", &[], false).err(),

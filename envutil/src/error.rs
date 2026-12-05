@@ -62,6 +62,7 @@ pub enum DotenvProblem {
     Open(io::Error),
     Read(io::Error),
     LineTooLong { limit: usize },
+    TooLarge { limit: usize },
     NotUtf8,
     Nul { key: String },
 }
@@ -175,6 +176,10 @@ impl DotenvProblem {
             Self::LineTooLong { limit } => write!(
                 formatter,
                 "envutil: dotenv line is longer than {limit} bytes path={path}"
+            ),
+            Self::TooLarge { limit } => write!(
+                formatter,
+                "envutil: dotenv file is larger than {limit} bytes path={path}"
             ),
             Self::NotUtf8 => write!(
                 formatter,
