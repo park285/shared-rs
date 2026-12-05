@@ -84,9 +84,14 @@ impl ProfileFileChecker {
             ticks.tick().await;
             let now = SystemTime::now();
             let (path, loaded_hash) = (self.path.clone(), self.loaded_hash.clone());
-            let error_code = tokio::task::spawn_blocking(move || observe(&path, &loaded_hash))
-                .await
-                .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()));
+            let error_code =
+                match tokio::task::spawn_blocking(move || observe(&path, &loaded_hash)).await {
+                    Ok(error_code) => error_code,
+                    Err(error) => match error.try_into_panic() {
+                        Ok(payload) => std::panic::resume_unwind(payload),
+                        Err(_) => return,
+                    },
+                };
             self.record(error_code, now);
         }
     }
