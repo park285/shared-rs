@@ -64,16 +64,15 @@ Go 구현과 다른 점은 다음과 같습니다.
 | Go | Rust |
 |---|---|
 | `time.Duration.String`(음수 아닌 값) | `gotext::duration::format(Duration)` |
-| `time.ParseDuration` | `gotext::duration::parse(&str) -> Option<i64>`(나노초) |
+| `time.ParseDuration` | `gotext::duration::parse(&str) -> Option<i64>`(나노초, 소수 부분은 정확히 버림) |
 | `strconv.FormatFloat(f, 'g', -1, 64)` | `gotext::float::format_g`(`NaN`·`+Inf`·`-Inf` 포함) |
 | `encoding/json`의 float64 표기 | `gotext::float::format_json`(유한하지 않으면 `None`) |
 | `time.Time.UnixMilli` | `gotext::time::unix_milli(SystemTime) -> i64`(epoch 이전은 Go처럼 내림) |
 
-`gotext/testdata/go-oracle.tsv`는 Go 1.27.4가 만든 기록 16,233건(실수 g·JSON 표기 각 약 4천, Duration 표기 2천, 파싱 6천)이고, 시험이 모든 기록의 일치를 확인합니다.
-파싱 기록 중 3천 건은 소수 10자리 이상 입력이며, 그 절반은 정확한 정수 계산과 Go 결과가 1 ns 다른 값입니다. `ParseDuration`은 소수 부분을 Go처럼 float64로 계산해 같은 값을 냅니다.
-소수 부분이 2^63 근처에서 넘치는 경계 입력 15건도 있습니다. Go `leadingFraction`처럼 누적값이 `1<<63`을 넘을 때부터 남은 자릿수를 버립니다.
+`gotext/testdata/go-oracle.tsv`는 Go 1.27.4가 만든 기록 14,732건(실수 g·JSON 표기 각 약 4천, Duration 표기 2천, 파싱 4.6천)이고, 시험이 모든 기록의 일치를 확인합니다.
+`ParseDuration`은 소수 부분을 모든 자릿수의 정수 계산으로 구해 나노초 미만을 버립니다. Go는 float64로 계산해 소수 10자리 이상 입력 일부에서 1 ns 작은 값을 내므로, 그런 기록 1,501건은 Go 기록에서 뺐습니다.
 최단 자릿수는 Rust의 최단 표기와 같은 자릿수로 정확히 반올림한 표기 중 원래 값으로 돌아오는 쪽을 골라, Go처럼 동률이면 짝수 자릿수가 됩니다.
-기록과 별도로 무작위 52만 건(실수 20만 건씩, Duration 표기 10만, 파싱 2.4만)을 Go와 대조해 불일치가 없었습니다.
+기록과 별도로 무작위 50만 건(실수 20만 건씩, Duration 표기 10만)을 Go와 대조해 불일치가 없었습니다.
 
 ## jsonv
 
@@ -330,7 +329,7 @@ Go `ErrResponseBodyTooLarge`의 `response body` 대신 `httputil: body exceeds l
 | shared-go `envutil` | Rust |
 |---|---|
 | `LoadDotenv(DotenvOptions{LocalEnableKey, LocalPathKey})` | `Env::load(DotenvOptions { enable_key, path_key })` |
-| `String`, `IntE`·`Int64E`, `BoolE` | `Env::get`, `Env::int`·`Env::int64`(둘 다 i64이고 오류 문구의 종류만 `int`·`int64`로 다름), `Env::bool`. 비었거나 없으면 `None`이므로 Go의 기본값 인자는 호출자가 `unwrap_or`로 넘깁니다 |
+| `String`, `IntE`·`Int64E`, `BoolE` | `Env::get`, `Env::int`(i64, `Int64E`도 이쪽), `Env::bool`. 비었거나 없으면 `None`이므로 Go의 기본값 인자는 호출자가 `unwrap_or`로 넘깁니다 |
 | `StringOrSecretFile` | `Env::string_or_secret_file`(둘 다 없으면 `None`) |
 | `os.Getenv`, `os.LookupEnv` | `Env::var_os` |
 

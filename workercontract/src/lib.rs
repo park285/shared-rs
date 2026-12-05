@@ -27,7 +27,10 @@ pub use diagnostics::{
     WorkerDiagnostics,
 };
 pub use error::{Error, RegistrationProblem, SettingsProblem};
-pub use metrics::{Labels, MetricFamily, MetricSample, MetricType, MetricValue, write_prometheus};
+pub use metrics::{
+    Labels, MetricFamily, MetricSample, MetricType, MetricValue, escape_help, escape_label_value,
+    write_prometheus,
+};
 pub use profile::{
     CapacityMode, CapacityPolicy, DurationMode, DurationPolicy, ExecutorProfile, Identity,
     IdentitySummary, LoadedProfile, PROFILE_FILE_ENV, Profile, ProfileFileErrorCode, QueueProfile,

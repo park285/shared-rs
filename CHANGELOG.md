@@ -2,6 +2,8 @@
 
 ## 미출시
 
+- `envutil::Env::int64`와 `ValueKind::Int64`를 지움(공개 API 변경). 오류 문구의 종류 이름만 `int`·`int64`로 다른 같은 함수였으므로 `Env::int`를 씀. dotenv 키나 값에 NUL이 있으면 Go `os.Setenv` 문구(`invalid argument`) 대신 `envutil: dotenv entry KEY contains a NUL byte path=PATH`로 실패함.
+- `workercontract::escape_help`·`escape_label_value`를 공개함. 소비자는 Prometheus 텍스트의 HELP와 label 값 이스케이프를 따로 구현하지 않고 이 함수를 씀. 특수 문자가 없으면 빌린 문자열을 그대로 돌려주며 `write_prometheus` 출력은 같음.
 - 소비자가 쓰지 않는 공개 API를 줄임(공개 API 변경). `workercontract`에서 `load_profile_from_env`를 지우고, `load_profile_file`,
   `PROFILE_SOURCE_FILE_ENV`, `PROFILE_FILE_CHECK_INTERVAL`, `QUEUE_SAMPLE_INTERVAL`, `QUEUE_SAMPLE_TIMEOUT`, `MAX_PROFILE_BYTES`를
   크레이트 안에서만 씀. 프로세스 환경에서 프로필을 읽으려면 `load_profile_from(identity, &Env::from_process())`를 씀.
@@ -20,7 +22,7 @@
   스트림은 그대로 FIN으로 닫아 응답을 잃지 않음.
 - `iris_h3` 서버의 handshake 기한(10초)이 QUIC handshake와 h3 설정(제어 스트림 열기)을 함께 묶음. 단방향 스트림을 허용하지 않는 상대가
   `max_connections` 자리를 계속 차지하던 문제를 고침.
-- `gotext::duration::parse`가 소수 부분을 Go처럼 float64로 계산함. 소수 10자리 이상 입력에서 Go와 1 ns 다르던 값을 고치고, 그런 입력 3천 건을 Go 기록에 더함.
+- `gotext::duration::parse`가 소수 부분을 모든 자릿수의 정수 계산으로 구해 나노초 미만을 버림. Go `time.ParseDuration`은 float64로 계산해 소수 10자리 이상 입력 일부에서 정확한 값보다 1 ns 작은 값을 내지만, 그 오차는 따르지 않음. 소수 10자리 이상 입력 기록 중 Go 값이 정확한 값과 다른 1,501건은 Go 기록에서 뺌.
 - `logging::Error`가 원인을 `source()`로 돌려줌. `Guard` drop이 2초 안에 stdout에 쓰지 못한 줄을 `stdout_dropped`에 더하고 stdout 쓰기를 멈춤.
   이 줄들이 파일 요약 줄의 잃은 줄 수에서 빠지던 문제를 고침.
 - `iris_h3` 서버가 요청 데이터를 quinn이 받은 조각 그대로 h3에 넘김. 읽을 때마다 16 KiB 버퍼를 0으로 채우고, 부분 조각 하나가 16 KiB 할당을 붙잡아

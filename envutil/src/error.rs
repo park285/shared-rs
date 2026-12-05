@@ -28,7 +28,6 @@ pub enum Error {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ValueKind {
     Int,
-    Int64,
     Bool,
 }
 
@@ -116,7 +115,6 @@ impl fmt::Display for ValueKind {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Int => "int",
-            Self::Int64 => "int64",
             Self::Bool => "bool",
         })
     }
@@ -187,7 +185,7 @@ impl DotenvProblem {
             ),
             Self::Nul { key } => write!(
                 formatter,
-                "envutil: set env {key} from {path}: invalid argument"
+                "envutil: dotenv entry {key} contains a NUL byte path={path}"
             ),
         }
     }

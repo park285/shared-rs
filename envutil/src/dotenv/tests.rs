@@ -172,7 +172,7 @@ fn unusable_content_is_refused() {
     assert_eq!(
         refused,
         [
-            Some("envutil: set env A from PATH: invalid argument".to_owned()),
+            Some("envutil: dotenv entry A contains a NUL byte path=PATH".to_owned()),
             Some("envutil: dotenv file is not valid UTF-8 path=PATH".to_owned()),
         ]
     );

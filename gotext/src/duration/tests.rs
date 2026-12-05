@@ -19,6 +19,21 @@ fn format_uses_go_units() {
 }
 
 #[test]
+fn parse_truncates_the_exact_fraction() {
+    for (text, nanos) in [
+        ("0.1234567891s", 123_456_789),
+        ("85.12964174637500h", 306_466_710_286_950),
+        ("1.5h", 5_400_000_000_000),
+        ("1m30s", 90_000_000_000),
+        ("300ms", 300_000_000),
+        ("0.00000000099999999999999999999s", 0),
+        ("1.99999999999999999999999999999ns", 1),
+    ] {
+        assert_eq!(parse(text), Some(nanos), "{text}");
+    }
+}
+
+#[test]
 fn parse_accepts_go_duration_text() {
     for (text, nanos) in [
         ("0", 0),
