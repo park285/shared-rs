@@ -1,4 +1,4 @@
-use super::{Invalid, Member, Numbers, Scalar, Syntax, Visit, validate_bytes};
+use super::{Member, Numbers, Reason, Rejected, Scalar, Syntax, Visit, validate_bytes};
 
 const GO_JSONTEXT: &str = include_str!("../../testdata/go-jsontext.tsv");
 const GO_GRAMMAR: Syntax = Syntax {
@@ -29,12 +29,12 @@ struct Build;
 impl<'a> Visit<'a> for Build {
     type Value = Tree;
 
-    fn scalar(&mut self, scalar: Scalar<'a>) -> Result<Tree, Invalid> {
+    fn scalar(&mut self, scalar: Scalar<'a>) -> Result<Tree, Rejected> {
         Ok(Tree::Scalar(match scalar {
             Scalar::Null => "null".to_owned(),
             Scalar::Bool(flag) => flag.to_string(),
             Scalar::String(text) => format!("s:{text}"),
-            Scalar::Number("13") => return Err(Invalid),
+            Scalar::Number("13") => return Err(Rejected),
             Scalar::Number(lexeme) => format!("n:{lexeme}"),
         }))
     }
@@ -97,7 +97,8 @@ fn parse_and_validate_agree_on_every_go_record() {
 #[test]
 fn validate_bytes_returns_the_checked_text() {
     assert_eq!(validate_bytes(br#" {"a":1} "#), Ok(r#" {"a":1} "#));
-    assert_eq!(validate_bytes(b"\"\xff\""), Err(Invalid));
+    let invalid = validate_bytes(b"\"\xff\"").map_err(|error| (error.offset(), error.reason()));
+    assert_eq!(invalid, Err((1, Reason::Utf8)));
 }
 
 #[test]
@@ -118,7 +119,52 @@ fn parse_keeps_order_lexemes_and_decoded_text() {
 
 #[test]
 fn visitor_errors_stop_the_parse() {
-    assert_eq!(Syntax::SERDE.parse("[1,13]", &mut Build), Err(Invalid));
+    let refused = Syntax::SERDE
+        .parse("[1,13]", &mut Build)
+        .map_err(|error| (error.offset(), error.reason()));
+    assert_eq!(refused, Err((3, Reason::Rejected)));
+}
+
+#[test]
+fn errors_name_the_byte_offset_and_the_reason() {
+    let shallow = Syntax {
+        max_depth: 1,
+        numbers: Numbers::Finite,
+    };
+    let found = [
+        Syntax::SERDE.validate("[1,]"),
+        Syntax::SERDE.validate(r#"{"a":1,"a":2}"#),
+        Syntax::SERDE.validate("[1] x"),
+        Syntax::SERDE.validate(r#"["a\x"]"#),
+        Syntax::SERDE.validate("[\"\u{1}\"]"),
+        Syntax::SERDE.validate("[1e400]"),
+        shallow.validate("[[1]]"),
+        Syntax::SERDE.validate(r#"["\udc00"]"#),
+        Syntax::SERDE.validate("[tru]"),
+        Syntax::SERDE.validate(""),
+    ]
+    .map(|outcome| outcome.err().map(|error| (error.offset(), error.reason())));
+    assert_eq!(
+        found,
+        [
+            Some((3, Reason::Syntax)),
+            Some((7, Reason::DuplicateName)),
+            Some((4, Reason::Trailing)),
+            Some((3, Reason::Escape)),
+            Some((2, Reason::Control)),
+            Some((1, Reason::Number)),
+            Some((1, Reason::Depth)),
+            Some((2, Reason::Escape)),
+            Some((1, Reason::Syntax)),
+            Some((0, Reason::Syntax)),
+        ]
+    );
+    assert_eq!(
+        Syntax::SERDE
+            .validate("[1,]")
+            .map_err(|error| error.to_string()),
+        Err("invalid JSON at byte offset 3: unexpected character or end of input".to_owned())
+    );
 }
 
 #[test]
