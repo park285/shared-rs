@@ -69,8 +69,9 @@ Go 구현과 다른 점은 다음과 같습니다.
 | `encoding/json`의 float64 표기 | `gotext::float::format_json`(유한하지 않으면 `None`) |
 | `time.Time.UnixMilli` | `gotext::time::unix_milli(SystemTime) -> i64`(epoch 이전은 Go처럼 내림) |
 
-`gotext/testdata/go-oracle.tsv`는 Go 1.27.4가 만든 기록 16,218건(실수 g·JSON 표기 각 약 4천, Duration 표기 2천, 파싱 6천)이고, 시험이 모든 기록의 일치를 확인합니다.
+`gotext/testdata/go-oracle.tsv`는 Go 1.27.4가 만든 기록 16,233건(실수 g·JSON 표기 각 약 4천, Duration 표기 2천, 파싱 6천)이고, 시험이 모든 기록의 일치를 확인합니다.
 파싱 기록 중 3천 건은 소수 10자리 이상 입력이며, 그 절반은 정확한 정수 계산과 Go 결과가 1 ns 다른 값입니다. `ParseDuration`은 소수 부분을 Go처럼 float64로 계산해 같은 값을 냅니다.
+소수 부분이 2^63 근처에서 넘치는 경계 입력 15건도 있습니다. Go `leadingFraction`처럼 누적값이 `1<<63`을 넘을 때부터 남은 자릿수를 버립니다.
 최단 자릿수는 Rust의 최단 표기와 같은 자릿수로 정확히 반올림한 표기 중 원래 값으로 돌아오는 쪽을 골라, Go처럼 동률이면 짝수 자릿수가 됩니다.
 기록과 별도로 무작위 52만 건(실수 20만 건씩, Duration 표기 10만, 파싱 2.4만)을 Go와 대조해 불일치가 없었습니다.
 
@@ -89,6 +90,8 @@ Go 구현과 다른 점은 다음과 같습니다.
 Go 기본 옵션과 다른 점은 깊이 한도(Go는 10,000)와 수 범위(Go는 보지 않음)뿐입니다. `jsonv/testdata/go-jsontext.tsv`는 Go 1.27.4 `jsontext.Value.IsValid`로 판정한
 기록 3,222건이고, 시험은 깊이 255·`Unbounded` 정책이 모든 기록에서 Go와 같고 `validate_bytes`가 Go와 serde_json의 공통 판정과 같음을 확인합니다.
 `validate`는 값을 모으지 않는 경로로 컴파일되어 트리를 만들지 않습니다. 값 모델과 직렬화는 두지 않으며, 소비자는 serde_json을 쓰거나 `Visit`로 자기 트리를 만듭니다.
+`Invalid`는 거부한 바이트 위치(`offset()`)와 이유(`reason()`, `Reason`)를 담고 `invalid JSON at byte offset 3: unexpected character or end of input`처럼 표시합니다.
+`Visit::scalar`가 값을 거부하려면 `Rejected`를 돌려주며, 그 값이 시작한 위치의 `Reason::Rejected`가 됩니다. 소비자는 `Invalid`를 직접 만들지 않습니다.
 
 ## iris-h3
 
@@ -105,6 +108,7 @@ keep-alive 10초, idle 60초).
 | `runtime/httpserver.WithBodyReadTimeout` | `ServerOptions::body_read_timeout`. 기한이 지나면 본문 읽기가 `Kind::TimedOut`으로 실패합니다. |
 
 handler는 `http::Request<RequestBody>`를 받아 `http::Response<Bytes>`를 돌려주며, `RequestBody`는 `http_body::Body`입니다.
+요청 extensions의 `RemoteAddr`는 요청을 받을 때 연결의 상대 주소(Go `Request.RemoteAddr`)이고, IPv4-mapped IPv6 주소는 IPv4로 바꿉니다.
 응답에 `Content-Length`가 없으면 본문 길이로 채웁니다(1xx·204·304 제외). 1xx·204·304 응답과 HEAD 요청의 응답에는
 handler가 본문을 돌려줘도 보내지 않으며, HEAD 응답의 `Content-Length`는 같은 본문의 길이입니다. 요청 헤더 한도는 Go와 같은 1 MiB입니다.
 `shutdown` future가 끝나면 그 출력(`tokio::time::Instant`)을 종료 기한으로 삼습니다. 종료 중 새 연결은 handshake를 기다리지 않고 바로 거절하고,
@@ -150,6 +154,7 @@ Go 구현과 다른 점은 다음과 같습니다.
   Go 구현에는 둘 다 없습니다(Go는 연결 수 상한 없이 idle timeout 60초만 둡니다). 연결당 동시 스트림 수는 QUIC 전송 설정이 정합니다.
 - `reload_interval`이나 `header_read_timeout`이 0이거나 `body_read_timeout`이 `Some(Duration::ZERO)`이면 `Server::bind`가 `Kind::Config`로 거절합니다. Go는 0 이하를
   기본값(30초)과 제한 없음으로 읽으므로, 옮길 때 기본값은 `DEFAULT_RELOAD_INTERVAL`로, 제한 없음은 `None`으로 넘깁니다.
+  `reload_interval`이 지금 시각에 더할 수 없을 만큼 크면(`Duration::MAX` 등) 역시 `Kind::Config`입니다.
 - 요청한 쪽이 스트림을 끊거나 연결이 닫혀도 handler future는 취소되지 않고 끝까지 실행됩니다. 종료 중에는 종료 기한이 지나면 중단됩니다.
   quic-go는 이때 요청 `Context`를 취소하므로, 오래 걸리는 handler는 `tokio::time::timeout`으로 감쌉니다.
 
@@ -183,6 +188,7 @@ Go 구현과 다른 점은 다음과 같습니다. 같은 인자·환경 21가�
   닫을 때 CONNECTION_CLOSE가 나가기를 최대 100 ms 기다리므로 명령은 길게는 4.1초 걸리며, 닫기 대기가 확인 기한을 쓰지 않습니다.
 - 상태가 2xx가 아니면 본문을 읽지 않고 상태로 실패합니다. Go는 본문을 64 KiB까지 먼저 읽으므로 그보다 큰 오류 본문을 상태 대신 본문 한도 초과로 알립니다.
 - URL의 userinfo(`user:pass@`)는 `Host`와 요청 대상에서 빼고 보내지 않습니다. Go `net/http`는 이를 Basic 인증 헤더로 보냅니다.
+- 오류 문구의 URL에서도 userinfo를 뺍니다(`check http://host/ready: …`). URL을 해석하지 못한 경우도 같습니다. Go는 받은 URL을 그대로 씁니다.
 
 ## workercontract
 
@@ -306,10 +312,11 @@ Go `ErrResponseBodyTooLarge`의 `response body` 대신 `httputil: body exceeds l
 |---|---|
 | `Config { level, dir, file, max_size_mb, max_backups, max_age_days, compress, policy }` | `dir`이 `None`이면 stdout에만 동기로 씁니다. 값이 있으면 파일 레인과 stdout 레인을 함께 씁니다. 회전 한도가 0이면 `Error::InvalidConfig`입니다. |
 | `install(&Config)`, `Builder::new(&Config)` | 전역 subscriber를 설치하거나(`install`) subscriber와 `Guard`를 돌려줍니다(`build`). 오류 문구는 Go `logging.go`처럼 원인을 이어 붙인 한 줄이고, `source()`는 그 원인을 돌려줍니다. |
-| 파일 레인 | 전용 스레드가 씁니다. 대기열은 256줄이고, 가득 차면 로그를 남기는 쪽이 기다리며 줄을 버리지 않습니다. 쓰기 실패는 `Stats::file_write_failed`로 셉니다. |
+| 파일 레인 | 전용 스레드가 씁니다. 대기열은 256줄이고, 가득 차면 로그를 남기는 쪽이 기다리며 줄을 버리지 않습니다. 쓰기 실패는 `Stats::file_write_failed`로 셉니다. 대기열을 닫고 비우는 동안 새로 남긴 줄은 비우기가 끝난 뒤 써서 앞선 줄보다 먼저 기록되지 않습니다. |
 | stdout 레인 | 전용 스레드가 씁니다. 대기열 256줄이 차면 버리고 `stdout_dropped`로 세며, 64 KiB를 넘는 줄은 상관 필드만 남긴 요약으로 바꿉니다. |
 | `Guard` drop | stdout 레인을 최대 2초 기다리고, 그때까지 쓰지 못한 줄(쓰던 줄 포함)은 `stdout_dropped`에 더한 뒤 stdout 쓰기를 멈춥니다. 잃은 줄이 있으면 요약 줄을 파일에 남긴 뒤, 파일 대기열의 모든 줄이 쓰일 때까지 기다립니다. 파일 대기열 비우기에는 시간 상한이 없습니다. drop이 돌아왔을 때 앞선 줄이 모두 파일에 있다는 보장을 지키기 위한 결정이며, 디스크가 멈추면 drop을 부른 스레드(Tokio 작업 스레드일 수 있음)도 쓰기가 끝날 때까지 기다립니다. |
 | `redact_diagnostic(&str)` | 서비스 정책과 무관한 비밀 값(Bearer, URL 자격 증명, `token=` 등)을 가립니다. |
+| 시간대 | Go처럼 `TZ`(없으면 `/etc/localtime`)의 고정 오프셋을 씁니다. 시간대 파일은 막히지 않게(`O_NONBLOCK`) 열어 10 MiB 이하 정규 파일만 읽고, 심볼릭 링크는 따라갑니다. 읽지 못한 `/etc/localtime`은 Go처럼 UTC로 봅니다. POSIX TZ 규칙의 시·분·초에 부호가 붙으면 거부합니다. |
 
 `Guard`를 drop하지 않고 프로세스가 끝나면(신호의 기본 동작으로 강제 종료, `process::exit`) 파일 대기열에 남은 줄을 잃을 수 있습니다.
 `logging/src/testdata/golden.jsonl`(hololive-bot 정책)과 `cbgk-golden.jsonl`(chat-bot-go-kakao 정책)은 두 Go 서비스가 기록한 줄이고, 시험은 각 정책으로 같은 이벤트를 다시 내어 바이트 단위로 비교합니다.

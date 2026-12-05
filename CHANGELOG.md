@@ -11,6 +11,23 @@
 - `gotext::duration::parse`가 소수 부분을 Go처럼 float64로 계산함. 소수 10자리 이상 입력에서 Go와 1 ns 다르던 값을 고치고, 그런 입력 3천 건을 Go 기록에 더함.
 - `logging::Error`가 원인을 `source()`로 돌려줌. `Guard` drop이 2초 안에 stdout에 쓰지 못한 줄을 `stdout_dropped`에 더하고 stdout 쓰기를 멈춤.
   이 줄들이 파일 요약 줄의 잃은 줄 수에서 빠지던 문제를 고침.
+- `iris_h3` 서버가 요청 데이터를 quinn이 받은 조각 그대로 h3에 넘김. 읽을 때마다 16 KiB 버퍼를 0으로 채우고, 부분 조각 하나가 16 KiB 할당을 붙잡아
+  다음 읽기가 새로 할당하던 문제를 없앰. `reload_interval`이 지금 시각에 더할 수 없을 만큼 크면 `bind`가 `Kind::Config`로 거절함.
+  전에는 재적재 작업이 패닉해 인증서 재적재가 조용히 멈춤.
+- `iris_h3` 서버가 handler에 넘기는 요청의 extensions에 상대 주소 `iris_h3::RemoteAddr`를 넣음(Go `Request.RemoteAddr`).
+  IPv4-mapped IPv6 주소는 IPv4로 바꾸고, 요청마다 연결의 현재 주소를 읽음.
+- `jsonv::Invalid`가 거부한 바이트 위치와 이유를 담음(공개 API 변경). `offset()`, `reason()`(`Reason`)을 더하고 표시 문구가
+  `invalid JSON at byte offset N: <이유>`가 됨. `Visit::scalar`는 값을 거부할 때 `Rejected`를 돌려줌. `Invalid`를 직접 만들던 소비자는 자기 오류 타입을 둬야 함.
+- `logging` 파일 대기열을 닫고 비우는 동안 새로 남긴 줄이 대기열의 앞선 줄보다 먼저 파일에 쓰이던 순서 역전을 고침.
+  시간대 파일(`TZ`, `/etc/localtime`)을 막히지 않게 열어 10 MiB 이하 정규 파일만 읽음. FIFO나 장치 파일이 지정돼도 멈추지 않고, Go처럼 10 MiB를 넘으면 거부함.
+  POSIX TZ 규칙의 시·분·초에 붙은 부호(`ABC--5`)를 거부함. 비ASCII 문자가 하나라도 있으면 Bearer·쿼리 비밀 가림 정규식을 늘 돌리던 것을, 대소문자 접기로
+  ASCII 글자가 되는 `ſ`(U+017F)·`K`(U+212A)가 있을 때로 좁힘. 가림 결과는 같음.
+- `healthprobe` 오류 문구의 URL에서 userinfo를 뺌(Go는 그대로 씀). TLS 설정 작업이 런타임 종료로 취소되면 `ClientError::Cancelled`(공개 API 변경),
+  확인 작업이 취소되면 `health check was cancelled`로 실패함. 전에는 `JoinError::into_panic`이 취소에서 패닉함.
+- `workercontract::ProfileFileChecker::run`이 런타임 종료로 파일 확인 작업이 취소되면 패닉하지 않고 끝남.
+  설정 배열 항목의 모양 대조를 모양 서명끼리 짝짓도록 바꿔 항목 수에 비례하게 함. 64 KiB 최악 입력이 260 ms에서 약 3.5 ms로 줄고 판정과 오류 문구는 같음.
+- `gotext::float`이 최단 표기를 스택 버퍼에서 만들어 호출당 힙 할당이 7.68회에서 1.73회로 줄어듦(100만 값 측정, 출력 동일).
+  `ParseDuration`의 소수 자릿수 넘침 경계 기록 15건을 Go 기록에 더함.
 
 - `iris_h3`가 이름 조회 결과의 주소를 여럿 시도함(공개 API 변경). `candidates`가 선호 패밀리부터 IPv4·IPv6를 번갈아 최대 4개 후보를 만들고,
   `resolve`는 주소 하나 대신 그 후보 목록을, `connect`는 주소 하나 대신 후보 슬라이스를 받음. `select_address`를 지움.
