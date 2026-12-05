@@ -118,9 +118,10 @@ fn leading_int(text: &str) -> Option<(u64, &str)> {
 }
 
 #[expect(
+    clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
     clippy::cast_sign_loss,
-    reason = "Go time.ParseDuration은 소수 부분을 float64로 계산해 버린다: 같은 반올림을 따라야 나노초 값이 같다"
+    reason = "Go time.ParseDuration은 소수 부분을 float64로 계산해 나노초 미만을 버린다: 같은 반올림과 버림을 따라야 나노초 값이 같다"
 )]
 fn fraction_nanos(fraction: u64, unit: u64, scale: f64) -> u64 {
     if fraction == 0 {
