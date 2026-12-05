@@ -204,3 +204,19 @@ fn a_stalled_file_writer_does_not_stall_the_logging_thread() {
     assert_eq!(written.len(), FILE_QUEUE_DEPTH * 10);
     assert_eq!(counters.file_write_failed.load(Ordering::Relaxed), 0);
 }
+
+#[test]
+fn a_write_that_cannot_open_the_file_is_counted_and_the_next_write_recovers() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let logs = dir.path().join("logs");
+    fs::create_dir(&logs).expect("logs");
+    let (lane, counters, path) = lane(&logs, 1 << 20);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).expect("read-only file");
+    fs::set_permissions(&logs, fs::Permissions::from_mode(0o500)).expect("read-only dir");
+    lane.write(&line(b'a', 10));
+    fs::set_permissions(&logs, fs::Permissions::from_mode(0o700)).expect("writable dir");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).expect("writable file");
+    lane.write(&line(b'b', 10));
+    assert_eq!(counters.file_write_failed.load(Ordering::Relaxed), 1);
+    assert_eq!(fs::read(&path).expect("read"), line(b'b', 10));
+}

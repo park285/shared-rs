@@ -259,3 +259,61 @@ async fn a_write_past_its_deadline_is_rolled_back() {
     assert_eq!(count(&db, "t").await, 0);
     db.close().await.expect("close");
 }
+
+#[tokio::test]
+async fn a_failed_commit_reports_an_unknown_outcome_and_the_next_write_still_runs() {
+    let dir = TempDir::new().expect("dir");
+    let db = open(&options(&dir)).await;
+    exec(
+        &db,
+        "CREATE TABLE parent (id INTEGER PRIMARY KEY) STRICT;
+         CREATE TABLE child (parent INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED) STRICT",
+    )
+    .await;
+    let written = db
+        .write(WriteOptions::default(), |transaction| {
+            transaction.execute("INSERT INTO child VALUES (1)", [])
+        })
+        .await;
+    assert!(matches!(written, Err(WriteError::CommitUnknown(_))));
+    assert_eq!(count(&db, "child").await, 0);
+    let after = db
+        .write(within(Duration::from_secs(1)), |transaction| {
+            transaction.execute("INSERT INTO parent VALUES (1)", [])
+        })
+        .await;
+    assert!(after.is_ok());
+    assert_eq!(count(&db, "parent").await, 1);
+    db.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn a_write_whose_caller_is_aborted_after_it_started_still_commits() {
+    let dir = TempDir::new().expect("dir");
+    let db = Arc::new(open(&options(&dir)).await);
+    exec(&db, "CREATE TABLE t (v INTEGER) STRICT").await;
+    let (started, entered) = std::sync::mpsc::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let apply = move |transaction: &Transaction<'_>| {
+        started.send(()).expect("started");
+        released.recv().expect("released");
+        transaction.execute("INSERT INTO t VALUES (1)", [])
+    };
+    let writer = Arc::clone(&db);
+    let caller = tokio::spawn(async move { writer.write(WriteOptions::default(), apply).await });
+    tokio::task::spawn_blocking(move || entered.recv())
+        .await
+        .expect("join")
+        .expect("entered");
+    caller.abort();
+    assert!(caller.await.is_err_and(|error| error.is_cancelled()));
+    release.send(()).expect("release");
+    let after = db
+        .write(within(Duration::from_secs(2)), |transaction| {
+            transaction.execute("INSERT INTO t VALUES (2)", [])
+        })
+        .await;
+    assert!(after.is_ok());
+    assert_eq!(count(&db, "t").await, 2);
+    db.close().await.expect("close");
+}
