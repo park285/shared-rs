@@ -68,8 +68,8 @@ async fn bodies_up_to_the_limit_are_read_whole() {
         [
             Ok(Bytes::from_static(b"abcd")),
             Ok(Bytes::new()),
-            Err("httputil: response body exceeds limit: max_bytes=3".to_owned()),
-            Err("httputil: response body exceeds limit: max_bytes=0".to_owned()),
+            Err("httputil: body exceeds limit: max_bytes=3".to_owned()),
+            Err("httputil: body exceeds limit: max_bytes=0".to_owned()),
         ]
     );
 }
@@ -82,7 +82,7 @@ async fn a_declared_length_over_the_limit_is_refused_before_reading() {
     assert_eq!(
         (outcome(read), body.polls),
         (
-            Err("httputil: response body exceeds limit: max_bytes=5".to_owned()),
+            Err("httputil: body exceeds limit: max_bytes=5".to_owned()),
             0
         )
     );

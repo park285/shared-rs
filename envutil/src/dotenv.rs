@@ -59,19 +59,19 @@ pub fn apply(env: &mut Env, options: DotenvOptions<'_>) -> Result<(), Error> {
 }
 
 fn open(path: &str) -> Result<Option<File>, DotenvProblem> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
+    match fs::symlink_metadata(path) {
+        Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(DotenvProblem::Stat(error)),
-    };
-    if metadata.is_dir() {
-        return Err(DotenvProblem::Directory);
     }
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let file = rustix::fs::open(path, flags, Mode::empty())
         .map(File::from)
         .map_err(|error| DotenvProblem::Open(error.into()))?;
     let opened = file.metadata().map_err(DotenvProblem::Stat)?;
+    if opened.is_dir() {
+        return Err(DotenvProblem::Directory);
+    }
     if !opened.is_file() {
         return Err(DotenvProblem::NotRegular);
     }

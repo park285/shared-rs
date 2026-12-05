@@ -18,10 +18,9 @@ pub enum ReadError<E> {
 impl<E: fmt::Display> fmt::Display for ReadError<E> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::TooLarge { limit } => write!(
-                formatter,
-                "httputil: response body exceeds limit: max_bytes={limit}"
-            ),
+            Self::TooLarge { limit } => {
+                write!(formatter, "httputil: body exceeds limit: max_bytes={limit}")
+            }
             Self::Body(error) => write!(formatter, "httputil: read body: {error}"),
         }
     }
@@ -61,9 +60,9 @@ pub async fn read_limited<B: Body>(body: B, limit: u64) -> Result<Bytes, ReadErr
         } else if first.is_empty() {
             first = data.copy_to_bytes(length);
         } else {
+            let received = first.len() + length;
             let expected = total.saturating_add(body.size_hint().lower()).min(limit);
-            let mut buffer =
-                BytesMut::with_capacity(usize::try_from(expected).unwrap_or(usize::MAX));
+            let mut buffer = BytesMut::with_capacity(usize::try_from(expected).unwrap_or(received));
             buffer.put(std::mem::take(&mut first));
             buffer.put(data);
             joined = Some(buffer);

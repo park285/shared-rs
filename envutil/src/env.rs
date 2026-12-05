@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::num::IntErrorKind;
 
 use crate::dotenv::{self, DotenvOptions};
@@ -12,6 +13,15 @@ mod tests;
 #[derive(Clone, Default)]
 pub struct Env {
     vars: HashMap<OsString, OsString>,
+}
+
+impl fmt::Debug for Env {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Env")
+            .field("vars", &self.vars.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Env {

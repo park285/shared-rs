@@ -69,7 +69,10 @@ fn a_missing_file_is_skipped_and_a_directory_is_refused() {
     let missing = dir.path().join("missing.env");
     let missing = missing.to_str().expect("path");
     let directory = dir.path().to_str().expect("path");
-    let outcomes = [missing, directory].map(|path| {
+    let linked = dir.path().join("linked.env");
+    std::os::unix::fs::symlink(dir.path(), &linked).expect("symlink");
+    let linked = linked.to_str().expect("path");
+    let outcomes = [missing, directory, linked].map(|path| {
         let mut env = Env::from_vars([(PATH_KEY, path)]);
         let options = DotenvOptions {
             enable_key: None,
@@ -83,7 +86,8 @@ fn a_missing_file_is_skipped_and_a_directory_is_refused() {
             Ok(()),
             Err(format!(
                 "envutil: dotenv path is directory path={directory}"
-            ))
+            )),
+            Err(format!("envutil: dotenv path is directory path={linked}")),
         ]
     );
 }
