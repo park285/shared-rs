@@ -4,69 +4,19 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use bytes::Bytes;
-use quinn::crypto::rustls::QuicServerConfig;
-use rustls_pki_types::pem::PemObject;
-use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use tokio::sync::Notify;
 
-use super::{Client, ClientOptions, DialGuard, GuardFuture, select_address};
-use crate::testing::{Pair, client, only, pair, read_all};
+use super::{Client, ClientOptions, DialGuard, GuardFuture};
+use crate::testing::{
+    H3Server, Pair, accept, client, only, pair, read_all, server_endpoint, server_endpoint_using,
+};
 use crate::{Kind, QuicSettings, client_config, parse_roots};
-
-#[test]
-fn dial_addresses_prefer_the_requested_family() {
-    let v4: SocketAddr = "192.0.2.1:443".parse().expect("v4");
-    let v6: SocketAddr = "[2001:db8::1]:443".parse().expect("v6");
-    assert_eq!(select_address(&[v4, v6], true), Some(v6));
-    assert_eq!(select_address(&[v6, v4], false), Some(v4));
-    assert_eq!(select_address(&[v4], true), Some(v4));
-    assert_eq!(select_address(&[], false), None);
-}
-
-fn server_endpoint(certificate: &str, key: &str) -> quinn::Endpoint {
-    server_endpoint_using(
-        certificate,
-        key,
-        rustls::crypto::aws_lc_rs::default_provider(),
-    )
-}
-
-fn server_endpoint_using(
-    certificate: &str,
-    key: &str,
-    provider: rustls::crypto::CryptoProvider,
-) -> quinn::Endpoint {
-    let certificate = CertificateDer::from_pem_slice(certificate.as_bytes()).expect("certificate");
-    let key = PrivateKeyDer::from_pem_slice(key.as_bytes()).expect("key");
-    let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .expect("TLS 1.3")
-        .with_no_client_auth()
-        .with_single_cert(vec![certificate], key)
-        .expect("server identity");
-    tls.alpn_protocols = vec![b"h3".to_vec()];
-    let config = quinn::ServerConfig::with_crypto(Arc::new(
-        QuicServerConfig::try_from(tls).expect("QUIC server config"),
-    ));
-    quinn::Endpoint::server(config, SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).expect("endpoint")
-}
-
-type H3Server = h3::server::Connection<h3_quinn::Connection, Bytes>;
 
 async fn respond(connection: &mut H3Server) -> Option<()> {
     let resolver = connection.accept().await.ok()??;
     let (_, mut stream) = resolver.resolve_request().await.ok()?;
     stream.send_response(http::Response::new(())).await.ok()?;
     stream.finish().await.ok()
-}
-
-async fn accept(endpoint: &quinn::Endpoint) -> Option<(quinn::Connection, H3Server)> {
-    let quic = endpoint.accept().await?.await.ok()?;
-    let connection = H3Server::new(h3_quinn::Connection::new(quic.clone()))
-        .await
-        .ok()?;
-    Some((quic, connection))
 }
 
 async fn answer_once(endpoint: quinn::Endpoint) -> Option<quinn::ConnectionError> {

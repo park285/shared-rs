@@ -2,6 +2,13 @@
 
 ## 미출시
 
+- `iris_h3`가 이름 조회 결과의 주소를 여럿 시도함(공개 API 변경). `candidates`가 선호 패밀리부터 IPv4·IPv6를 번갈아 최대 4개 후보를 만들고,
+  `resolve`는 주소 하나 대신 그 후보 목록을, `connect`는 주소 하나 대신 후보 슬라이스를 받음. `select_address`를 지움.
+  `Client`와 `connect`는 앞 후보가 그 주소 때문에 실패하면(dial guard 거부, 로컬 소켓·연결 시작 실패, QUIC handshake 시간 초과) 바로,
+  250 ms 안에 연결되지 않으면 다음 후보를 시작해 먼저 연결된 하나만 씀. 상대가 응답한 실패(인증서·ALPN·QUIC 연결 오류)는 그대로 끝냄.
+  모든 후보가 주소 때문에 실패하면 가장 앞 후보의 오류를 돌려줌. 시도 전체는 `handshake_timeout` 안이며, 연결 뒤 요청은 한 번만 보냄.
+  IPv6에서만 듣는 `localhost`처럼 고른 주소 하나만 응답하지 않는 이중 스택 상대에 연결하지 못하던 문제를 고침.
+- `envutil` dotenv가 1 MiB를 넘는 파일을 `DotenvProblem::TooLarge`(`dotenv file is larger than 1048576 bytes`)로 거부함.
 - `iris_h3::Client::send`가 연결이 없을 때만 쓰는 dial 상태를 힙에 따로 둠. `send` future가 9,912 B에서 2,536 B로 줄어,
   요청 경로를 감싸는 소비자 async fn이 clippy `large_futures` 상한(16 KiB)을 넘지 않음. 동작은 그대로임.
 - `iris_h3` 서버 공개 API 변경. `ServerOptions`에 `header_read_timeout`(0이면 `bind`가 거절)과 `max_connections: Option<NonZeroUsize>`를 더함.

@@ -154,18 +154,6 @@ pub fn client_endpoint(address: SocketAddr) -> Result<quinn::Endpoint, Error> {
     quinn::Endpoint::client(bind).map_err(failed)
 }
 
-pub async fn connect(
-    config: &ClientConfig,
-    address: SocketAddr,
-    server_name: &str,
-    handshake_timeout: Option<Duration>,
-) -> Result<Connection, Error> {
-    let deadline = handshake_deadline(handshake_timeout);
-    let endpoint = client_endpoint(address)?;
-    let connecting = start(&endpoint, config, address, server_name).map_err(failed)?;
-    establish(endpoint, connecting, deadline).await
-}
-
 pub fn handshake_deadline(limit: Option<Duration>) -> Option<Instant> {
     limit.and_then(|limit| Instant::now().checked_add(limit))
 }
