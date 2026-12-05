@@ -2,6 +2,19 @@
 
 ## 미출시
 
+- `iris_h3` 서버 공개 API 변경. `ServerOptions`에 `header_read_timeout`(0이면 `bind`가 거절)과 `max_connections: Option<NonZeroUsize>`를 더함.
+  헤더를 다 보내지 않는 요청 스트림은 기한에 끊어 연결과 종료를 붙잡지 않고, 연결 수가 상한에 닿으면 새 연결을 handshake 전에 거절함.
+  `ServerOptions`를 구조체 리터럴로 만드는 소비자는 두 필드를 채워야 함.
+- `iris_h3::Client`의 `handshake_timeout`이 QUIC handshake뿐 아니라 이름 조회·dial guard·h3 설정까지 dial 전체에 걸림. `send`가 요청 `extensions`를 버리지 않음.
+  이름 조회 결과 중 한 주소만 시도하는 동작은 그대로임.
+- `sqlitedb::Db::close`가 시작된 뒤 들어온 쓰기는 `WriteError::NotStarted(Error::Closed)`, 읽기는 `Error::Closed`로 바로 끝남.
+  유휴 뒤 다시 여는 쓰기 연결은 파일을 만들지 않아, 지워진 데이터베이스를 빈 파일로 되살리지 않음.
+- `healthprobe`가 상태가 2xx가 아니면 본문을 읽지 않고 상태로 실패함. URL userinfo를 `Host`와 요청 대상에서 빼고, 오류가 원인을 `source()`로 돌려줌.
+- `httputil::read_limited`의 한도 초과 문구를 `httputil: body exceeds limit: max_bytes=N`으로 바꿈(요청 본문에도 씀). 상대가 알린 길이가 커도
+  받은 양보다 1 MiB 넘게 버퍼를 미리 잡지 않아, 한도를 크게 잡은 호출에서 용량 패닉이 나지 않음. `constant_time_eq`가 `AsRef<[u8]>`를 받음.
+- `envutil` dotenv가 디렉터리를 가리키는 symlink를 Go처럼 디렉터리로 보고 건너뜀.
+- `kakaoformat`이 구분자 글리프를 입력 한 번 훑기로 고름. 사용자 정의 영역(PUA) 문자가 많은 입력도 렌더 시간이 길이에 비례함.
+- 모든 공개 타입이 `Debug`를 구현하고 `missing_debug_implementations`를 deny로 둠. 비밀이나 큰 버퍼는 `Debug`에 내용을 싣지 않음.
 - TLS 암호 공급자를 ring에서 aws-lc-rs로 바꾸고 rustls를 0.23.48로 올림. `iris-h3` 서버·클라이언트와 `healthprobe`의 키 교환이 하이브리드 양자내성 `X25519MLKEM768`을 먼저 쓰고, 지원하지 않는 상대와는 P-384·X25519·P-256으로 연결함. rustls 0.23.48이 ring 공급자를 deprecated로 바꾼 데 따른 전환이며, `httputil`·`workercontract`·`sqlitedb`의 SHA-256도 aws-lc-rs로 옮겨 빌드 대상 의존성 그래프에서 ring을 없앰(`Cargo.lock`에는 `quinn-proto`의 wasm 전용 의존성으로만 남음). 인증서 서명 알고리즘은 바뀌지 않음.
 - `envutil`에 Go `Int64E`에 해당하는 `Env::int64`를 더함. 값은 `Env::int`와 같은 i64이고, 오류 문구가 Go처럼 `envutil: invalid int64 env KEY (...)`로 나옴.
 - `logging` 크레이트를 추가함. hololive-bot·chat-bot-go-kakao의 로거 사본을 합치고, 서비스별 프라이버시 키와 점 구분 그룹은 `Policy`로 받음.

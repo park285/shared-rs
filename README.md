@@ -128,7 +128,12 @@ Go 구현과 다른 점은 다음과 같습니다.
 - `ClientOptions::server_name`은 `Option<String>`이며, `None`이면 `host`로 인증서 이름을 확인합니다(Go는 빈 문자열).
   `Client::close`는 아직 읽는 응답 본문이 연결을 쥐고 있어도 Go `Close`처럼 연결을 바로 닫습니다. 진행 중인 dial은 기다리지 않고 끊으며,
   닫은 뒤의 `send`는 dial 없이 `Kind::Closed`로 실패합니다.
-- `reload_interval`이 0이거나 `body_read_timeout`이 `Some(Duration::ZERO)`이면 `Server::bind`가 `Kind::Config`로 거절합니다. Go는 0 이하를
+- `ClientOptions::handshake_timeout`은 QUIC handshake만이 아니라 이름 조회, dial guard 확인, h3 설정까지 dial 전체에 걸리며, 넘기면 `Kind::TimedOut`입니다.
+  Go의 `HandshakeIdleTimeout`은 QUIC handshake만 셉니다. 이름 조회 결과에서 고른 주소 하나만 시도하고 다른 주소로 넘어가지 않습니다.
+- `ServerOptions::header_read_timeout`은 요청 스트림이 열린 뒤 헤더를 다 받기까지의 기한입니다. 넘기면 그 스트림만 끊으므로 헤더를 보내지 않는
+  스트림이 연결과 종료를 붙잡지 않습니다. `ServerOptions::max_connections`가 `Some(n)`이면 연결이 n개일 때 새 연결을 handshake 전에 거절합니다.
+  Go 구현에는 둘 다 없습니다(Go는 연결 수 상한 없이 idle timeout 60초만 둡니다). 연결당 동시 스트림 수는 QUIC 전송 설정이 정합니다.
+- `reload_interval`이나 `header_read_timeout`이 0이거나 `body_read_timeout`이 `Some(Duration::ZERO)`이면 `Server::bind`가 `Kind::Config`로 거절합니다. Go는 0 이하를
   기본값(30초)과 제한 없음으로 읽으므로, 옮길 때 기본값은 `DEFAULT_RELOAD_INTERVAL`로, 제한 없음은 `None`으로 넘깁니다.
 - 요청한 쪽이 스트림을 끊거나 연결이 닫혀도 handler future는 취소되지 않고 끝까지 실행됩니다. 종료 중에는 종료 기한이 지나면 중단됩니다.
   quic-go는 이때 요청 `Context`를 취소하므로, 오래 걸리는 handler는 `tokio::time::timeout`으로 감쌉니다.
@@ -160,6 +165,8 @@ Go 구현과 다른 점은 다음과 같습니다. 같은 인자·환경 21가�
 - `https` 대상의 TLS 설정은 첫 `https` 확인 때 블로킹 스레드에서 한 번 만들어 같은 실행의 다른 대상과 나눠 씁니다.
 - `https` 연결은 4초 기한과 따로, 모든 확인이 끝난 뒤(기한 초과나 다른 확인의 실패로 중단된 경우 포함) 한꺼번에 닫습니다.
   닫을 때 CONNECTION_CLOSE가 나가기를 최대 100 ms 기다리므로 명령은 길게는 4.1초 걸리며, 닫기 대기가 확인 기한을 쓰지 않습니다.
+- 상태가 2xx가 아니면 본문을 읽지 않고 상태로 실패합니다. Go는 본문을 64 KiB까지 먼저 읽으므로 그보다 큰 오류 본문을 상태 대신 본문 한도 초과로 알립니다.
+- URL의 userinfo(`user:pass@`)는 `Host`와 요청 대상에서 빼고 보내지 않습니다. Go `net/http`는 이를 Basic 인증 헤더로 보냅니다.
 
 ## workercontract
 
@@ -249,6 +256,7 @@ Go 구현과 다른 점은 다음과 같습니다.
 - 닫힘이 끝난 뒤 기한이 지난 쓰기를 Go는 커밋 실패(`ErrCommit`)로 알리지만, Rust는 되돌린 뒤 `Expired`로 알립니다. 쓰기 future를
   중간에 버리면 관문 대기 중에는 시작하지 않고, 실행 중에는 끝까지 실행되며 호출자는 결과를 받지 못합니다. 결과가 필요하면 기한을 씁니다.
 - `close`를 두 번 부르면 두 번째는 `Error::Closed`를 돌려줍니다. Go는 첫 번째 결과를 다시 돌려줍니다.
+  `close`가 시작된 뒤 들어온 쓰기는 시작하지 않고 `WriteError::NotStarted(Error::Closed)`로, 읽기는 `Error::Closed`로 끝나 닫힘의 checkpoint와 겹치지 않습니다.
 - busy timeout은 1 ms 이상 `i32::MAX` 밀리초 이하만 받습니다. Go는 더 긴 값을 옵션에서 받은 뒤 쓰기 연결 설정 확인에서 실패합니다.
 - 모든 연결이 큰따옴표 문자열 리터럴을 거부합니다. Go 드라이버 빌드(`SQLITE_DQS=0`)와 같은 동작을 연결 설정으로 맞췄습니다.
 - 엔진 빌드 옵션이 다릅니다. Go 빌드에만 수학 함수, `generate_series`, `decimal`·`ieee754`·`uuid`·`regexp`·`base64` 함수와
@@ -261,15 +269,17 @@ Go 구현과 다른 점은 다음과 같습니다.
 
 | shared-go `httputil` | Rust |
 |---|---|
-| `ConstantTimeStringEqual` | `httputil::constant_time_eq` |
+| `ConstantTimeStringEqual` | `httputil::constant_time_eq`. 문자열과 바이트(`AsRef<[u8]>`)를 모두 받습니다 |
 | `ReadAllLimited`, `ErrResponseBodyTooLarge` | `httputil::read_limited(body, limit)`, `ReadError::TooLarge` |
 
 `read_limited`는 `http_body::Body`를 한도까지 모으고, 한도를 1바이트라도 넘으면 `TooLarge { limit }`로 끝냅니다. `size_hint`로 길이를
 알리는 본문(hyper `Incoming`의 `Content-Length` 등)은 그 하한이 한도를 넘으면 읽지 않고 바로 거절합니다. `iris_h3::RecvBody`는 길이를 알리지 않으므로
 `content-length` 헤더 확인은 호출자가 맡습니다. trailers 프레임은 건너뜁니다. 한 조각으로 끝나는 본문은 복사하지 않고 그 `Bytes`를
-그대로 돌려주고, 여러 조각이면 남은 길이 힌트로 한도를 넘지 않게 잡은 버퍼에 모읍니다. hyper `Incoming`과 `iris_h3::RecvBody`가
+그대로 돌려주고, 여러 조각이면 받은 양에 남은 길이 힌트를 더해 한도를 넘지 않게 잡은 버퍼에 모읍니다. 상대가 알린 길이가 커도
+받은 양보다 1 MiB 넘게 미리 잡지 않습니다. hyper `Incoming`과 `iris_h3::RecvBody`가
 모두 `Body`이므로 같은 함수로 읽습니다. 파일처럼 `Body`가 아닌 입력은 `std::io::Read::take`로 읽습니다.
-한도·크기·조각 크기 96가지와 문자열 비교 6쌍을 Go 구현과 대조해 모두 같았습니다.
+한도·크기·조각 크기 96가지와 문자열 비교 6쌍을 Go 구현과 대조해 모두 같았습니다. 한도 초과 문구는 요청 본문에도 쓰이므로
+Go `ErrResponseBodyTooLarge`의 `response body` 대신 `httputil: body exceeds limit: max_bytes=<한도>`입니다.
 
 ## logging
 
