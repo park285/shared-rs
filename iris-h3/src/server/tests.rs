@@ -216,6 +216,19 @@ fn zero_intervals_are_refused() {
 }
 
 #[tokio::test]
+async fn reload_intervals_past_the_clock_range_are_refused() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let identity = pair();
+    files(directory.path()).write(&identity.certificate, &identity.key);
+    let options = ServerOptions {
+        reload_interval: Duration::MAX,
+        ..options(directory.path())
+    };
+    let refused = Server::bind(&options).err().map(|error| error.kind());
+    assert_eq!(refused, Some(Kind::Config));
+}
+
+#[tokio::test]
 async fn a_leaf_listed_as_its_own_root_is_trusted_for_an_ip_name() {
     let identity = pair_for("127.0.0.1");
     let running = start(&identity, echo);

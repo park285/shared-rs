@@ -49,6 +49,7 @@ pub enum Drained {
 pub struct Server {
     endpoint: quinn::Endpoint,
     certificates: Arc<Certificates>,
+    first_reload: Instant,
     reload_interval: Duration,
     header_read_timeout: Duration,
     body_read_timeout: Option<Duration>,
@@ -98,7 +99,8 @@ fn joined(result: Result<(), JoinError>, task: &str) {
     }
 }
 
-fn validate(options: &ServerOptions) -> Result<(), Error> {
+fn validate(options: &ServerOptions) -> Result<Instant, Error> {
+    let first_reload = Instant::now().checked_add(options.reload_interval);
     let refused = if options.reload_interval.is_zero() {
         "h3 certificate reload interval must be positive"
     } else if options.header_read_timeout.is_zero() {
@@ -108,15 +110,17 @@ fn validate(options: &ServerOptions) -> Result<(), Error> {
         .is_some_and(|limit| limit.is_zero())
     {
         "h3 body read timeout must be positive; use None to disable it"
+    } else if let Some(first_reload) = first_reload {
+        return Ok(first_reload);
     } else {
-        return Ok(());
+        "h3 certificate reload interval is too large"
     };
     Err(Error::new(Kind::Config, refused))
 }
 
 impl Server {
     pub fn bind(options: &ServerOptions) -> Result<Self, Error> {
-        validate(options)?;
+        let first_reload = validate(options)?;
         let certificates = Arc::new(Certificates::load(&options.cert_file, &options.key_file)?);
         let config = server_config(Arc::clone(&certificates))?;
         let endpoint = quinn::Endpoint::server(config, options.address)
@@ -124,6 +128,7 @@ impl Server {
         Ok(Self {
             endpoint,
             certificates,
+            first_reload,
             reload_interval: options.reload_interval,
             header_read_timeout: options.header_read_timeout,
             body_read_timeout: options.body_read_timeout,
@@ -143,9 +148,9 @@ impl Server {
         R: Future<Output = http::Response<Bytes>> + Send + 'static,
     {
         let certificates = Arc::clone(&self.certificates);
-        let interval = self.reload_interval;
+        let (first, interval) = (self.first_reload, self.reload_interval);
         let reload = DropGuard::new(
-            tokio::spawn(async move { certificates.run(interval).await }),
+            tokio::spawn(async move { certificates.run(first, interval).await }),
             |task| task.abort(),
         );
         let (closing, closed) = watch::channel(());

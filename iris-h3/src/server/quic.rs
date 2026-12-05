@@ -1,22 +1,19 @@
 use std::future::Future;
 use std::mem;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, ready};
 
-use bytes::{Buf, Bytes, BytesMut};
+use bytes::{Buf, Bytes};
 use h3::error::Code;
 use h3::quic::{self, ConnectionErrorIncoming, StreamErrorIncoming, StreamId, WriteBuf};
 use quinn::VarInt;
-use tokio::io::ReadBuf;
 use tokio::sync::oneshot;
 
 pub(super) type Delivery = Pin<Box<dyn Future<Output = ()> + Send>>;
 type Opened = Result<(quinn::SendStream, quinn::RecvStream), quinn::ConnectionError>;
 type Opening = Pin<Box<dyn Future<Output = Opened> + Send + Sync>>;
-
-const READ_CHUNK: usize = 16 * 1024;
 
 #[derive(Default)]
 pub(super) struct Pending {
@@ -290,7 +287,7 @@ pub(super) struct Bidi {
 }
 
 impl Bidi {
-    fn new(send: quinn::SendStream, recv: quinn::RecvStream, deliveries: Deliveries) -> Self {
+    const fn new(send: quinn::SendStream, recv: quinn::RecvStream, deliveries: Deliveries) -> Self {
         Self {
             send: Sending {
                 stream: send,
@@ -299,10 +296,7 @@ impl Bidi {
                 released: None,
                 stage: Stage::Unanswered,
             },
-            recv: Receiving {
-                stream: recv,
-                buffer: BytesMut::new(),
-            },
+            recv: Receiving { stream: recv },
         }
     }
 }
@@ -440,7 +434,6 @@ impl quic::SendStream<Bytes> for Sending {
 
 pub(super) struct Receiving {
     stream: quinn::RecvStream,
-    buffer: BytesMut,
 }
 
 impl quic::RecvStream for Receiving {
@@ -450,14 +443,9 @@ impl quic::RecvStream for Receiving {
         &mut self,
         context: &mut Context<'_>,
     ) -> Poll<Result<Option<Bytes>, StreamErrorIncoming>> {
-        self.buffer.resize(READ_CHUNK, 0);
-        let mut read = ReadBuf::new(&mut self.buffer);
-        ready!(self.stream.poll_read_buf(context, &mut read)).map_err(read_error)?;
-        let filled = read.filled().len();
-        if filled == 0 {
-            return Poll::Ready(Ok(None));
-        }
-        Poll::Ready(Ok(Some(self.buffer.split_to(filled).freeze())))
+        let read = pin!(self.stream.read_chunk(usize::MAX, true));
+        let chunk = ready!(read.poll(context)).map_err(read_error)?;
+        Poll::Ready(Ok(chunk.map(|chunk| chunk.bytes)))
     }
 
     fn stop_sending(&mut self, error_code: u64) {
