@@ -132,9 +132,9 @@ impl fmt::Display for Cause {
 impl fmt::Display for SecretProblem {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unreadable(source) => write!(formatter, "is not readable: {source}"),
-            Self::Uninspectable(source) => write!(formatter, "cannot be inspected: {source}"),
-            Self::Unread(source) => write!(formatter, "cannot be read: {source}"),
+            Self::Unreadable(_) => formatter.write_str("is not readable"),
+            Self::Uninspectable(_) => formatter.write_str("cannot be inspected"),
+            Self::Unread(_) => formatter.write_str("cannot be read"),
             Self::Symlink => formatter.write_str("must not be a symlink"),
             Self::NotRegular => formatter.write_str("must be a regular file"),
             Self::Permissions(mode) => {
@@ -160,17 +160,14 @@ fn write_mode(formatter: &mut fmt::Formatter<'_>, mode: u32) -> fmt::Result {
 impl DotenvProblem {
     fn write(&self, formatter: &mut fmt::Formatter<'_>, path: &str) -> fmt::Result {
         match self {
-            Self::Stat(source) => write!(
-                formatter,
-                "envutil: stat dotenv file failed path={path}: {source}"
-            ),
+            Self::Stat(_) => write!(formatter, "envutil: stat dotenv file failed path={path}"),
             Self::Directory => write!(formatter, "envutil: dotenv path is directory path={path}"),
             Self::NotRegular => write!(
                 formatter,
                 "envutil: dotenv file must be regular file path={path}"
             ),
-            Self::Open(source) => write!(formatter, "envutil: open dotenv file {path}: {source}"),
-            Self::Read(source) => write!(formatter, "envutil: read dotenv file {path}: {source}"),
+            Self::Open(_) => write!(formatter, "envutil: open dotenv file {path}"),
+            Self::Read(_) => write!(formatter, "envutil: read dotenv file {path}"),
             Self::LineTooLong { limit } => write!(
                 formatter,
                 "envutil: dotenv line is longer than {limit} bytes path={path}"

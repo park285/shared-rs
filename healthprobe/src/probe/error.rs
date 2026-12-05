@@ -44,11 +44,11 @@ pub enum Cause {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Url(error) => write!(f, "validate url: {error}"),
-            Self::Client(error) => write!(f, "client: {error}"),
-            Self::Build(error) => write!(f, "build request: {error}"),
-            Self::Request { target, cause } => write!(f, "request {target}: {cause}"),
-            Self::Body { target, cause } => write!(f, "read body {target}: {cause}"),
+            Self::Url(_) => f.write_str("validate url"),
+            Self::Client(_) => f.write_str("client"),
+            Self::Build(_) => f.write_str("build request"),
+            Self::Request { target, .. } => write!(f, "request {target}"),
+            Self::Body { target, .. } => write!(f, "read body {target}"),
             Self::Status { target, status } => write!(f, "{target} status: {}", status.as_u16()),
         }
     }
@@ -57,7 +57,7 @@ impl fmt::Display for Error {
 impl fmt::Display for UrlError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Parse(error) => write!(f, "parse url: {error}"),
+            Self::Parse(_) => f.write_str("parse url"),
             Self::Scheme(scheme) => write!(f, "unsupported url scheme: {scheme}"),
             Self::MissingHost => f.write_str("url missing host"),
         }
@@ -91,9 +91,10 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Url(error) => Some(error),
+            Self::Client(ClientError::Tls(error)) => Some(error),
             Self::Client(error) => Some(error),
             Self::Build(error) => Some(error),
-            Self::Request { cause, .. } | Self::Body { cause, .. } => Some(cause),
+            Self::Request { cause, .. } | Self::Body { cause, .. } => Some(cause.as_source()),
             Self::Status { .. } => None,
         }
     }
@@ -111,8 +112,19 @@ impl std::error::Error for UrlError {
 impl std::error::Error for ClientError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Tls(error) => Some(error),
+            Self::Tls(error) => error.source(),
             Self::IdentityUnsupported | Self::CaRequired | Self::Cancelled => None,
+        }
+    }
+}
+
+impl Cause {
+    fn as_source(&self) -> &(dyn std::error::Error + 'static) {
+        match self {
+            Self::Connect(error) => error,
+            Self::Http1(error) => error,
+            Self::Http3(error) => error,
+            Self::Deadline | Self::TooLarge => self,
         }
     }
 }
@@ -120,9 +132,9 @@ impl std::error::Error for ClientError {
 impl std::error::Error for Cause {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Connect(error) => Some(error),
-            Self::Http1(error) => Some(error),
-            Self::Http3(error) => Some(error),
+            Self::Connect(error) => error.source(),
+            Self::Http1(error) => error.source(),
+            Self::Http3(error) => error.source(),
             Self::Deadline | Self::TooLarge => None,
         }
     }

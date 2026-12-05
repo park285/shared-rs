@@ -77,7 +77,7 @@ fn api_key(name: &str, env: &Env) -> Result<HeaderValue, Failure> {
     }
     let value = env
         .get(name)
-        .map_err(|error| Failure::failed(error.to_string()))?
+        .map_err(|error| Failure::failed(crate::render(&error)))?
         .ok_or_else(|| Failure::failed(format!("{name} is empty or not set")))?;
     let mut header = HeaderValue::from_str(&value)
         .map_err(|_| Failure::failed(format!("{name} is not a valid header value")))?;

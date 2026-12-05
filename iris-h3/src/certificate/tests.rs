@@ -49,17 +49,15 @@ fn load_rejects_a_mismatched_or_missing_pair() {
     paths.write(&first.certificate, &second.key);
     let mismatched = Certificates::load(&paths.cert, &paths.key).expect_err("mismatch");
     assert!(
-        mismatched
-            .to_string()
-            .starts_with("parse h3 certificate pair: "),
+        mismatched.to_string() == "parse h3 certificate pair"
+            && std::error::Error::source(&mismatched).is_some(),
         "{mismatched}"
     );
     let missing =
         Certificates::load(&directory.path().join("absent"), &paths.key).expect_err("missing");
     assert!(
-        missing
-            .to_string()
-            .starts_with("read h3 certificate file: "),
+        missing.to_string() == "read h3 certificate file"
+            && std::error::Error::source(&missing).is_some(),
         "{missing}"
     );
 }
