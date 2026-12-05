@@ -69,7 +69,8 @@ Go 구현과 다른 점은 다음과 같습니다.
 | `encoding/json`의 float64 표기 | `gotext::float::format_json`(유한하지 않으면 `None`) |
 | `time.Time.UnixMilli` | `gotext::time::unix_milli(SystemTime) -> i64`(epoch 이전은 Go처럼 내림) |
 
-`gotext/testdata/go-oracle.tsv`는 Go 1.27.4가 만든 기록 13,218건(실수 g·JSON 표기 각 약 4천, Duration 표기 2천, 파싱 3천)이고, 시험이 모든 기록의 일치를 확인합니다.
+`gotext/testdata/go-oracle.tsv`는 Go 1.27.4가 만든 기록 16,218건(실수 g·JSON 표기 각 약 4천, Duration 표기 2천, 파싱 6천)이고, 시험이 모든 기록의 일치를 확인합니다.
+파싱 기록 중 3천 건은 소수 10자리 이상 입력이며, 그 절반은 정확한 정수 계산과 Go 결과가 1 ns 다른 값입니다. `ParseDuration`은 소수 부분을 Go처럼 float64로 계산해 같은 값을 냅니다.
 최단 자릿수는 Rust의 최단 표기와 같은 자릿수로 정확히 반올림한 표기 중 원래 값으로 돌아오는 쪽을 골라, Go처럼 동률이면 짝수 자릿수가 됩니다.
 기록과 별도로 무작위 52만 건(실수 20만 건씩, Duration 표기 10만, 파싱 2.4만)을 Go와 대조해 불일치가 없었습니다.
 
@@ -114,7 +115,11 @@ handshake 중이던 연결은 끊습니다. 연결마다 GOAWAY를 보낸 뒤 �
 같은 기한 안에서만 쓰므로 `serve`는 기한을 넘기지 않습니다. 기한을 넘겨 강제로 닫을 때는 이 대기가 없어, 프로세스가 곧바로 끝나면 상대는 idle timeout으로
 종료를 알게 됩니다. 종료 중 GOAWAY 뒤에 도착한 요청은 `H3_REQUEST_REJECTED`로 거절합니다. 기한은 서비스 정지 제한 시간보다 짧게 잡습니다.
 본문 읽기 기한이 지나거나 읽기가 실패하면 `H3_REQUEST_CANCELLED`로 STOP_SENDING을 보내 상대가 본문을 더 보내지 않게 합니다.
-handshake 실패는 `tracing::debug!`, handler 패닉은 `tracing::error!`로 남기고 연결은 계속 받습니다. 인증서는 `reload_interval`(Go 기본값은 `DEFAULT_RELOAD_INTERVAL`, 30초)마다
+handshake 실패는 `tracing::debug!`, handler 패닉은 `tracing::error!`로 남기고 연결은 계속 받습니다.
+응답을 끝내지 못하고 버려지는 요청 스트림은 FIN 대신 reset하므로 같은 연결의 다른 요청은 영향을 받지 않습니다. handler가 시작되기 전(헤더 기한 초과,
+종료 기한에 따른 강제 종료)이면 `H3_REQUEST_REJECTED`이고, handler가 시작된 뒤(패닉, 강제 종료, 응답 쓰기 실패)면 `H3_INTERNAL_ERROR`입니다.
+이 crate의 `Client`는 앞의 것을 `Kind::Unprocessed`, 뒤의 것을 `Kind::Failed`로 받습니다. 헤더가 1 MiB를 넘어 h3가 handler 전에
+431로 직접 답한 스트림은 reset하지 않고 그 응답 뒤 FIN으로 닫습니다. 인증서는 `reload_interval`(Go 기본값은 `DEFAULT_RELOAD_INTERVAL`, 30초)마다
 다시 읽고, 읽기·해석·키 불일치에 실패하면 이전 인증서를 유지하며 같은 오류는 한 번만 경고합니다.
 
 Go 구현과 다른 점은 다음과 같습니다.
@@ -141,6 +146,7 @@ Go 구현과 다른 점은 다음과 같습니다.
   연결하지 못합니다.
 - `ServerOptions::header_read_timeout`은 요청 스트림이 열린 뒤 헤더를 다 받기까지의 기한입니다. 넘기면 그 스트림만 끊으므로 헤더를 보내지 않는
   스트림이 연결과 종료를 붙잡지 않습니다. `ServerOptions::max_connections`가 `Some(n)`이면 연결이 n개일 때 새 연결을 handshake 전에 거절합니다.
+  QUIC handshake와 h3 설정(제어 스트림 열기)은 합쳐 10초 안에 끝나야 하며, 넘기면 연결을 끊고 상한 자리를 돌려줍니다.
   Go 구현에는 둘 다 없습니다(Go는 연결 수 상한 없이 idle timeout 60초만 둡니다). 연결당 동시 스트림 수는 QUIC 전송 설정이 정합니다.
 - `reload_interval`이나 `header_read_timeout`이 0이거나 `body_read_timeout`이 `Some(Duration::ZERO)`이면 `Server::bind`가 `Kind::Config`로 거절합니다. Go는 0 이하를
   기본값(30초)과 제한 없음으로 읽으므로, 옮길 때 기본값은 `DEFAULT_RELOAD_INTERVAL`로, 제한 없음은 `None`으로 넘깁니다.
@@ -299,10 +305,10 @@ Go `ErrResponseBodyTooLarge`의 `response body` 대신 `httputil: body exceeds l
 | 항목 | 동작 |
 |---|---|
 | `Config { level, dir, file, max_size_mb, max_backups, max_age_days, compress, policy }` | `dir`이 `None`이면 stdout에만 동기로 씁니다. 값이 있으면 파일 레인과 stdout 레인을 함께 씁니다. 회전 한도가 0이면 `Error::InvalidConfig`입니다. |
-| `install(&Config)`, `Builder::new(&Config)` | 전역 subscriber를 설치하거나(`install`) subscriber와 `Guard`를 돌려줍니다(`build`). 오류 문구는 Go `logging.go`처럼 원인을 이어 붙인 한 줄입니다. |
+| `install(&Config)`, `Builder::new(&Config)` | 전역 subscriber를 설치하거나(`install`) subscriber와 `Guard`를 돌려줍니다(`build`). 오류 문구는 Go `logging.go`처럼 원인을 이어 붙인 한 줄이고, `source()`는 그 원인을 돌려줍니다. |
 | 파일 레인 | 전용 스레드가 씁니다. 대기열은 256줄이고, 가득 차면 로그를 남기는 쪽이 기다리며 줄을 버리지 않습니다. 쓰기 실패는 `Stats::file_write_failed`로 셉니다. |
 | stdout 레인 | 전용 스레드가 씁니다. 대기열 256줄이 차면 버리고 `stdout_dropped`로 세며, 64 KiB를 넘는 줄은 상관 필드만 남긴 요약으로 바꿉니다. |
-| `Guard` drop | stdout 레인을 최대 2초 기다리고, 잃은 줄이 있으면 요약 줄을 파일에 남긴 뒤, 파일 대기열의 모든 줄이 쓰일 때까지 기다립니다. 파일 대기열 비우기에는 시간 상한이 없습니다. drop이 돌아왔을 때 앞선 줄이 모두 파일에 있다는 보장을 지키기 위한 결정이며, 디스크가 멈추면 drop을 부른 스레드(Tokio 작업 스레드일 수 있음)도 쓰기가 끝날 때까지 기다립니다. |
+| `Guard` drop | stdout 레인을 최대 2초 기다리고, 그때까지 쓰지 못한 줄(쓰던 줄 포함)은 `stdout_dropped`에 더한 뒤 stdout 쓰기를 멈춥니다. 잃은 줄이 있으면 요약 줄을 파일에 남긴 뒤, 파일 대기열의 모든 줄이 쓰일 때까지 기다립니다. 파일 대기열 비우기에는 시간 상한이 없습니다. drop이 돌아왔을 때 앞선 줄이 모두 파일에 있다는 보장을 지키기 위한 결정이며, 디스크가 멈추면 drop을 부른 스레드(Tokio 작업 스레드일 수 있음)도 쓰기가 끝날 때까지 기다립니다. |
 | `redact_diagnostic(&str)` | 서비스 정책과 무관한 비밀 값(Bearer, URL 자격 증명, `token=` 등)을 가립니다. |
 
 `Guard`를 drop하지 않고 프로세스가 끝나면(신호의 기본 동작으로 강제 종료, `process::exit`) 파일 대기열에 남은 줄을 잃을 수 있습니다.

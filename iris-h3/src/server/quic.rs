@@ -297,6 +297,7 @@ impl Bidi {
                 writing: None,
                 deliveries,
                 released: None,
+                stage: Stage::Unanswered,
             },
             recv: Receiving {
                 stream: recv,
@@ -310,7 +311,10 @@ impl quic::BidiStream<Bytes> for Bidi {
     type SendStream = Sending;
     type RecvStream = Receiving;
 
-    fn split(self) -> (Sending, Receiving) {
+    fn split(mut self) -> (Sending, Receiving) {
+        if matches!(self.send.stage, Stage::Unanswered) {
+            self.send.stage = Stage::Handling;
+        }
         (self.send, self.recv)
     }
 }
@@ -361,6 +365,25 @@ pub(super) struct Sending {
     writing: Option<WriteBuf<Bytes>>,
     deliveries: Deliveries,
     released: Option<oneshot::Sender<()>>,
+    stage: Stage,
+}
+
+#[derive(Clone, Copy)]
+enum Stage {
+    Unanswered,
+    Handling,
+    Settled,
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        let code = match self.stage {
+            Stage::Unanswered => Code::H3_REQUEST_REJECTED,
+            Stage::Handling => Code::H3_INTERNAL_ERROR,
+            Stage::Settled => return,
+        };
+        let _ = self.stream.reset(varint(code.value()));
+    }
 }
 
 impl quic::SendStream<Bytes> for Sending {
@@ -385,6 +408,9 @@ impl quic::SendStream<Bytes> for Sending {
             });
         }
         self.writing = Some(data.into());
+        if matches!(self.stage, Stage::Unanswered) {
+            self.stage = Stage::Settled;
+        }
         Ok(())
     }
 
@@ -392,6 +418,7 @@ impl quic::SendStream<Bytes> for Sending {
         if let Err(error) = self.stream.finish() {
             return Poll::Ready(Err(StreamErrorIncoming::Unknown(Box::new(error))));
         }
+        self.stage = Stage::Settled;
         let (release, released) = oneshot::channel();
         self.released = Some(release);
         self.deliveries.track(&self.stream, released);
@@ -399,6 +426,7 @@ impl quic::SendStream<Bytes> for Sending {
     }
 
     fn reset(&mut self, reset_code: u64) {
+        self.stage = Stage::Settled;
         let _ = self.stream.reset(varint(reset_code));
         if let Some(release) = self.released.take() {
             let _ = release.send(());

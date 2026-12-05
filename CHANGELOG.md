@@ -2,6 +2,16 @@
 
 ## 미출시
 
+- `iris_h3` 서버가 응답을 끝내지 못하고 버리는 요청 스트림을 FIN 대신 reset함. handler 시작 전(헤더 기한 초과, 종료 기한에 따른 강제 종료)은
+  `H3_REQUEST_REJECTED`, 시작 뒤(패닉, 강제 종료, 응답 쓰기 실패)는 `H3_INTERNAL_ERROR`임. 헤더 없는 FIN을 받은 h3 클라이언트가
+  `H3_FRAME_UNEXPECTED`로 연결 전체를 닫아, 같은 연결의 다른 요청까지 실패하던 문제를 고침. 헤더가 1 MiB를 넘어 h3가 431로 직접 답한
+  스트림은 그대로 FIN으로 닫아 응답을 잃지 않음.
+- `iris_h3` 서버의 handshake 기한(10초)이 QUIC handshake와 h3 설정(제어 스트림 열기)을 함께 묶음. 단방향 스트림을 허용하지 않는 상대가
+  `max_connections` 자리를 계속 차지하던 문제를 고침.
+- `gotext::duration::parse`가 소수 부분을 Go처럼 float64로 계산함. 소수 10자리 이상 입력에서 Go와 1 ns 다르던 값을 고치고, 그런 입력 3천 건을 Go 기록에 더함.
+- `logging::Error`가 원인을 `source()`로 돌려줌. `Guard` drop이 2초 안에 stdout에 쓰지 못한 줄을 `stdout_dropped`에 더하고 stdout 쓰기를 멈춤.
+  이 줄들이 파일 요약 줄의 잃은 줄 수에서 빠지던 문제를 고침.
+
 - `iris_h3`가 이름 조회 결과의 주소를 여럿 시도함(공개 API 변경). `candidates`가 선호 패밀리부터 IPv4·IPv6를 번갈아 최대 4개 후보를 만들고,
   `resolve`는 주소 하나 대신 그 후보 목록을, `connect`는 주소 하나 대신 후보 슬라이스를 받음. `select_address`를 지움.
   `Client`와 `connect`는 앞 후보가 그 주소 때문에 실패하면(dial guard 거부, 로컬 소켓·연결 시작 실패, QUIC handshake 시간 초과) 바로,

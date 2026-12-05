@@ -155,7 +155,17 @@ impl std::fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::InvalidConfig { .. } => None,
+            Self::Zone(error) => Some(error),
+            Self::PrepareDir { source, .. } | Self::PrepareFile { source, .. } => Some(source),
+            Self::Spawn(error) => Some(error),
+            Self::Install(error) => Some(error),
+        }
+    }
+}
 
 pub struct Builder {
     config: Config,
@@ -450,7 +460,9 @@ impl FileLanes {
 impl Drop for FileLanes {
     fn drop(&mut self) {
         self.stdout.close();
-        self.stopped.wait(CLOSE_TIMEOUT);
+        if !self.stopped.wait(CLOSE_TIMEOUT) {
+            self.stdout.abandon();
+        }
         let stats = self.counters.snapshot();
         if stats.stdout_dropped != 0 || stats.stdout_truncated != 0 {
             let line = summary_line(

@@ -1,6 +1,7 @@
 use std::io::{self, Write};
+use std::mem;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -58,8 +59,15 @@ pub fn truncated_line(original_bytes: usize, capture: &Capture) -> Vec<u8> {
 }
 
 #[derive(Debug)]
+struct Ledger {
+    sender: Option<SyncSender<Queued>>,
+    unsettled: u64,
+    abandoned: bool,
+}
+
+#[derive(Debug)]
 pub struct StdoutLane {
-    sender: Mutex<Option<SyncSender<Queued>>>,
+    ledger: Arc<Mutex<Ledger>>,
     counters: Arc<Counters>,
 }
 
@@ -80,42 +88,56 @@ impl StdoutLane {
     ) -> io::Result<(Self, Stopped)> {
         let (sender, receiver) = mpsc::sync_channel(QUEUE_DEPTH);
         let (stopped, waiter) = mpsc::sync_channel(1);
+        let ledger = Arc::new(Mutex::new(Ledger {
+            sender: Some(sender),
+            unsettled: 0,
+            abandoned: false,
+        }));
         let writer = Writer {
             target,
+            ledger: Arc::clone(&ledger),
             counters: Arc::clone(&counters),
             stamp,
         };
         thread::Builder::new()
             .name("log-stdout".to_owned())
             .spawn(move || writer.run(&receiver, &stopped))?;
-        let lane = Self {
-            sender: Mutex::new(Some(sender)),
-            counters,
-        };
+        let lane = Self { ledger, counters };
         Ok((lane, Stopped(waiter)))
     }
 
     pub fn send(&self, line: Queued) {
-        let sender = lock(&self.sender);
-        let refused = sender.as_ref().is_none_or(|sender| {
-            matches!(
-                sender.try_send(line),
-                Err(TrySendError::Full(_) | TrySendError::Disconnected(_))
-            )
-        });
-        drop(sender);
-        if refused {
+        let mut ledger = lock(&self.ledger);
+        let accepted = ledger
+            .sender
+            .as_ref()
+            .is_some_and(|sender| sender.try_send(line).is_ok());
+        if accepted {
+            ledger.unsettled += 1;
+        }
+        drop(ledger);
+        if !accepted {
             self.counters.stdout_dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
 
     pub fn close(&self) {
-        drop(lock(&self.sender).take());
+        drop(lock(&self.ledger).sender.take());
+    }
+
+    pub fn abandon(&self) {
+        let mut ledger = lock(&self.ledger);
+        ledger.abandoned = true;
+        let unsettled = mem::take(&mut ledger.unsettled);
+        self.counters
+            .stdout_dropped
+            .fetch_add(unsettled, Ordering::Relaxed);
     }
 }
 
 struct Writer {
     target: Box<dyn Write + Send>,
+    ledger: Arc<Mutex<Ledger>>,
     counters: Arc<Counters>,
     stamp: Stamp,
 }
@@ -123,24 +145,33 @@ struct Writer {
 impl Writer {
     fn run(mut self, receiver: &Receiver<Queued>, stopped: &SyncSender<()>) {
         for line in receiver {
-            self.forward(&line);
+            let written = self
+                .target
+                .write_all(&line.bytes)
+                .and_then(|()| self.target.flush())
+                .is_ok();
+            if !self.settle(&line, written) {
+                return;
+            }
         }
         self.write_summary();
         stopped.send(()).ok();
     }
 
-    fn forward(&mut self, line: &Queued) {
-        let written = self
-            .target
-            .write_all(&line.bytes)
-            .and_then(|()| self.target.flush());
-        if written.is_err() {
+    fn settle(&self, line: &Queued, written: bool) -> bool {
+        let mut ledger = lock(&self.ledger);
+        if ledger.abandoned {
+            return false;
+        }
+        ledger.unsettled -= 1;
+        if !written {
             self.counters.stdout_dropped.fetch_add(1, Ordering::Relaxed);
         } else if line.truncated {
             self.counters
                 .stdout_truncated
                 .fetch_add(1, Ordering::Relaxed);
         }
+        true
     }
 
     fn write_summary(&mut self) {

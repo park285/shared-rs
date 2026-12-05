@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use http::StatusCode;
 use tokio::sync::Notify;
 
-use super::{echo, post, raw_client, reply, start_draining, start_with};
+use super::{echo, post, raw_client, raw_quic, reply, start_draining, start_with};
 use crate::Kind;
 use crate::server::Drained;
 use crate::testing::{client, pair};
@@ -101,7 +101,9 @@ async fn first_success(client: &crate::Client, request: &http::Request<()>) -> S
 async fn connections_beyond_the_limit_are_refused_until_one_closes() {
     let identity = pair();
     let limit = NonZeroUsize::new(1);
-    let running = start_with(&identity, echo, Duration::from_secs(1), limit);
+    let running = start_with(&identity, echo, Duration::from_secs(1), |options| {
+        options.max_connections = limit;
+    });
     let first = client(&identity.authority, running.address);
     let request = post(running.address, "/first");
     let answered = first.send(&request, &[]).await.expect("first connection");
@@ -115,6 +117,40 @@ async fn connections_beyond_the_limit_are_refused_until_one_closes() {
         .await
         .expect("a slot frees after the first client closes");
     assert_eq!(reopened, StatusCode::OK);
+    let _ = running.stop.send(());
+    running.serving.await.expect("serve");
+}
+
+#[tokio::test]
+async fn a_connection_stuck_in_h3_setup_frees_its_slot_at_the_handshake_deadline() {
+    let identity = pair();
+    let running = start_with(&identity, echo, Duration::from_secs(1), |options| {
+        options.max_connections = NonZeroUsize::new(1);
+    });
+    let mut transport = quinn::TransportConfig::default();
+    transport.max_concurrent_uni_streams(0_u8.into());
+    let _stalled = raw_quic(
+        &identity,
+        running.address,
+        rustls::crypto::aws_lc_rs::default_provider(),
+        transport,
+    )
+    .await;
+    let started = Instant::now();
+    let request = post(running.address, "/after");
+    let refused = client(&identity.authority, running.address)
+        .send(&request, &[])
+        .await
+        .err();
+    assert_eq!(refused.map(|error| error.kind()), Some(Kind::Failed));
+    let later = client(&identity.authority, running.address);
+    let reopened = tokio::time::timeout(Duration::from_secs(15), first_success(&later, &request))
+        .await
+        .expect("the stalled setup releases its slot");
+    assert_eq!(reopened, StatusCode::OK);
+    let elapsed = started.elapsed();
+    assert!(elapsed >= Duration::from_secs(9), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(12), "{elapsed:?}");
     let _ = running.stop.send(());
     running.serving.await.expect("serve");
 }

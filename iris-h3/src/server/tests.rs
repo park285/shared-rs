@@ -1,8 +1,8 @@
+mod abandoned;
 mod admission;
 
 use std::future::poll_fn;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::num::NonZeroUsize;
 use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,14 +57,14 @@ where
     F: Fn(http::Request<RequestBody>) -> R + Send + Sync + 'static,
     R: Future<Output = http::Response<Bytes>> + Send + 'static,
 {
-    start_with(identity, handler, drain_timeout, None)
+    start_with(identity, handler, drain_timeout, |_| {})
 }
 
 fn start_with<F, R>(
     identity: &Pair,
     handler: F,
     drain_timeout: Duration,
-    max_connections: Option<NonZeroUsize>,
+    adjust: impl FnOnce(&mut ServerOptions),
 ) -> Running
 where
     F: Fn(http::Request<RequestBody>) -> R + Send + Sync + 'static,
@@ -72,11 +72,9 @@ where
 {
     let directory = tempfile::tempdir().expect("tempdir");
     files(directory.path()).write(&identity.certificate, &identity.key);
-    let server = Server::bind(&ServerOptions {
-        max_connections,
-        ..options(directory.path())
-    })
-    .expect("bind");
+    let mut configured = options(directory.path());
+    adjust(&mut configured);
+    let server = Server::bind(&configured).expect("bind");
     let address = server.local_addr().expect("address");
     let (stop, stopped) = oneshot::channel();
     let serving = tokio::spawn(server.serve(handler, async move {
@@ -251,23 +249,13 @@ async fn raw_client_using(
     address: SocketAddr,
     provider: rustls::crypto::CryptoProvider,
 ) -> (RawSender, quinn::Connection, JoinHandle<()>) {
-    let roots = parse_roots(identity.authority.as_bytes()).expect("roots");
-    let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .expect("TLS 1.3")
-        .with_root_certificates(Arc::clone(&roots.store))
-        .with_no_client_auth();
-    tls.alpn_protocols = vec![b"h3".to_vec()];
-    let config = quinn::ClientConfig::new(Arc::new(
-        QuicClientConfig::try_from(tls).expect("QUIC client config"),
-    ));
-    let endpoint =
-        quinn::Endpoint::client(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).expect("endpoint");
-    let quic = endpoint
-        .connect_with(config, address, "localhost")
-        .expect("connect")
-        .await
-        .expect("handshake");
+    let quic = raw_quic(
+        identity,
+        address,
+        provider,
+        quinn::TransportConfig::default(),
+    )
+    .await;
     let (mut driver, sender) = h3::client::new(h3_quinn::Connection::new(quic.clone()))
         .await
         .expect("h3");
@@ -275,6 +263,32 @@ async fn raw_client_using(
         let _ = poll_fn(|context| driver.poll_close(context)).await;
     });
     (sender, quic, driving)
+}
+
+async fn raw_quic(
+    identity: &Pair,
+    address: SocketAddr,
+    provider: rustls::crypto::CryptoProvider,
+    transport: quinn::TransportConfig,
+) -> quinn::Connection {
+    let roots = parse_roots(identity.authority.as_bytes()).expect("roots");
+    let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("TLS 1.3")
+        .with_root_certificates(Arc::clone(&roots.store))
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![b"h3".to_vec()];
+    let mut config = quinn::ClientConfig::new(Arc::new(
+        QuicClientConfig::try_from(tls).expect("QUIC client config"),
+    ));
+    config.transport_config(Arc::new(transport));
+    let endpoint =
+        quinn::Endpoint::client(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).expect("endpoint");
+    endpoint
+        .connect_with(config, address, "localhost")
+        .expect("connect")
+        .await
+        .expect("handshake")
 }
 
 async fn stalled_upload(identity: &Pair, address: SocketAddr) -> (StatusCode, Duration) {
@@ -502,8 +516,13 @@ async fn a_drain_deadline_forces_open_requests_closed_and_counts_them() {
     );
     let address = running.address;
     let stuck = client(&identity.authority, address);
-    let waiting =
-        tokio::spawn(async move { stuck.send(&post(address, "/stuck"), &[]).await.is_ok() });
+    let waiting = tokio::spawn(async move {
+        stuck
+            .send(&post(address, "/stuck"), &[])
+            .await
+            .err()
+            .map(|error| error.kind())
+    });
     entered.notified().await;
     let started = Instant::now();
     let _ = running.stop.send(());
@@ -518,7 +537,7 @@ async fn a_drain_deadline_forces_open_requests_closed_and_counts_them() {
     );
     assert!(elapsed >= Duration::from_millis(300), "{elapsed:?}");
     assert!(elapsed < Duration::from_millis(600), "{elapsed:?}");
-    assert!(!waiting.await.expect("waiting client"));
+    assert_eq!(waiting.await.expect("waiting client"), Some(Kind::Failed));
 }
 
 #[tokio::test]

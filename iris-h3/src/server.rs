@@ -241,16 +241,20 @@ async fn handshake(
     incoming: quinn::Incoming,
     deliveries: Deliveries,
 ) -> Result<H3Connection, Error> {
-    let quic = tokio::time::timeout(HANDSHAKE_TIMEOUT, incoming)
+    let setup = async {
+        let quic = incoming
+            .await
+            .map_err(|error| Error::caused(Kind::Failed, "h3 handshake", error))?;
+        let mut builder = h3::server::builder();
+        builder.max_field_section_size(MAX_FIELD_SECTION_SIZE);
+        builder
+            .build(quic::Connection::new(quic, deliveries))
+            .await
+            .map_err(|error| Error::caused(Kind::Protocol, "h3 connection setup", error))
+    };
+    tokio::time::timeout(HANDSHAKE_TIMEOUT, setup)
         .await
         .map_err(|_| Error::new(Kind::TimedOut, "h3 handshake timed out"))?
-        .map_err(|error| Error::caused(Kind::Failed, "h3 handshake", error))?;
-    let mut builder = h3::server::builder();
-    builder.max_field_section_size(MAX_FIELD_SECTION_SIZE);
-    builder
-        .build(quic::Connection::new(quic, deliveries))
-        .await
-        .map_err(|error| Error::caused(Kind::Protocol, "h3 connection setup", error))
 }
 
 async fn accept(

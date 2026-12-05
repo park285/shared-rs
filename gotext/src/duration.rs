@@ -87,7 +87,7 @@ fn component(text: &str) -> Option<(u64, &str)> {
     let has_whole = rest.len() != text.len();
     let (fraction, scale, has_fraction, rest) = rest
         .strip_prefix('.')
-        .map_or((0, 1, false, rest), leading_fraction);
+        .map_or((0, 1.0, false, rest), leading_fraction);
     if !has_whole && !has_fraction {
         return None;
     }
@@ -99,9 +99,8 @@ fn component(text: &str) -> Option<(u64, &str)> {
     if whole > LIMIT / unit {
         return None;
     }
-    let scaled = u128::from(fraction) * u128::from(unit) / scale;
     let value = (whole * unit)
-        .checked_add(u64::try_from(scaled).ok()?)
+        .checked_add(fraction_nanos(fraction, unit, scale))
         .filter(|value| *value <= LIMIT)?;
     Some((value, rest))
 }
@@ -118,9 +117,21 @@ fn leading_int(text: &str) -> Option<(u64, &str)> {
     Some((value, &text[digits..]))
 }
 
-fn leading_fraction(text: &str) -> (u64, u128, bool, &str) {
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    reason = "Go time.ParseDuration은 소수 부분을 float64로 계산해 버린다: 같은 반올림을 따라야 나노초 값이 같다"
+)]
+fn fraction_nanos(fraction: u64, unit: u64, scale: f64) -> u64 {
+    if fraction == 0 {
+        return 0;
+    }
+    (fraction as f64 * (unit as f64 / scale)) as u64
+}
+
+fn leading_fraction(text: &str) -> (u64, f64, bool, &str) {
     let digits = text.bytes().take_while(u8::is_ascii_digit).count();
-    let (mut value, mut scale, mut overflow) = (0_u64, 1_u128, false);
+    let (mut value, mut scale, mut overflow) = (0_u64, 1.0_f64, false);
     for byte in text[..digits].bytes() {
         if overflow || value > (LIMIT - 1) / 10 {
             overflow = true;
@@ -132,7 +143,7 @@ fn leading_fraction(text: &str) -> (u64, u128, bool, &str) {
             continue;
         }
         value = next;
-        scale = scale.saturating_mul(10);
+        scale *= 10.0;
     }
     (value, scale, digits > 0, &text[digits..])
 }

@@ -5,6 +5,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use super::super::perm::PermError;
 use super::super::stdout::QUEUE_DEPTH;
 use super::super::{Builder, Error, Stats, lock};
 use super::{Sink, clock, config, file_lines, start, without_source};
@@ -92,6 +93,8 @@ fn blank_file_names_name_the_log_dir_and_are_rejected() {
             .starts_with("logging: enable file logging with stdout: prepare log file failed: "),
         "{error}"
     );
+    let cause = std::error::Error::source(&error).and_then(|source| source.downcast_ref());
+    assert!(matches!(cause, Some(PermError::Directory)), "{cause:?}");
 }
 
 struct Exploding;
@@ -328,7 +331,11 @@ fn closing_waits_at_most_the_close_timeout_for_a_stuck_stdout() {
         .offset(time::UtcOffset::UTC)
         .build()
         .expect("logger builds");
-    tracing::subscriber::with_default(subscriber, || tracing::info!("stuck"));
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::info!("stuck");
+        tracing::info!("queued");
+    });
+    let path = guard.path().expect("file lane").to_path_buf();
     let started = Instant::now();
     drop(guard);
     let waited = started.elapsed();
@@ -336,6 +343,13 @@ fn closing_waits_at_most_the_close_timeout_for_a_stuck_stdout() {
     assert!(
         waited >= Duration::from_millis(1900) && waited < Duration::from_secs(4),
         "{waited:?}"
+    );
+    let file = file_lines(&path);
+    assert!(
+        file.last()
+            .expect("summary")
+            .ends_with("\"msg\":\"stdout lane write failed\",\"dropped\":3,\"truncated\":0}\n"),
+        "{file:?}"
     );
 }
 
