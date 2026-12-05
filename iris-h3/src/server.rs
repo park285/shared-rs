@@ -325,6 +325,9 @@ where
         connections: &mut JoinSet<()>,
         closed: &watch::Receiver<()>,
     ) {
+        while let Some(result) = connections.try_join_next() {
+            joined(result, "connection");
+        }
         if self
             .max_connections
             .is_some_and(|limit| connections.len() >= limit.get())
