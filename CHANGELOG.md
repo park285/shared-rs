@@ -2,6 +2,8 @@
 
 ## 미출시
 
+- `iris_h3::Client::send`가 연결이 없을 때만 쓰는 dial 상태를 힙에 따로 둠. `send` future가 9,912 B에서 2,536 B로 줄어,
+  요청 경로를 감싸는 소비자 async fn이 clippy `large_futures` 상한(16 KiB)을 넘지 않음. 동작은 그대로임.
 - `iris_h3` 서버 공개 API 변경. `ServerOptions`에 `header_read_timeout`(0이면 `bind`가 거절)과 `max_connections: Option<NonZeroUsize>`를 더함.
   헤더를 다 보내지 않는 요청 스트림은 기한에 끊어 연결과 종료를 붙잡지 않고, 연결 수가 상한에 닿으면 새 연결을 handshake 전에 거절함.
   `ServerOptions`를 구조체 리터럴로 만드는 소비자는 두 필드를 채워야 함.
