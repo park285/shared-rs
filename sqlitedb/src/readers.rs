@@ -51,6 +51,10 @@ impl Readers {
         read(&connection)
     }
 
+    pub fn refuse(&self) {
+        self.permits.close();
+    }
+
     pub fn close(&self) -> usize {
         self.permits.close();
         let mut pool = self.lock();

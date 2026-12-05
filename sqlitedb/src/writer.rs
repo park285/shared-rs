@@ -74,18 +74,16 @@ enum Slot {
 
 pub struct Writer {
     options: Options,
-    create: bool,
     bound: Arc<Bound>,
     slot: Mutex<Slot>,
 }
 
 impl Writer {
-    pub fn new(options: Options, create: bool, mut connection: Connection) -> Result<Self, Error> {
+    pub fn new(options: Options, mut connection: Connection) -> Result<Self, Error> {
         let bound = Arc::default();
         Bound::install(&bound, &mut connection)?;
         Ok(Self {
             options,
-            create,
             bound,
             slot: Mutex::new(Slot::idle(connection)),
         })
@@ -183,7 +181,7 @@ impl Writer {
         if let Slot::Idle { connection, .. } = previous {
             return Ok(connection);
         }
-        let mut connection = connect::writer(&self.options, self.create)?;
+        let mut connection = connect::writer(&self.options, false)?;
         Bound::install(&self.bound, &mut connection)?;
         Ok(connection)
     }

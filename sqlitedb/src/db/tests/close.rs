@@ -178,3 +178,29 @@ async fn an_admitted_read_does_not_open_a_connection_after_close() {
     );
     db.close().await.expect("close");
 }
+
+#[tokio::test]
+async fn work_arriving_while_close_waits_is_refused() {
+    let dir = TempDir::new().expect("dir");
+    let db = Arc::new(open(&options(&dir)).await);
+    let (started, holder) = hold_writer(&db, Duration::from_millis(300));
+    started.await.expect("started");
+    let closing = db.close();
+    tokio::pin!(closing);
+    let waiting = tokio::time::timeout(Duration::from_millis(20), &mut closing)
+        .await
+        .is_err();
+    let read = db.read(|_| Ok::<_, Error>(())).await;
+    let written = db
+        .write(WriteOptions::default(), |_| Ok::<_, &str>(()))
+        .await;
+    holder.await.expect("holder");
+    let closed = closing.await;
+    assert!(
+        waiting
+            && matches!(read, Err(Error::Closed))
+            && matches!(written, Err(WriteError::NotStarted(Error::Closed)))
+            && closed.is_ok(),
+        "{read:?} {closed:?}"
+    );
+}

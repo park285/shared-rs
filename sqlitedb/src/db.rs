@@ -33,6 +33,16 @@ pub struct Inner {
     closed: AtomicBool,
 }
 
+impl std::fmt::Debug for Db {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Db")
+            .field("path", &self.inner.options.path)
+            .field("closed", &self.inner.closed.load(Ordering::Acquire))
+            .finish_non_exhaustive()
+    }
+}
+
 impl Db {
     pub async fn open(options: Options) -> Result<Self, Error> {
         options.validate()?;
@@ -67,6 +77,9 @@ impl Db {
         T: Send + 'static,
         E: Send + 'static,
     {
+        if self.inner.closed.load(Ordering::Acquire) {
+            return Err(WriteError::NotStarted(Error::Closed));
+        }
         let permit = self.admit(options).await.map_err(WriteError::NotStarted)?;
         let inner = Arc::clone(&self.inner);
         blocking(move || {
@@ -98,6 +111,7 @@ impl Db {
         if self.inner.closed.swap(true, Ordering::AcqRel) {
             return Err(Error::Closed);
         }
+        self.inner.readers.refuse();
         let background = self
             .background
             .lock()
@@ -165,7 +179,7 @@ impl Inner {
 
     fn connect(options: Options, owner_lock: Option<File>) -> Result<Self, Error> {
         let create = owner_lock.is_some();
-        let writer = Writer::new(options.clone(), create, connect::writer(&options, create)?)?;
+        let writer = Writer::new(options.clone(), connect::writer(&options, create)?)?;
         let readers = Readers::new(options.clone(), connect::reader(&options)?);
         Ok(Self {
             options,

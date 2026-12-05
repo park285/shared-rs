@@ -69,10 +69,10 @@ pub fn validate(migrations: &[Migration]) -> Result<(), Error> {
         )));
     }
     migrations
-        .windows(2)
-        .find(|pair| pair[0].name >= pair[1].name)
-        .map_or(Ok(()), |pair| {
-            Err(Error::Migrations(order_problem(&pair[0], &pair[1])))
+        .array_windows()
+        .find(|[first, second]| first.name >= second.name)
+        .map_or(Ok(()), |[first, second]| {
+            Err(Error::Migrations(order_problem(first, second)))
         })
 }
 
