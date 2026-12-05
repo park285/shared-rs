@@ -229,8 +229,15 @@ fn may_contain_folded(text: &str, needles: &[&str]) -> bool {
         })
 }
 
-pub fn normalize_key(key: &str) -> String {
-    lower(key.trim()).replace(['-', '.', ' '], "_")
+pub fn normalize_key(key: &str) -> Cow<'_, str> {
+    let key = key.trim();
+    if key
+        .bytes()
+        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    {
+        return Cow::Borrowed(key);
+    }
+    Cow::Owned(lower(key).replace(['-', '.', ' '], "_"))
 }
 
 fn is_sensitive(normalized: &str) -> bool {
@@ -306,7 +313,7 @@ impl<'a> Assignments<'a> {
         if !self.hidden.hides(&key) {
             return next;
         }
-        let (start, end) = value_after(bytes, next, HEADER_KEYS.contains(&key.as_str()));
+        let (start, end) = value_after(bytes, next, HEADER_KEYS.contains(&&*key));
         if start == end {
             return next;
         }
