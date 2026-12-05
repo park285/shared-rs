@@ -290,6 +290,22 @@ async fn a_stopped_endpoint_is_replaced_on_the_next_dial() {
     assert_eq!(finished, Some(()));
 }
 
+#[tokio::test]
+async fn close_releases_the_cached_endpoints() {
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 9));
+    let client = client(&pair().authority, address);
+    client.endpoint(address).expect("endpoint");
+    client.close().await;
+    let reopened = client
+        .endpoint(address)
+        .map(drop)
+        .map_err(|error| error.kind());
+    assert_eq!(
+        (client.endpoints().iter().all(Option::is_none), reopened),
+        (true, Err(Kind::Closed))
+    );
+}
+
 async fn answer_until_idle(quic: quinn::Connection, mut connection: H3Server) -> Option<()> {
     let answered = respond(&mut connection).await;
     let _ = tokio::time::timeout(Duration::from_secs(2), async {

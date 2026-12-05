@@ -20,7 +20,7 @@
   한 줄 평문 2.49→1.86 µs, 일반 메시지 9.3→6.9 µs). 겹치는 구분자 편집이 원문 조각을 두 번 내던 경로를 막고, 표 연속 줄 처리에서 빈 줄 목록을 인덱싱하지 않음.
 - `iris_h3::Client`가 연결 캐시 잠금을 쥔 채 이름 조회·dial guard·handshake를 하지 않음. 동시에 연결이 필요해진 요청은 dial을 차례로 기다려 앞선 dial이 성공하면 그 연결을 함께 쓰고,
   `close`는 진행 중인 dial을 기다리지 않고 끊으며, 닫은 뒤의 `send`는 다시 연결하지 않고 `Kind::Closed`로 실패함. 재연결은 주소 패밀리별
-  `quinn::Endpoint`를 다시 쓰되 멈춘 endpoint는 버리고 다음 dial에서 새로 만들며, h3 드라이버가 끝난 연결은 닫힌 것으로 봄. `Roots::from_der`와 `Verifier`를 공개함.
+  `quinn::Endpoint`를 다시 쓰되 멈춘 endpoint는 버리고 다음 dial에서 새로 만들며, `close`는 캐시한 endpoint도 놓으며, h3 드라이버가 끝난 연결은 닫힌 것으로 봄. `Roots::from_der`와 `Verifier`를 공개함.
   서버의 handshake 실패 로그를 warn에서 debug로 낮춰, 원격 상대가 버린 handshake마다 경고 줄이 쌓이지 않게 함.
 - `sqlitedb` 쓰기 기한 처리. 기한 때문에 중단된 문장을 닫힘이 오류로 돌려줘도 `Aborted` 대신 `Expired`로 알림. `COMMIT` 전에 busy timeout을
   설정값으로 되돌려 기한 직전의 커밋이 잠금 대기로 `CommitUnknown`이 되지 않게 함. `BEGIN`의 손상·I/O 오류를 기한이 지났다는 이유로

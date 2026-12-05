@@ -88,6 +88,9 @@ impl Client {
 
     fn endpoint(&self, address: SocketAddr) -> Result<quinn::Endpoint, Error> {
         let mut endpoints = self.endpoints();
+        if *self.closed.borrow() {
+            return Err(closed());
+        }
         let slot = &mut endpoints[usize::from(address.is_ipv6())];
         if let Some(endpoint) = slot {
             return Ok(endpoint.clone());
@@ -201,5 +204,6 @@ impl Client {
         if let Some(connection) = connection {
             connection.close_flushed().await;
         }
+        *self.endpoints() = [None, None];
     }
 }

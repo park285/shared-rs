@@ -99,7 +99,7 @@ keep-alive 10초, idle 60초).
 
 | shared-go `transport/h3` | Rust |
 |---|---|
-| `NewClient`, `ClientOptions` | `iris_h3::client_config` + `Client::new(config, ClientOptions)`. 출처 하나에 연결 하나를 재사용하고, GOAWAY·`H3_REQUEST_REJECTED`로 처리되지 않은 요청은 새 연결로 한 번 다시 보냅니다. 동시에 연결이 필요해진 요청들은 dial을 하나씩 차례로 기다려, 앞선 dial이 성공하면 그 연결을 함께 쓰고 실패하면 다음 요청이 다시 dial합니다. 재연결은 주소 패밀리별 UDP endpoint를 다시 쓰고, 멈춘 endpoint(`EndpointStopping`)는 그 dial을 실패로 돌려준 뒤 버려 다음 dial이 새로 만듭니다. h3 드라이버가 끝난 연결은 닫힌 것으로 보고 새로 엽니다. 응답 본문 `RecvBody`는 `http_body::Body`를 구현합니다. |
+| `NewClient`, `ClientOptions` | `iris_h3::client_config` + `Client::new(config, ClientOptions)`. 출처 하나에 연결 하나를 재사용하고, GOAWAY·`H3_REQUEST_REJECTED`로 처리되지 않은 요청은 새 연결로 한 번 다시 보냅니다. 동시에 연결이 필요해진 요청들은 dial을 하나씩 차례로 기다려, 앞선 dial이 성공하면 그 연결을 함께 쓰고 실패하면 다음 요청이 다시 dial합니다. 재연결은 주소 패밀리별 UDP endpoint를 다시 쓰고, 멈춘 endpoint(`EndpointStopping`)는 그 dial을 실패로 돌려준 뒤 버려 다음 dial이 새로 만듭니다. `close`는 캐시한 endpoint도 놓아 UDP 소켓을 풀고, 닫은 뒤에는 endpoint를 새로 만들지 않습니다. h3 드라이버가 끝난 연결은 닫힌 것으로 보고 새로 엽니다. 응답 본문 `RecvBody`는 `http_body::Body`를 구현합니다. |
 | `NewServerWithTLSConfig`, `NewCertificateReloader` | `Server::bind(&ServerOptions)` + `serve(handler, shutdown) -> Drained` |
 | `runtime/httpserver.WithBodyReadTimeout` | `ServerOptions::body_read_timeout`. 기한이 지나면 본문 읽기가 `Kind::TimedOut`으로 실패합니다. |
 
@@ -114,7 +114,7 @@ handshake 중이던 연결은 끊습니다. 연결마다 GOAWAY를 보낸 뒤 �
 같은 기한 안에서만 쓰므로 `serve`는 기한을 넘기지 않습니다. 기한을 넘겨 강제로 닫을 때는 이 대기가 없어, 프로세스가 곧바로 끝나면 상대는 idle timeout으로
 종료를 알게 됩니다. 종료 중 GOAWAY 뒤에 도착한 요청은 `H3_REQUEST_REJECTED`로 거절합니다. 기한은 서비스 정지 제한 시간보다 짧게 잡습니다.
 본문 읽기 기한이 지나거나 읽기가 실패하면 `H3_REQUEST_CANCELLED`로 STOP_SENDING을 보내 상대가 본문을 더 보내지 않게 합니다.
-handshake 실패는 `tracing::warn!`, handler 패닉은 `tracing::error!`로 남기고 연결은 계속 받습니다. 인증서는 `reload_interval`(Go 기본값은 `DEFAULT_RELOAD_INTERVAL`, 30초)마다
+handshake 실패는 `tracing::debug!`, handler 패닉은 `tracing::error!`로 남기고 연결은 계속 받습니다. 인증서는 `reload_interval`(Go 기본값은 `DEFAULT_RELOAD_INTERVAL`, 30초)마다
 다시 읽고, 읽기·해석·키 불일치에 실패하면 이전 인증서를 유지하며 같은 오류는 한 번만 경고합니다.
 
 Go 구현과 다른 점은 다음과 같습니다.

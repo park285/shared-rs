@@ -530,13 +530,17 @@ async fn a_reset_request_body_reaches_the_handler_as_a_failure() {
 async fn a_drain_deadline_counts_responses_still_waiting_for_acknowledgement() {
     let identity = pair();
     let entered = Arc::new(Notify::new());
+    let released = Arc::new(Notify::new());
     let on_enter = Arc::clone(&entered);
+    let on_release = Arc::clone(&released);
     let running = start_draining(
         &identity,
         move |_request| {
             let entered = Arc::clone(&on_enter);
+            let released = Arc::clone(&on_release);
             async move {
                 entered.notify_one();
+                released.notified().await;
                 reply(StatusCode::OK, vec![b'x'; 64 * 1024])
             }
         },
@@ -549,6 +553,7 @@ async fn a_drain_deadline_counts_responses_still_waiting_for_acknowledgement() {
         tokio::spawn(async move { client.send(&post(address, "/large"), &[]).await.is_ok() });
     entered.notified().await;
     relay.slow.store(true, Ordering::SeqCst);
+    released.notify_one();
     let _ = running.stop.send(());
     let drained = running.serving.await.expect("serve");
     fetching.abort();
