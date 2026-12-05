@@ -40,6 +40,9 @@ pub struct ServerOptions {
     pub max_connections: Option<NonZeroUsize>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RemoteAddr(pub SocketAddr);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Drained {
     Complete,
@@ -245,16 +248,18 @@ type H3Connection = h3::server::Connection<quic::Connection, Bytes>;
 async fn handshake(
     incoming: quinn::Incoming,
     deliveries: Deliveries,
-) -> Result<H3Connection, Error> {
+) -> Result<(H3Connection, quinn::Connection), Error> {
     let setup = async {
         let quic = incoming
             .await
             .map_err(|error| Error::caused(Kind::Failed, "h3 handshake", error))?;
+        let peer = quic.clone();
         let mut builder = h3::server::builder();
         builder.max_field_section_size(MAX_FIELD_SECTION_SIZE);
         builder
             .build(quic::Connection::new(quic, deliveries))
             .await
+            .map(|connection| (connection, peer))
             .map_err(|error| Error::caused(Kind::Protocol, "h3 connection setup", error))
     };
     tokio::time::timeout(HANDSHAKE_TIMEOUT, setup)
@@ -266,7 +271,7 @@ async fn accept(
     incoming: quinn::Incoming,
     closed: &mut watch::Receiver<()>,
     deliveries: Deliveries,
-) -> Option<H3Connection> {
+) -> Option<(H3Connection, quinn::Connection)> {
     let remote = incoming.remote_address();
     tokio::select! {
         _ = closed.changed() => None,
@@ -289,6 +294,7 @@ enum Next {
 
 struct Session {
     connection: H3Connection,
+    peer: quinn::Connection,
     deliveries: Deliveries,
     requests: JoinSet<()>,
     delivering: JoinSet<()>,
@@ -349,11 +355,13 @@ where
 
     async fn connection(self, incoming: quinn::Incoming, mut closed: watch::Receiver<()>) {
         let deliveries = Deliveries::new(Arc::clone(&self.pending));
-        let Some(connection) = accept(incoming, &mut closed, deliveries.clone()).await else {
+        let Some((connection, peer)) = accept(incoming, &mut closed, deliveries.clone()).await
+        else {
             return;
         };
         let mut session = Session {
             connection,
+            peer,
             deliveries,
             requests: JoinSet::new(),
             delivering: JoinSet::new(),
@@ -368,9 +376,10 @@ where
                 }
                 Next::Request(resolver) => {
                     let admitted = self.pending.request();
+                    let remote = remote_addr(session.peer.remote_address());
                     session
                         .requests
-                        .spawn(self.clone().request(*resolver, admitted));
+                        .spawn(self.clone().request(*resolver, admitted, remote));
                 }
                 Next::Stopped => session.accepting = false,
                 Next::Reaped => {}
@@ -378,7 +387,7 @@ where
         }
     }
 
-    async fn request(self, resolver: Resolver, admitted: quic::Held) {
+    async fn request(self, resolver: Resolver, admitted: quic::Held, remote: RemoteAddr) {
         let resolving = tokio::time::timeout(self.header_read_timeout, resolver.resolve_request());
         let Ok(Ok((head, stream))) = resolving.await else {
             return;
@@ -386,7 +395,9 @@ where
         let (mut sender, receiver) = stream.split();
         let head_only = head.method() == Method::HEAD;
         let body = RequestBody::new(receiver, self.body_read_timeout);
-        let response = (self.handler)(head.map(|()| body)).await;
+        let mut request = head.map(|()| body);
+        request.extensions_mut().insert(remote);
+        let response = (self.handler)(request).await;
         let (parts, payload) = framed(response, head_only);
         if sender
             .send_response(http::Response::from_parts(parts, ()))
@@ -401,6 +412,10 @@ where
         let _ = sender.finish().await;
         drop(admitted);
     }
+}
+
+const fn remote_addr(address: SocketAddr) -> RemoteAddr {
+    RemoteAddr(SocketAddr::new(address.ip().to_canonical(), address.port()))
 }
 
 fn framed(response: http::Response<Bytes>, head_only: bool) -> (http::response::Parts, Bytes) {
