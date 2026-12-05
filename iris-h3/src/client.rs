@@ -180,7 +180,7 @@ impl Client {
             return Ok(live);
         }
         let fresh = tokio::select! {
-            dialed = self.dial() => Arc::new(dialed?),
+            dialed = Box::pin(self.dial()) => Arc::new(dialed?),
             _ = closing.wait_for(|closed| *closed) => return Err(closed()),
         };
         let mut cached = self.cache();
