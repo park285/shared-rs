@@ -5,6 +5,9 @@ use regex::Regex;
 
 use super::Policy;
 
+#[cfg(test)]
+mod tests;
+
 pub const REDACTED: &str = "***REDACTED***";
 
 const SENSITIVE_KEYS: [&str; 21] = [
@@ -96,6 +99,7 @@ const SECRET_VALUES: [&str; 10] = [
 const SECRET_MIN_BYTES: usize = 24;
 const SECRET_PROBE_BYTES: usize = 64;
 const VALUE_DELIMITERS: &[u8] = b" \t\r\n,;&";
+const ASCII_FOLDS: [char; 2] = ['\u{17F}', '\u{212A}'];
 
 static BEARER: LazyLock<Regex> =
     LazyLock::new(|| compile(r"(?i)(?-u:\b)(bearer[\t\n\f\r ]+)[A-Za-z0-9._~+/=-]+"));
@@ -217,7 +221,7 @@ fn might_contain_query_secret(text: &str) -> bool {
 }
 
 fn may_contain_folded(text: &str, needles: &[&str]) -> bool {
-    !text.is_ascii()
+    text.contains(ASCII_FOLDS)
         || needles.iter().any(|needle| {
             text.as_bytes()
                 .windows(needle.len())

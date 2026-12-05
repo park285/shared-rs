@@ -15,6 +15,9 @@ use super::maintenance::Trigger;
 use super::perm::{self, FILE_MODE};
 use super::{ARCHIVE_DIR, COMPRESS_SUFFIX, Counters, dir_of, lock};
 
+#[cfg(test)]
+mod tests;
+
 const NAME_ATTEMPTS: u32 = 1000;
 pub const FILE_QUEUE_DEPTH: usize = 256;
 
@@ -57,14 +60,15 @@ impl FileQueue {
             None => Some(line),
         };
         if let Some(line) = unsent {
+            drop(lock(&self.writer));
             self.lane.write(&line);
         }
     }
 
     pub fn close(&self) {
+        let mut writer = lock(&self.writer);
         drop(lock(&self.sender).take());
-        let writer = lock(&self.writer).take();
-        if let Some(writer) = writer {
+        if let Some(writer) = writer.take() {
             writer.join().ok();
         }
     }
