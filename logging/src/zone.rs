@@ -66,7 +66,7 @@ pub fn resolve(
         return localtime_offset(localtime);
     };
     let tz = tz.to_string_lossy();
-    let name = tz.strip_prefix(':').unwrap_or(&tz);
+    let name = tz.trim_prefix(':');
     if name.is_empty() {
         return Ok(UtcOffset::UTC);
     }

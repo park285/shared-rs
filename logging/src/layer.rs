@@ -21,6 +21,20 @@ pub enum Lanes {
     },
 }
 
+impl std::fmt::Debug for Lanes {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Console(_) => formatter.debug_tuple("Console").finish_non_exhaustive(),
+            Self::Split { file, stdout } => formatter
+                .debug_struct("Split")
+                .field("file", file)
+                .field("stdout", stdout)
+                .finish(),
+        }
+    }
+}
+
+#[derive(Debug)]
 pub struct JsonLayer {
     pub max: Level,
     pub stamp: Stamp,

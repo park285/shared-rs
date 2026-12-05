@@ -22,7 +22,7 @@ impl Counters {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Stamp {
     pub clock: fn() -> SystemTime,
     pub offset: UtcOffset,

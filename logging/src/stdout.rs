@@ -19,6 +19,16 @@ pub struct Queued {
     pub truncated: bool,
 }
 
+impl std::fmt::Debug for Queued {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Queued")
+            .field("bytes", &self.bytes.len())
+            .field("truncated", &self.truncated)
+            .finish()
+    }
+}
+
 impl Queued {
     pub fn bounded(bytes: Vec<u8>, capture: impl FnOnce() -> Capture) -> Self {
         if bytes.len() <= MAX_LINE_BYTES {
@@ -47,11 +57,13 @@ pub fn truncated_line(original_bytes: usize, capture: &Capture) -> Vec<u8> {
     out
 }
 
+#[derive(Debug)]
 pub struct StdoutLane {
     sender: Mutex<Option<SyncSender<Queued>>>,
     counters: Arc<Counters>,
 }
 
+#[derive(Debug)]
 pub struct Stopped(Receiver<()>);
 
 impl Stopped {

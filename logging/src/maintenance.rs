@@ -20,7 +20,7 @@ use super::{COMPRESS_SUFFIX, archive, dir_of, lock};
 pub const PERIOD: Duration = Duration::from_hours(1);
 const DAY: Duration = Duration::from_hours(24);
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Trigger {
     sender: Mutex<Option<SyncSender<()>>>,
 }

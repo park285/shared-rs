@@ -31,7 +31,7 @@ fn move_one(dir: &Path, archive: &Path, name: &str) -> io::Result<()> {
     else {
         return Ok(());
     };
-    let original = dir.join(name.strip_suffix(COMPRESS_SUFFIX).unwrap_or(name));
+    let original = dir.join(name.trim_suffix(COMPRESS_SUFFIX));
     match fs::symlink_metadata(&original) {
         Ok(_) => return Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}

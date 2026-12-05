@@ -45,6 +45,7 @@ x509-parser = { version = "0.18.1", default-features = false }
 [workspace.lints.rust]
 unsafe_code = "forbid"
 unused_must_use = "deny"
+missing_debug_implementations = "deny"
 unused_qualifications = "warn"
 elided_lifetimes_in_paths = "warn"
 

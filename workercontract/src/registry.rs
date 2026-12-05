@@ -2,6 +2,7 @@
 pub mod tests;
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -98,6 +99,15 @@ pub enum Totals {
     Snapshot(TotalsSource),
 }
 
+impl fmt::Debug for Totals {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Counters(counters) => formatter.debug_tuple("Counters").field(counters).finish(),
+            Self::Snapshot(_) => formatter.debug_tuple("Snapshot").finish_non_exhaustive(),
+        }
+    }
+}
+
 impl Totals {
     fn snapshot(&self) -> WorkerTotals {
         match self {
@@ -116,6 +126,24 @@ pub struct Registration {
     pub totals: Totals,
 }
 
+impl fmt::Debug for Registration {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Registration")
+            .field("worker_id", &self.worker_id)
+            .field("queue_target", &self.queue_target)
+            .field(
+                "per_job_deadline_validated",
+                &self.per_job_deadline_validated,
+            )
+            .field("executor", &self.executor.is_some())
+            .field("queue", &self.queue.is_some())
+            .field("totals", &self.totals)
+            .finish()
+    }
+}
+
+#[derive(Debug)]
 pub struct RegistryBuilder {
     loaded: LoadedProfile,
     checker: Arc<ProfileFileChecker>,
@@ -192,6 +220,7 @@ fn registration_problem(
     }
 }
 
+#[derive(Debug)]
 pub struct Registry {
     loaded: LoadedProfile,
     checker: Arc<ProfileFileChecker>,

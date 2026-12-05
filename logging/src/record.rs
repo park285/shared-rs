@@ -332,6 +332,7 @@ impl Visit for Visitor<'_> {
     }
 }
 
+#[derive(Debug)]
 pub struct Header<'a> {
     pub time: &'a str,
     pub level: &'static str,

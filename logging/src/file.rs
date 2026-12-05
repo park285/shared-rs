@@ -20,6 +20,7 @@ pub const FILE_QUEUE_DEPTH: usize = 256;
 
 type Sender = SyncSender<Vec<u8>>;
 
+#[derive(Debug)]
 pub struct FileQueue {
     lane: Arc<FileLane>,
     sender: Mutex<Option<Sender>>,
@@ -69,6 +70,7 @@ impl FileQueue {
     }
 }
 
+#[derive(Debug)]
 pub struct FileLane {
     path: PathBuf,
     names: Names,
@@ -79,12 +81,13 @@ pub struct FileLane {
     clock: fn() -> SystemTime,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Active {
     file: Option<File>,
     size: u64,
 }
 
+#[derive(Debug)]
 pub struct Settings {
     pub path: PathBuf,
     pub max_bytes: u64,
