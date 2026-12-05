@@ -150,3 +150,23 @@ fn zone_names_that_are_symlinks_are_followed() {
     symlink(dir.path().join("Target"), &localtime).expect("symlink");
     assert_eq!(resolve(None, &localtime, &dirs), Ok(hours(9)));
 }
+
+#[test]
+fn an_unreadable_zone_file_moves_on_to_the_next_directory_like_go() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let first = root.path().join("first");
+    let second = root.path().join("second");
+    fs::create_dir_all(first.join("Test")).expect("first dir");
+    fs::create_dir_all(second.join("Test")).expect("second dir");
+    fs::write(first.join("Test/Zone"), b"garbage").expect("garbage zone");
+    fs::write(second.join("Test/Zone"), tzif("KST-9")).expect("valid zone");
+    let dirs = [
+        format!("{}/", first.display()),
+        format!("{}/", second.display()),
+    ];
+    let dirs: Vec<&str> = dirs.iter().map(String::as_str).collect();
+    assert_eq!(
+        resolve(Some(tz("Test/Zone")), Path::new("/nonexistent"), &dirs),
+        Ok(hours(9))
+    );
+}

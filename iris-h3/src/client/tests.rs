@@ -354,3 +354,51 @@ async fn a_reconnect_reuses_the_client_socket() {
     client.close().await;
     assert_eq!(remotes[0], remotes[1]);
 }
+
+#[tokio::test]
+async fn close_ends_a_forgotten_connection_that_a_body_still_holds() {
+    let Pair {
+        authority,
+        certificate,
+        key,
+    } = pair();
+    let endpoint = server_endpoint(&certificate, &key);
+    let address = endpoint.local_addr().expect("address");
+    let (goaway_sent, goaway) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (quic, mut first) = accept(&endpoint).await.expect("accept first");
+        let resolver = first.accept().await.expect("accept").expect("request");
+        let (_, mut stream) = resolver.resolve_request().await.expect("resolve");
+        stream
+            .send_response(http::Response::new(()))
+            .await
+            .expect("response");
+        stream
+            .send_data(bytes::Bytes::from_static(b"partial"))
+            .await
+            .expect("data");
+        first.shutdown(0).await.expect("goaway");
+        goaway_sent.send(()).expect("client waiting");
+        let (_, mut second) = accept(&endpoint).await.expect("accept second");
+        respond(&mut second).await.expect("respond");
+        let closed = tokio::time::timeout(Duration::from_secs(2), quic.closed()).await;
+        drop(stream);
+        closed.is_ok()
+    });
+    let client = client(&authority, address);
+    let held = client
+        .send(&request(address), &[])
+        .await
+        .expect("first response");
+    goaway.await.expect("goaway sent");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let fresh = client
+        .send(&request(address), &[])
+        .await
+        .expect("fresh response");
+    assert_eq!(read_all(fresh.body).await, b"");
+    client.close().await;
+    let closed = server.await.expect("server task");
+    drop(held);
+    assert!(closed, "the forgotten connection stayed open after close");
+}
