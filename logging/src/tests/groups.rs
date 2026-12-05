@@ -39,6 +39,33 @@ fn span_fields_with_a_shared_prefix_form_one_group() {
 }
 
 #[test]
+fn event_fields_with_a_shared_prefix_form_one_group() {
+    let line = one_line(|| {
+        tracing::info!(
+            http.method = "GET",
+            room_id = "r1",
+            http.path = "/a",
+            "served"
+        );
+    });
+    assert!(
+        line.contains(r#","http":{"method":"GET","path":"/a"},"room_id":"r1"}"#),
+        "{line}"
+    );
+}
+
+#[test]
+fn repeated_event_fields_are_all_written() {
+    let line = one_line(|| {
+        tracing::info!(http.code = 1, room_id = "r1", http.code = 2, "served");
+    });
+    assert!(
+        line.contains(r#","http":{"code":1,"code":2},"room_id":"r1"}"#),
+        "{line}"
+    );
+}
+
+#[test]
 fn recorded_span_fields_rejoin_their_group() {
     let line = one_line(|| {
         let span = tracing::info_span!(

@@ -313,7 +313,7 @@ Go `ErrResponseBodyTooLarge`의 `response body` 대신 `httputil: body exceeds l
 ## logging
 
 `logging/`은 hololive-bot과 chat-bot-go-kakao에 따로 있던 tracing 로거를 합친 크레이트입니다. Go `log/slog` JSON 핸들러와 같은 줄을 쓰고, 비밀 값을 가리며, 파일 회전·보관·압축을 합니다.
-서비스마다 다른 점은 `Policy`로 받습니다. `privacy_keys`는 값을 가릴 필드 이름(정규화한 이름)이고, `dotted_groups`는 `a.b` 같은 필드 이름을 Go `slog.Group`처럼 `{"a":{"b":…}}`로 쓸지 정합니다. 한 span의 필드는 Go `With(slog.Group(…))`처럼 같은 그룹끼리 한 객체로 모으고, span과 event에 같은 그룹이 따로 있으면 Go처럼 각각 씁니다.
+서비스마다 다른 점은 `Policy`로 받습니다. `privacy_keys`는 값을 가릴 필드 이름(정규화한 이름)이고, `dotted_groups`는 `a.b` 같은 필드 이름을 Go `slog.Group`처럼 `{"a":{"b":…}}`로 쓸지 정합니다. 한 span이나 한 event의 필드는 Go `With(slog.Group(…))`처럼 같은 그룹끼리 한 객체로 모아, 같은 그룹의 필드 사이에 다른 필드가 끼어도 키가 두 번 나오지 않습니다. span과 event에 같은 그룹이 따로 있으면 Go처럼 각각 씁니다.
 
 | 항목 | 동작 |
 |---|---|
@@ -323,7 +323,7 @@ Go `ErrResponseBodyTooLarge`의 `response body` 대신 `httputil: body exceeds l
 | stdout 레인 | 전용 스레드가 씁니다. 대기열 256줄이 차면 버리고 `stdout_dropped`로 세며, 64 KiB를 넘는 줄은 상관 필드만 남긴 요약으로 바꿉니다. |
 | `Guard` drop | stdout 레인을 최대 2초 기다리고, 그때까지 쓰지 못한 줄(쓰던 줄 포함)은 `stdout_dropped`에 더한 뒤 stdout 쓰기를 멈춥니다. 잃은 줄이 있으면 요약 줄을 파일에 남긴 뒤, 파일 대기열의 모든 줄이 쓰일 때까지 기다립니다. 파일 대기열 비우기에는 시간 상한이 없습니다. drop이 돌아왔을 때 앞선 줄이 모두 파일에 있다는 보장을 지키기 위한 결정이며, 디스크가 멈추면 drop을 부른 스레드(Tokio 작업 스레드일 수 있음)도 쓰기가 끝날 때까지 기다립니다. |
 | `redact_diagnostic(&str)` | 서비스 정책과 무관한 비밀 값(Bearer, URL 자격 증명, `token=` 등)을 가립니다. |
-| 시간대 | Go처럼 `TZ`(없으면 `/etc/localtime`)의 고정 오프셋을 씁니다. 시간대 파일은 막히지 않게(`O_NONBLOCK`) 열어 10 MiB 이하 정규 파일만 읽고, 심볼릭 링크는 따라갑니다. 읽지 못한 `/etc/localtime`은 Go처럼 UTC로 봅니다. POSIX TZ 규칙의 시·분·초에 부호가 붙으면 거부합니다. |
+| 시간대 | `TZ`(없으면 `/etc/localtime`)의 고정 오프셋을 씁니다. Go `time.Local`과 달리 일광 절약 시간 규칙은 다루지 않아, 시간대 파일의 마지막 POSIX 규칙에 일광 절약 시간이 있으면(`America/New_York` 등) `install`이 `Error::Zone`으로 실패합니다. UTC와 Asia/Seoul처럼 고정 오프셋인 시간대만 씁니다. 시간대 파일은 막히지 않게(`O_NONBLOCK`) 열어 10 MiB 이하 정규 파일만 읽고, 심볼릭 링크는 따라갑니다. 읽지 못한 `/etc/localtime`은 Go처럼 UTC로 봅니다. POSIX TZ 규칙의 시·분·초에 부호가 붙으면 거부합니다. |
 
 `Guard`를 drop하지 않고 프로세스가 끝나면(신호의 기본 동작으로 강제 종료, `process::exit`) 파일 대기열에 남은 줄을 잃을 수 있습니다.
 `logging/src/testdata/golden.jsonl`(hololive-bot 정책)과 `cbgk-golden.jsonl`(chat-bot-go-kakao 정책)은 두 Go 서비스가 기록한 줄이고, 시험은 각 정책으로 같은 이벤트를 다시 내어 바이트 단위로 비교합니다.

@@ -8,8 +8,8 @@ use tracing_subscriber::layer::{Context, Layer};
 use tracing_subscriber::registry::LookupSpan;
 
 use super::file::FileQueue;
-use super::record::{Capture, Fields, Header, Visitor, level_text, source_text};
-use super::span::SpanFields;
+use super::record::{Capture, Fields, Header, Visitor, grouped, level_text, source_text};
+use super::span::{SpanFields, event_fields};
 use super::stdout::{Queued, StdoutLane};
 use super::{Stamp, lock};
 
@@ -101,12 +101,24 @@ where
     }
 
     fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
-        let mut fields = Fields::new(self.stamp.policy);
+        let policy = self.stamp.policy;
         let mut message = String::new();
-        event.record(&mut Visitor {
-            fields: &mut fields,
-            message: Some(&mut message),
-        });
+        let grouped = policy.dotted_groups
+            && event
+                .metadata()
+                .fields()
+                .iter()
+                .any(|field| grouped(field.name()));
+        let fields = if grouped {
+            event_fields(policy, &mut message, |visit| event.record(visit))
+        } else {
+            let mut fields = Fields::new(policy);
+            event.record(&mut Visitor {
+                fields: &mut fields,
+                message: Some(&mut message),
+            });
+            fields
+        };
         let metadata = event.metadata();
         let time = self.stamp.text();
         let source = source_text(metadata.file(), metadata.line());

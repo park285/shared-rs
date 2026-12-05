@@ -14,7 +14,7 @@ pub const BLOCKED_TOO_LARGE: &str = "***BLOCKED:value_too_large***";
 pub const BLOCKED_UNSUPPORTED: &str = "***BLOCKED:unsupported_type***";
 pub const BLOCKED_RESOLUTION: &str = "***BLOCKED:resolution_failed***";
 const ERROR_CHAIN_LIMIT: usize = 32;
-const MESSAGE: &str = "message";
+pub const MESSAGE: &str = "message";
 pub const CORRELATION_KEYS: [&str; 7] = [
     "time",
     "level",
@@ -82,6 +82,10 @@ pub struct Fields {
     groups: Vec<String>,
     bare: bool,
     pub policy: Policy,
+}
+
+pub fn grouped(key: &str) -> bool {
+    key.contains('.') && !key.split('.').any(str::is_empty)
 }
 
 pub fn group_path(key: &str) -> Vec<&str> {
