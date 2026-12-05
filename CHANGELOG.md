@@ -9,6 +9,8 @@
   모든 후보가 주소 때문에 실패하면 가장 앞 후보의 오류를 돌려줌. 시도 전체는 `handshake_timeout` 안이며, 연결 뒤 요청은 한 번만 보냄.
   IPv6에서만 듣는 `localhost`처럼 고른 주소 하나만 응답하지 않는 이중 스택 상대에 연결하지 못하던 문제를 고침.
 - `envutil` dotenv가 1 MiB를 넘는 파일을 `DotenvProblem::TooLarge`(`dotenv file is larger than 1048576 bytes`)로 거부함.
+- `envutil` dotenv 줄 한도 오류가 실제 한도를 알림. 65,536바이트 줄을 거부하면서 `longer than 65536 bytes`라고 쓰던 문구를
+  `longer than 65535 bytes`로 고침. 받는 줄 길이(LF 앞까지 65,535바이트, CRLF 줄은 CR 포함, Go `bufio.Scanner`와 같음)는 그대로임.
 - `iris_h3::Client::send`가 연결이 없을 때만 쓰는 dial 상태를 힙에 따로 둠. `send` future가 9,912 B에서 2,536 B로 줄어,
   요청 경로를 감싸는 소비자 async fn이 clippy `large_futures` 상한(16 KiB)을 넘지 않음. 동작은 그대로임.
 - `iris_h3` 서버 공개 API 변경. `ServerOptions`에 `header_read_timeout`(0이면 `bind`가 거절)과 `max_connections: Option<NonZeroUsize>`를 더함.

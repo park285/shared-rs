@@ -58,7 +58,7 @@ pub fn apply(env: &mut Env, options: DotenvOptions<'_>) -> Result<(), Error> {
         let body = line.trim_suffix(b"\n");
         if body.len() >= MAX_LINE_BYTES {
             return Err(fail(DotenvProblem::LineTooLong {
-                limit: MAX_LINE_BYTES,
+                limit: MAX_LINE_BYTES - 1,
             }));
         }
         let text = std::str::from_utf8(body).map_err(|_| fail(DotenvProblem::NotUtf8))?;
