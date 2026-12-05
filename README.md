@@ -129,7 +129,16 @@ Go 구현과 다른 점은 다음과 같습니다.
   `Client::close`는 아직 읽는 응답 본문이 연결을 쥐고 있어도 Go `Close`처럼 연결을 바로 닫습니다. 진행 중인 dial은 기다리지 않고 끊으며,
   닫은 뒤의 `send`는 dial 없이 `Kind::Closed`로 실패합니다.
 - `ClientOptions::handshake_timeout`은 QUIC handshake만이 아니라 이름 조회, dial guard 확인, h3 설정까지 dial 전체에 걸리며, 넘기면 `Kind::TimedOut`입니다.
-  Go의 `HandshakeIdleTimeout`은 QUIC handshake만 셉니다. 이름 조회 결과에서 고른 주소 하나만 시도하고 다른 주소로 넘어가지 않습니다.
+  Go의 `HandshakeIdleTimeout`은 QUIC handshake만 셉니다.
+- 이름 조회 결과는 `candidates`가 선호 패밀리(호스트가 IPv6 리터럴이 아니면 IPv4)부터 IPv4·IPv6를 번갈아 최대 4개 후보로 줄이고,
+  `resolve`는 그 후보 목록을 돌려줍니다. `Client`와 `connect`는 첫 후보부터 연결을 시작해, 앞 후보가 그 주소 때문에 실패하면 바로,
+  250 ms 안에 연결되지 않으면 그때 다음 후보를 시작합니다. 주소 때문인 실패는 dial guard 거부(`Denied`·`Unusable`), 로컬 소켓·연결 시작
+  실패, QUIC handshake 시간 초과입니다. 상대가 응답한 실패(인증서 검증, ALPN, QUIC 연결 오류, h3 설정)는 다른 후보를 시도하지 않고
+  그 오류로 끝냅니다. 먼저 연결된 하나만 쓰고 나머지 시도는 버리며, 연결이 수립된 뒤 요청은 한 번만 보냅니다.
+  모든 시도는 `handshake_timeout` 하나에 묶이고, 모든 후보가 주소 때문에 실패하면 가장 앞 후보의 오류를 돌려줍니다. 실패한 후보마다
+  `debug` 로그 `h3 dial candidate failed`(주소, 오류)를 남깁니다.
+  Go(quic-go)는 이름 조회 결과에서 주소 하나만 골라 시도하므로, 그 주소만 응답하지 않는 이중 스택 호스트(예: IPv6에서만 듣는 `localhost`)에서
+  연결하지 못합니다.
 - `ServerOptions::header_read_timeout`은 요청 스트림이 열린 뒤 헤더를 다 받기까지의 기한입니다. 넘기면 그 스트림만 끊으므로 헤더를 보내지 않는
   스트림이 연결과 종료를 붙잡지 않습니다. `ServerOptions::max_connections`가 `Some(n)`이면 연결이 n개일 때 새 연결을 handshake 전에 거절합니다.
   Go 구현에는 둘 다 없습니다(Go는 연결 수 상한 없이 idle timeout 60초만 둡니다). 연결당 동시 스트림 수는 QUIC 전송 설정이 정합니다.
@@ -161,6 +170,7 @@ Go 구현과 다른 점은 다음과 같습니다. 같은 인자·환경 21가�
 - 리다이렉트를 따라가지 않고 3xx를 실패로 봅니다. 상태 확인 경로는 리다이렉트하지 않습니다.
 - `https`에는 `HEALTHCHECK_CA_CERT_FILE`이 필요합니다(시스템 신뢰 저장소를 쓰지 않음).
   `HEALTHCHECK_CLIENT_CERT_FILE`·`HEALTHCHECK_CLIENT_KEY_FILE`이 설정되어 있으면 클라이언트 인증서를 보내지 않고 오류로 알립니다.
+- `https` 대상의 호스트 이름이 여러 주소로 풀리면 `iris-h3` 후보 규칙대로 최대 4개 주소를 시도합니다. Go는 주소 하나만 시도합니다.
 - 환경 값은 `envutil::Env` 규칙대로 앞뒤 공백을 지우고, UTF-8이 아니면 미설정으로 넘기지 않고 오류(종료 코드 1)로 알립니다.
 - `https` 대상의 TLS 설정은 첫 `https` 확인 때 블로킹 스레드에서 한 번 만들어 같은 실행의 다른 대상과 나눠 씁니다.
 - `https` 연결은 4초 기한과 따로, 모든 확인이 끝난 뒤(기한 초과나 다른 확인의 실패로 중단된 경우 포함) 한꺼번에 닫습니다.
@@ -330,6 +340,8 @@ Go 구현과 다른 점은 다음과 같습니다.
   디렉터리를 가리키는 symlink는 `dotenv path is directory`로 거부합니다. Go는 `Lstat`으로 판정해 열기까지 한 뒤 읽기 오류(`is a directory`)로 실패합니다.
 - `string_or_secret_file`은 값도 파일도 없을 때 빈 문자열 대신 `None`을 돌려줍니다.
 - 비밀 파일은 64 KiB까지만 읽고, 더 크면 `is larger than 65536 bytes` 오류로 거부합니다. Go는 크기 제한 없이 읽습니다.
+- dotenv 파일은 1 MiB까지만 읽고, 더 크면 `dotenv file is larger than 1048576 bytes` 오류로 거부합니다. Go는 64 KiB 줄 한도만 두고
+  파일 전체 크기는 제한하지 않습니다.
 
 
 ## 라이선스

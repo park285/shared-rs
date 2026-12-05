@@ -15,6 +15,7 @@ use crate::connection::{
     ClientConfig, Connection, Response, client_endpoint, establish, handshake_deadline, start,
     within,
 };
+use crate::dial::{Failure, race, resolve};
 use crate::error::{Error, Kind};
 
 pub type GuardError = Box<dyn std::error::Error + Send + Sync>;
@@ -23,23 +24,6 @@ pub type GuardFuture<'a> = Pin<Box<dyn Future<Output = Result<(), GuardError>> +
 
 pub trait DialGuard: Send + Sync {
     fn check(&self, address: IpAddr) -> GuardFuture<'_>;
-}
-
-pub fn select_address(addresses: &[SocketAddr], want_ipv6: bool) -> Option<SocketAddr> {
-    addresses
-        .iter()
-        .find(|address| address.is_ipv6() == want_ipv6)
-        .or_else(|| addresses.first())
-        .copied()
-}
-
-pub async fn resolve(host: &str, port: u16, want_ipv6: bool) -> Result<SocketAddr, Error> {
-    let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|error| Error::caused(Kind::Resolve, "lookup IP address", error))?
-        .collect();
-    select_address(&addresses, want_ipv6)
-        .ok_or_else(|| Error::new(Kind::Resolve, format!("no addresses for {host}")))
 }
 
 pub struct ClientOptions {
@@ -118,38 +102,50 @@ impl Client {
         Ok(endpoint)
     }
 
-    async fn address(&self) -> Result<SocketAddr, Error> {
-        let host = &self.options.host;
-        let address = resolve(host, self.options.port, host.contains(':')).await?;
-        let Some(guard) = &self.options.guard else {
-            return Ok(address);
-        };
-        if address.ip().is_unspecified() {
-            return Err(Error::new(Kind::Unusable, "unusable destination address"));
+    async fn attempt(&self, address: SocketAddr) -> Result<Connection, Failure> {
+        if let Some(guard) = &self.options.guard {
+            if address.ip().is_unspecified() {
+                return Err(Failure::Address(Error::new(
+                    Kind::Unusable,
+                    "unusable destination address",
+                )));
+            }
+            guard
+                .check(address.ip())
+                .await
+                .map_err(|error| Failure::Address(Error::wrapped(Kind::Denied, error)))?;
         }
-        guard
-            .check(address.ip())
-            .await
-            .map_err(|error| Error::wrapped(Kind::Denied, error))?;
-        Ok(address)
-    }
-
-    async fn dial(&self) -> Result<Connection, Error> {
-        let deadline = handshake_deadline(self.options.handshake_timeout);
-        let address = within(deadline, self.address()).await?;
         let server_name = self
             .options
             .server_name
             .as_deref()
             .unwrap_or(&self.options.host);
-        let endpoint = self.endpoint(address)?;
+        let endpoint = self.endpoint(address).map_err(|error| {
+            if error.kind() == Kind::Closed {
+                Failure::Final(error)
+            } else {
+                Failure::Address(error)
+            }
+        })?;
         let connecting = start(&endpoint, &self.config, address, server_name).map_err(|error| {
             if matches!(error, quinn::ConnectError::EndpointStopping) {
                 self.endpoints()[usize::from(address.is_ipv6())] = None;
             }
-            Error::wrapped(Kind::Failed, error)
+            Failure::Address(Error::wrapped(Kind::Failed, error))
         })?;
-        establish(endpoint, connecting, deadline).await
+        establish(endpoint, connecting, None)
+            .await
+            .map_err(Failure::handshake)
+    }
+
+    async fn dial(&self) -> Result<Connection, Error> {
+        let deadline = handshake_deadline(self.options.handshake_timeout);
+        within(deadline, async {
+            let host = &self.options.host;
+            let addresses = resolve(host, self.options.port, host.contains(':')).await?;
+            race(&addresses, |address| self.attempt(address)).await
+        })
+        .await
     }
 
     fn cache(&self) -> std::sync::MutexGuard<'_, Option<Arc<Connection>>> {

@@ -1,6 +1,7 @@
 mod certificate;
 mod client;
 mod connection;
+mod dial;
 mod error;
 mod pemfile;
 mod roots;
@@ -10,12 +11,9 @@ mod testing;
 mod verifier;
 
 pub use certificate::DEFAULT_RELOAD_INTERVAL;
-pub use client::{
-    Client, ClientOptions, DialGuard, GuardError, GuardFuture, resolve, select_address,
-};
-pub use connection::{
-    ClientConfig, Connection, QuicSettings, RecvBody, Response, client_config, connect,
-};
+pub use client::{Client, ClientOptions, DialGuard, GuardError, GuardFuture};
+pub use connection::{ClientConfig, Connection, QuicSettings, RecvBody, Response, client_config};
+pub use dial::{candidates, connect, resolve};
 pub use error::{Error, Kind};
 pub use roots::{Roots, load_roots, parse_roots};
 pub use server::{Drained, RequestBody, Server, ServerOptions};
