@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::digest::{SHA256, digest};
 
-pub use checker::{PROFILE_FILE_CHECK_INTERVAL, ProfileFileChecker, ProfileFileStatus};
+pub use checker::{ProfileFileChecker, ProfileFileStatus};
 pub use counters::{
     AdmissionResult, AdmissionTotals, AttemptOutcome, AttemptTotals, Counters, DiscardReason,
     DiscardTotals, WorkerTotals,
@@ -30,24 +30,22 @@ pub use error::{Error, RegistrationProblem, SettingsProblem};
 pub use metrics::{Labels, MetricFamily, MetricSample, MetricType, MetricValue, write_prometheus};
 pub use profile::{
     CapacityMode, CapacityPolicy, DurationMode, DurationPolicy, ExecutorProfile, Identity,
-    IdentitySummary, LoadedProfile, PROFILE_FILE_ENV, PROFILE_SOURCE_FILE_ENV, Profile,
-    ProfileFileErrorCode, QueueProfile, WorkerProfile, load_profile_file, load_profile_from,
-    load_profile_from_env,
+    IdentitySummary, LoadedProfile, PROFILE_FILE_ENV, Profile, ProfileFileErrorCode, QueueProfile,
+    WorkerProfile, load_profile_from,
 };
 pub use registry::{
     ExecutorSource, QueueBackend, QueueScope, QueueSource, QueueTarget, Registration, Registry,
     RegistryBuilder, Totals, TotalsSource,
 };
 pub use sampler::{
-    QUEUE_SAMPLE_INTERVAL, QUEUE_SAMPLE_TIMEOUT, QueueSampler, QueueSnapshot,
-    QueueSnapshotErrorCode, QueueSnapshotStatus, QueueValues,
+    QueueSampler, QueueSnapshot, QueueSnapshotErrorCode, QueueSnapshotStatus, QueueValues,
 };
 pub use settings::Settings;
 pub use shape::{WorkerShape, shape_problems};
 pub use tracker::{Attempt, ExecutorSnapshot, ExecutorTracker, Workers};
 
 pub const CONTRACT_VERSION: u32 = 1;
-pub const MAX_PROFILE_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_PROFILE_BYTES: usize = 64 * 1024;
 pub const MAX_CONFIGURED_WORKERS: usize = 4096;
 pub const MAX_QUEUE_CAPACITY_ITEMS: usize = 1_048_576;
 pub const MAX_FIXED_DURATION_MS: u64 = 86_400_000;

@@ -113,12 +113,32 @@ fn without_userinfo(uri: Uri) -> Result<Uri, UrlError> {
 }
 
 pub fn display_target(raw: &str) -> Cow<'_, str> {
-    let (head, rest) = raw.split_at(authority_start(raw));
-    let authority = rest.find(['/', '?', '#']).map_or(rest, |end| &rest[..end]);
+    let target = raw.trim();
+    let (head, rest) = target.split_at(authority_start(target));
+    let authority = if well_formed(target) {
+        rest.find(['/', '?', '#']).map_or(rest, |end| &rest[..end])
+    } else {
+        rest
+    };
     match authority.rfind('@') {
         Some(at) => Cow::Owned(format!("{head}{}", &rest[at + 1..])),
-        None => Cow::Borrowed(raw),
+        None if target.len() == raw.len() => Cow::Borrowed(raw),
+        None => Cow::Borrowed(target),
     }
+}
+
+fn well_formed(target: &str) -> bool {
+    let Ok(uri) = target.parse::<Uri>() else {
+        return false;
+    };
+    uri.authority().is_none_or(|authority| {
+        let text = authority.as_str();
+        let host = text.rsplit_once('@').map_or(text, |(_, host)| host);
+        let after_literal = host.rsplit_once(']').map_or(host, |(_, rest)| rest);
+        after_literal
+            .rsplit_once(':')
+            .is_none_or(|(_, port)| port.bytes().all(|byte| byte.is_ascii_digit()))
+    })
 }
 
 fn authority_start(raw: &str) -> usize {

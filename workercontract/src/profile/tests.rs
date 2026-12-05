@@ -7,11 +7,11 @@ use envutil::Env;
 use rustix::fs::{CWD, FileType, Mode, mknodat};
 use tempfile::TempDir;
 
-use super::{PROFILE_FILE_ENV, PROFILE_SOURCE_FILE_ENV, load_profile_from};
+use super::{PROFILE_FILE_ENV, PROFILE_SOURCE_FILE_ENV, load_profile_file, load_profile_from};
 use crate::tests::{
     CHATBOT, VALID_HASH, load_workers, valid_profile_path, valid_profile_text, worker, write_file,
 };
-use crate::{DurationPolicy, MAX_PROFILE_BYTES, load_profile_file};
+use crate::{DurationPolicy, MAX_PROFILE_BYTES};
 
 fn load_text(text: &str) -> Result<crate::LoadedProfile, crate::Error> {
     let dir = TempDir::new().unwrap();

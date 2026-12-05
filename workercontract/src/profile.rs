@@ -211,10 +211,6 @@ pub fn read_file(path: &Path) -> Result<Vec<u8>, ProfileFileErrorCode> {
     file::read(path)
 }
 
-pub fn load_profile_from_env(identity: Identity<'_>) -> Result<LoadedProfile, Error> {
-    load_profile_from(identity, &Env::from_process())
-}
-
 pub fn load_profile_from(identity: Identity<'_>, env: &Env) -> Result<LoadedProfile, Error> {
     let path = env
         .var_os(PROFILE_FILE_ENV)

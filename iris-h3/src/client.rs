@@ -219,6 +219,9 @@ impl Client {
         if let Some(connection) = connection {
             connection.close_flushed().await;
         }
-        *self.endpoints() = [None, None];
+        let endpoints = std::mem::take(&mut *self.endpoints());
+        for endpoint in endpoints.into_iter().flatten() {
+            endpoint.close(0_u32.into(), b"");
+        }
     }
 }

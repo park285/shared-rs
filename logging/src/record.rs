@@ -80,7 +80,17 @@ pub struct Fields {
     pub json: Vec<u8>,
     pub capture: Capture,
     groups: Vec<String>,
+    bare: bool,
     pub policy: Policy,
+}
+
+pub fn group_path(key: &str) -> Vec<&str> {
+    let path: Vec<&str> = key.split('.').collect();
+    if path.iter().any(|segment| segment.is_empty()) {
+        vec![key]
+    } else {
+        path
+    }
 }
 
 impl Fields {
@@ -89,19 +99,33 @@ impl Fields {
             json: Vec::new(),
             capture: Capture::default(),
             groups: Vec::new(),
+            bare: false,
             policy,
         }
     }
 
+    pub fn bare(policy: Policy) -> Self {
+        Self {
+            bare: true,
+            ..Self::new(policy)
+        }
+    }
+
+    pub fn put_value(&mut self, key: &str, value: &[u8]) {
+        self.key(key);
+        self.json.extend_from_slice(value);
+        self.close();
+    }
+
     fn key(&mut self, key: &str) {
+        if self.bare {
+            return;
+        }
         if !self.policy.dotted_groups {
             self.member(key);
             return;
         }
-        let mut path: Vec<&str> = key.split('.').collect();
-        if path.iter().any(|segment| segment.is_empty()) {
-            path = vec![key];
-        }
+        let mut path = group_path(key);
         let leaf = path.pop().unwrap_or(key);
         let open = self.groups.len();
         let shared = self

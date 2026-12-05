@@ -49,6 +49,7 @@ impl FileQueue {
         })
     }
 
+    #[cfg(test)]
     pub fn path(&self) -> &Path {
         self.lane.path()
     }

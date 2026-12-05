@@ -89,7 +89,8 @@ pub fn resolve(
     };
     candidates
         .iter()
-        .find_map(|path| read_zone(path).ok())
+        .filter_map(|path| read_zone(path).ok())
+        .find(|data| data.starts_with(b"TZif"))
         .and_then(|data| footer_offset(&data))
         .ok_or_else(|| ZoneError(name.to_owned()))
 }

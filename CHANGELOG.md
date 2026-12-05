@@ -2,6 +2,18 @@
 
 ## 미출시
 
+- 소비자가 쓰지 않는 공개 API를 줄임(공개 API 변경). `workercontract`에서 `load_profile_from_env`를 지우고, `load_profile_file`,
+  `PROFILE_SOURCE_FILE_ENV`, `PROFILE_FILE_CHECK_INTERVAL`, `QUEUE_SAMPLE_INTERVAL`, `QUEUE_SAMPLE_TIMEOUT`, `MAX_PROFILE_BYTES`를
+  크레이트 안에서만 씀. 프로세스 환경에서 프로필을 읽으려면 `load_profile_from(identity, &Env::from_process())`를 씀.
+  `logging::Guard::stats`·`Guard::path`도 크레이트 밖에 공개하지 않음. 전역 집계는 그대로 `logging::stats()`로 읽음. Fallback delta: none.
+- `logging`의 `dotted_groups`에서 한 span의 필드가 같은 그룹을 필드마다 따로 열어 `"http":{"method":"GET"},"http":{"path":"/a"}`처럼
+  중복 키를 쓰던 문제를 고침. span 필드를 그룹 경로의 첫 등장 순서로 모아 한 객체로 씀. span과 event의 같은 그룹은 Go처럼 각각 씀.
+- `iris_h3` 연결이 첫 후보 주소의 서버가 QUIC `CONNECTION_REFUSED`로 거절하면 다음 후보를 바로 시도함. 전에는 그 거절로 연결 전체가 끝남.
+- `iris_h3::Client::close`가 GOAWAY 등으로 캐시에서 빠졌지만 응답 본문이 아직 쥔 연결도 닫음(README 계약, Go `Transport.Close`).
+  전에는 그 연결과 UDP 소켓이 서버가 닫을 때까지 남고 본문을 계속 읽을 수 있었음.
+- `logging` 시간대 조회가 첫 후보 디렉터리의 파일이 TZif가 아니면 Go처럼 다음 디렉터리를 봄. 전에는 바로 실패함.
+- `healthprobe` 오류 문구가 비밀번호에 `?`·`#`가 든 URL과 앞뒤 공백이 있는 URL에서 userinfo를 그대로 보이던 문제를 고침.
+  해석되지 않거나 포트가 숫자가 아닌 URL은 마지막 `@`까지 가림.
 - `iris_h3` 서버가 응답을 끝내지 못하고 버리는 요청 스트림을 FIN 대신 reset함. handler 시작 전(헤더 기한 초과, 종료 기한에 따른 강제 종료)은
   `H3_REQUEST_REJECTED`, 시작 뒤(패닉, 강제 종료, 응답 쓰기 실패)는 `H3_INTERNAL_ERROR`임. 헤더 없는 FIN을 받은 h3 클라이언트가
   `H3_FRAME_UNEXPECTED`로 연결 전체를 닫아, 같은 연결의 다른 요청까지 실패하던 문제를 고침. 헤더가 1 MiB를 넘어 h3가 431로 직접 답한

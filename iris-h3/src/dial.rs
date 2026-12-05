@@ -63,12 +63,24 @@ pub enum Failure {
 
 impl Failure {
     pub fn handshake(error: Error) -> Self {
-        if error.kind() == Kind::TimedOut {
+        if error.kind() == Kind::TimedOut || refused(&error) {
             Self::Address(error)
         } else {
             Self::Final(error)
         }
     }
+}
+
+fn refused(error: &Error) -> bool {
+    std::error::Error::source(error)
+        .and_then(|source| source.downcast_ref::<quinn::ConnectionError>())
+        .is_some_and(|error| {
+            matches!(
+                error,
+                quinn::ConnectionError::ConnectionClosed(close)
+                    if close.error_code == quinn::TransportErrorCode::CONNECTION_REFUSED
+            )
+        })
 }
 
 pub async fn connect(
