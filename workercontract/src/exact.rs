@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -33,21 +33,58 @@ fn same_items(raw: &[Value], encoded: &[Value], path: &str) -> Result<(), String
             encoded.len()
         ));
     }
-    let mut unmatched = vec![true; encoded.len()];
+    let mut unmatched: HashMap<String, usize> = HashMap::new();
+    for item in encoded {
+        *unmatched.entry(shape(item)).or_default() += 1;
+    }
     for (index, item) in raw.iter().enumerate() {
-        let path = format!("{path}[{index}]");
-        let found = std::iter::once(index)
-            .chain(0..encoded.len())
-            .find(|&slot| unmatched[slot] && same_shape(item, &encoded[slot], &path).is_ok());
-        let Some(slot) = found else {
-            same_shape(item, &encoded[index], &path)?;
-            return Err(format!(
-                "{path}: its shape is already matched by another item"
-            ));
-        };
-        unmatched[slot] = false;
+        match unmatched.get_mut(&shape(item)) {
+            Some(count) if *count > 0 => *count -= 1,
+            _ => {
+                let path = format!("{path}[{index}]");
+                same_shape(item, &encoded[index], &path)?;
+                return Err(format!(
+                    "{path}: its shape is already matched by another item"
+                ));
+            }
+        }
     }
     Ok(())
+}
+
+fn shape(value: &Value) -> String {
+    let mut text = String::new();
+    write_shape(value, &mut text);
+    text
+}
+
+fn write_shape(value: &Value, text: &mut String) {
+    match value {
+        Value::Object(members) => {
+            let mut names: Vec<&String> = members.keys().collect();
+            names.sort_unstable();
+            text.push('{');
+            for name in names {
+                text.push('"');
+                text.extend(name.escape_debug());
+                text.push_str("\":");
+                write_shape(&members[name], text);
+                text.push(',');
+            }
+            text.push('}');
+        }
+        Value::Array(items) => {
+            let mut shapes: Vec<String> = items.iter().map(shape).collect();
+            shapes.sort_unstable();
+            text.push('[');
+            for item in shapes {
+                text.push_str(&item);
+                text.push(',');
+            }
+            text.push(']');
+        }
+        _ => text.push('s'),
+    }
 }
 
 fn same_members(

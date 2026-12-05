@@ -16,5 +16,5 @@ pub use connection::{ClientConfig, Connection, QuicSettings, RecvBody, Response,
 pub use dial::{candidates, connect, resolve};
 pub use error::{Error, Kind};
 pub use roots::{Roots, load_roots, parse_roots};
-pub use server::{Drained, RequestBody, Server, ServerOptions};
+pub use server::{Drained, RemoteAddr, RequestBody, Server, ServerOptions};
 pub use verifier::Verifier;

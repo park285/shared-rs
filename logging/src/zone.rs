@@ -1,8 +1,14 @@
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use time::UtcOffset;
+
+use super::perm::O_NONBLOCK;
+
+const MAX_ZONE_FILE_BYTES: usize = 10 << 20;
 
 const ZONE_DIRS: [&str; 4] = [
     "/usr/share/zoneinfo/",
@@ -83,7 +89,7 @@ pub fn resolve(
     };
     candidates
         .iter()
-        .find_map(|path| fs::read(path).ok())
+        .find_map(|path| read_zone(path).ok())
         .and_then(|data| footer_offset(&data))
         .ok_or_else(|| ZoneError(name.to_owned()))
 }
@@ -97,9 +103,29 @@ fn localtime_offset(localtime: &Path) -> Result<UtcOffset, ZoneError> {
     if let Some(offset) = linked {
         return Ok(offset);
     }
-    fs::read(localtime).map_or(Ok(UtcOffset::UTC), |data| {
+    read_zone(localtime).map_or(Ok(UtcOffset::UTC), |data| {
         footer_offset(&data).ok_or_else(|| ZoneError(localtime.display().to_string()))
     })
+}
+
+fn read_zone(path: &Path) -> io::Result<Vec<u8>> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "time zone path is not a regular file",
+        ));
+    }
+    let mut data = Vec::new();
+    file.take(MAX_ZONE_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut data)?;
+    if data.len() > MAX_ZONE_FILE_BYTES {
+        return Err(io::Error::from(io::ErrorKind::FileTooLarge));
+    }
+    Ok(data)
 }
 
 fn known(name: &str) -> Option<UtcOffset> {
@@ -144,13 +170,20 @@ fn posix_offset(rule: &str) -> Option<UtcOffset> {
         b'+' => (true, &rest[1..]),
         _ => (true, rest),
     };
-    let mut parts = clock.split(':').map(str::parse::<i32>);
-    let hours = parts.next()?.ok()?;
-    let minutes = parts.next().transpose().ok()?.unwrap_or(0);
-    let seconds = parts.next().transpose().ok()?.unwrap_or(0);
+    let mut parts = clock.split(':');
+    let hours = clock_field(parts.next()?)?;
+    let minutes = parts.next().map_or(Some(0), clock_field)?;
+    let seconds = parts.next().map_or(Some(0), clock_field)?;
     if parts.next().is_some() || hours > 24 || minutes > 59 || seconds > 59 {
         return None;
     }
     let total = hours * 3600 + minutes * 60 + seconds;
     UtcOffset::from_whole_seconds(if west { -total } else { total }).ok()
+}
+
+fn clock_field(text: &str) -> Option<i32> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
 }

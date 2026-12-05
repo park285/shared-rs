@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
+use std::process::Command;
 
 use time::UtcOffset;
 
@@ -80,4 +81,72 @@ fn zone_files_and_localtime_resolve_from_their_footer() {
     let plain = dir.path().join("plain");
     fs::write(&plain, tzif("EST5EDT,M3.2.0,M11.1.0")).expect("localtime file");
     assert!(resolve(None, &plain, &dirs).is_err());
+}
+
+#[test]
+fn footer_offset_fields_are_unsigned_digits() {
+    for footer in [
+        "ABC--5",
+        "ABC-+5",
+        "ABC+-5",
+        "ABC5:-30",
+        "ABC5:+30",
+        "ABC5:30:-1",
+        "<+05>+-5",
+    ] {
+        assert_eq!(footer_offset(&tzif(footer)), None, "{footer}");
+    }
+}
+
+fn sized(total: usize) -> Vec<u8> {
+    let footer = b"\nKST-9\n";
+    let mut data = b"TZif2".to_vec();
+    data.resize(total - footer.len(), 0);
+    data.extend_from_slice(footer);
+    data
+}
+
+#[test]
+fn zone_files_over_ten_mebibytes_are_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let prefix = format!("{}/", dir.path().display());
+    let dirs = [prefix.as_str()];
+    let missing = dir.path().join("missing");
+    fs::write(dir.path().join("Limit"), sized(10 << 20)).expect("zone file");
+    fs::write(dir.path().join("Over"), sized((10 << 20) + 1)).expect("zone file");
+    assert_eq!(resolve(Some(tz("Limit")), &missing, &dirs), Ok(hours(9)));
+    assert!(resolve(Some(tz("Over")), &missing, &dirs).is_err());
+    assert_eq!(
+        resolve(None, &dir.path().join("Over"), &dirs),
+        Ok(UtcOffset::UTC)
+    );
+}
+
+#[test]
+fn zone_paths_that_are_not_regular_files_are_refused_without_blocking() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fifo = dir.path().join("Fifo");
+    let made = Command::new("mkfifo").arg(&fifo).status().expect("mkfifo");
+    assert!(made.success());
+    let prefix = format!("{}/", dir.path().display());
+    let dirs = [prefix.as_str()];
+    let missing = dir.path().join("missing");
+    assert!(resolve(Some(tz("Fifo")), &missing, &dirs).is_err());
+    assert!(resolve(Some(fifo.clone().into_os_string()), &missing, &dirs).is_err());
+    assert!(resolve(Some(tz("/dev/zero")), &missing, &dirs).is_err());
+    assert_eq!(resolve(None, &fifo, &dirs), Ok(UtcOffset::UTC));
+}
+
+#[test]
+fn zone_names_that_are_symlinks_are_followed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let prefix = format!("{}/", dir.path().display());
+    let dirs = [prefix.as_str()];
+    let missing = dir.path().join("missing");
+    fs::write(dir.path().join("Target"), tzif("KST-9")).expect("zone file");
+    symlink("Target", dir.path().join("Linked")).expect("symlink");
+    assert_eq!(resolve(Some(tz("Linked")), &missing, &dirs), Ok(hours(9)));
+    let localtime = dir.path().join("localtime");
+    symlink(dir.path().join("Target"), &localtime).expect("symlink");
+    assert_eq!(resolve(None, &localtime, &dirs), Ok(hours(9)));
 }

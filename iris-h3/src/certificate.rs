@@ -81,8 +81,8 @@ impl Certificates {
         }
     }
 
-    pub async fn run(self: Arc<Self>, interval: Duration) {
-        let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+    pub async fn run(self: Arc<Self>, first: tokio::time::Instant, interval: Duration) {
+        let mut ticker = tokio::time::interval_at(first, interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             ticker.tick().await;

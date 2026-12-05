@@ -35,7 +35,7 @@ fn every_go_oracle_record_matches() {
         checked += 1;
     }
     assert!(mismatches.is_empty(), "{mismatches:#?}");
-    assert_eq!(checked, 13_218);
+    assert_eq!(checked, 16_233);
 }
 
 #[test]

@@ -3,11 +3,28 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::decode;
+use super::{decode, shape};
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 struct Tag {
     a: i64,
+}
+
+#[test]
+fn shape_signatures_ignore_item_order_and_keep_names_apart() {
+    assert_eq!(
+        shape(&json!([1, {"a": [null]}])),
+        shape(&json!([{"a": ["x"]}, 2]))
+    );
+    assert_ne!(
+        shape(&json!({"a\",\"b": 1})),
+        shape(&json!({"a": 1, "b": 1}))
+    );
+    assert_ne!(
+        shape(&json!({"a": [[1], 1]})),
+        shape(&json!({"a": [[1, 1]]}))
+    );
+    assert_ne!(shape(&json!([{}])), shape(&json!({})));
 }
 
 #[test]

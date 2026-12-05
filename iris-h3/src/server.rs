@@ -40,6 +40,9 @@ pub struct ServerOptions {
     pub max_connections: Option<NonZeroUsize>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RemoteAddr(pub SocketAddr);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Drained {
     Complete,
@@ -49,6 +52,7 @@ pub enum Drained {
 pub struct Server {
     endpoint: quinn::Endpoint,
     certificates: Arc<Certificates>,
+    first_reload: Instant,
     reload_interval: Duration,
     header_read_timeout: Duration,
     body_read_timeout: Option<Duration>,
@@ -98,7 +102,8 @@ fn joined(result: Result<(), JoinError>, task: &str) {
     }
 }
 
-fn validate(options: &ServerOptions) -> Result<(), Error> {
+fn validate(options: &ServerOptions) -> Result<Instant, Error> {
+    let first_reload = Instant::now().checked_add(options.reload_interval);
     let refused = if options.reload_interval.is_zero() {
         "h3 certificate reload interval must be positive"
     } else if options.header_read_timeout.is_zero() {
@@ -108,15 +113,17 @@ fn validate(options: &ServerOptions) -> Result<(), Error> {
         .is_some_and(|limit| limit.is_zero())
     {
         "h3 body read timeout must be positive; use None to disable it"
+    } else if let Some(first_reload) = first_reload {
+        return Ok(first_reload);
     } else {
-        return Ok(());
+        "h3 certificate reload interval is too large"
     };
     Err(Error::new(Kind::Config, refused))
 }
 
 impl Server {
     pub fn bind(options: &ServerOptions) -> Result<Self, Error> {
-        validate(options)?;
+        let first_reload = validate(options)?;
         let certificates = Arc::new(Certificates::load(&options.cert_file, &options.key_file)?);
         let config = server_config(Arc::clone(&certificates))?;
         let endpoint = quinn::Endpoint::server(config, options.address)
@@ -124,6 +131,7 @@ impl Server {
         Ok(Self {
             endpoint,
             certificates,
+            first_reload,
             reload_interval: options.reload_interval,
             header_read_timeout: options.header_read_timeout,
             body_read_timeout: options.body_read_timeout,
@@ -143,9 +151,9 @@ impl Server {
         R: Future<Output = http::Response<Bytes>> + Send + 'static,
     {
         let certificates = Arc::clone(&self.certificates);
-        let interval = self.reload_interval;
+        let (first, interval) = (self.first_reload, self.reload_interval);
         let reload = DropGuard::new(
-            tokio::spawn(async move { certificates.run(interval).await }),
+            tokio::spawn(async move { certificates.run(first, interval).await }),
             |task| task.abort(),
         );
         let (closing, closed) = watch::channel(());
@@ -240,24 +248,30 @@ type H3Connection = h3::server::Connection<quic::Connection, Bytes>;
 async fn handshake(
     incoming: quinn::Incoming,
     deliveries: Deliveries,
-) -> Result<H3Connection, Error> {
-    let quic = tokio::time::timeout(HANDSHAKE_TIMEOUT, incoming)
+) -> Result<(H3Connection, quinn::Connection), Error> {
+    let setup = async {
+        let quic = incoming
+            .await
+            .map_err(|error| Error::caused(Kind::Failed, "h3 handshake", error))?;
+        let peer = quic.clone();
+        let mut builder = h3::server::builder();
+        builder.max_field_section_size(MAX_FIELD_SECTION_SIZE);
+        builder
+            .build(quic::Connection::new(quic, deliveries))
+            .await
+            .map(|connection| (connection, peer))
+            .map_err(|error| Error::caused(Kind::Protocol, "h3 connection setup", error))
+    };
+    tokio::time::timeout(HANDSHAKE_TIMEOUT, setup)
         .await
         .map_err(|_| Error::new(Kind::TimedOut, "h3 handshake timed out"))?
-        .map_err(|error| Error::caused(Kind::Failed, "h3 handshake", error))?;
-    let mut builder = h3::server::builder();
-    builder.max_field_section_size(MAX_FIELD_SECTION_SIZE);
-    builder
-        .build(quic::Connection::new(quic, deliveries))
-        .await
-        .map_err(|error| Error::caused(Kind::Protocol, "h3 connection setup", error))
 }
 
 async fn accept(
     incoming: quinn::Incoming,
     closed: &mut watch::Receiver<()>,
     deliveries: Deliveries,
-) -> Option<H3Connection> {
+) -> Option<(H3Connection, quinn::Connection)> {
     let remote = incoming.remote_address();
     tokio::select! {
         _ = closed.changed() => None,
@@ -280,6 +294,7 @@ enum Next {
 
 struct Session {
     connection: H3Connection,
+    peer: quinn::Connection,
     deliveries: Deliveries,
     requests: JoinSet<()>,
     delivering: JoinSet<()>,
@@ -340,11 +355,13 @@ where
 
     async fn connection(self, incoming: quinn::Incoming, mut closed: watch::Receiver<()>) {
         let deliveries = Deliveries::new(Arc::clone(&self.pending));
-        let Some(connection) = accept(incoming, &mut closed, deliveries.clone()).await else {
+        let Some((connection, peer)) = accept(incoming, &mut closed, deliveries.clone()).await
+        else {
             return;
         };
         let mut session = Session {
             connection,
+            peer,
             deliveries,
             requests: JoinSet::new(),
             delivering: JoinSet::new(),
@@ -359,9 +376,10 @@ where
                 }
                 Next::Request(resolver) => {
                     let admitted = self.pending.request();
+                    let remote = remote_addr(session.peer.remote_address());
                     session
                         .requests
-                        .spawn(self.clone().request(*resolver, admitted));
+                        .spawn(self.clone().request(*resolver, admitted, remote));
                 }
                 Next::Stopped => session.accepting = false,
                 Next::Reaped => {}
@@ -369,7 +387,7 @@ where
         }
     }
 
-    async fn request(self, resolver: Resolver, admitted: quic::Held) {
+    async fn request(self, resolver: Resolver, admitted: quic::Held, remote: RemoteAddr) {
         let resolving = tokio::time::timeout(self.header_read_timeout, resolver.resolve_request());
         let Ok(Ok((head, stream))) = resolving.await else {
             return;
@@ -377,7 +395,9 @@ where
         let (mut sender, receiver) = stream.split();
         let head_only = head.method() == Method::HEAD;
         let body = RequestBody::new(receiver, self.body_read_timeout);
-        let response = (self.handler)(head.map(|()| body)).await;
+        let mut request = head.map(|()| body);
+        request.extensions_mut().insert(remote);
+        let response = (self.handler)(request).await;
         let (parts, payload) = framed(response, head_only);
         if sender
             .send_response(http::Response::from_parts(parts, ()))
@@ -392,6 +412,10 @@ where
         let _ = sender.finish().await;
         drop(admitted);
     }
+}
+
+const fn remote_addr(address: SocketAddr) -> RemoteAddr {
+    RemoteAddr(SocketAddr::new(address.ip().to_canonical(), address.port()))
 }
 
 fn framed(response: http::Response<Bytes>, head_only: bool) -> (http::response::Parts, Bytes) {
