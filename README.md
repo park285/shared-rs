@@ -199,7 +199,7 @@ Go 구현과 다른 점은 다음과 같습니다. 같은 인자·환경 21가�
 
 | shared-go `workercontract` | Rust |
 |---|---|
-| `LoadProfileFromEnv`, `LoadProfileFile`, `Identity` | `load_profile_from_env`, `load_profile_file`, `Identity` |
+| `LoadProfileFromEnv`, `Identity` | `load_profile_from`, `Identity` |
 | `DecodeWorkerSettingsSet` | `LoadedProfile::decode_settings(\|set\| ...)`. 닫힘 안에서 `set.decode::<T>("worker")`로 작업자마다 한 번씩 꺼내며, 꺼내지 않은 작업자가 남으면 실패합니다. |
 | `NewProfileFileChecker`, `Run` | `ProfileFileChecker::new`, `run` |
 | `NewQueueSampler`, `Sample`, `Run` | `QueueSampler::new`, `sample`, `run` |
@@ -214,7 +214,7 @@ variant로 나뉩니다. 표시 문구는 Go와 같고, 진단 인코딩 실패�
 
 `load_profile_from(identity, &env)`은 `STACK_WORKER_PROFILE_FILE`·`STACK_WORKER_PROFILE_SOURCE_FILE`을 프로세스 환경 대신 호출자가 준
 `envutil::Env` 스냅샷에서 읽습니다. 프로세스 환경을 바꾸지 않는 스냅샷에서 dotenv로 정한 경로를 쓸 때 사용하며,
-Go `LoadProfileFromEnv`가 dotenv 적재 뒤 환경을 읽는 순서와 같은 결과를 냅니다. 판정은 `load_profile_from_env`와 같습니다.
+Go `LoadProfileFromEnv`가 dotenv 적재 뒤 환경을 읽는 순서와 같은 결과를 냅니다. 프로세스 환경을 그대로 읽으려면 `Env::from_process()`를 넘깁니다.
 
 Go와 같은 점은 다음과 같습니다. 고정 자료 19건과 변형 73건, 모두 92건을 Go와 Rust에 함께 넣어 아래 한 건 말고는 적재 판정과
 해시가 같음을 확인했습니다. 같은 등록 상태에서 진단 봉투가 같고 Prometheus 출력 171줄이 숫자 값까지 같았으며, 프로필 파일 감시의

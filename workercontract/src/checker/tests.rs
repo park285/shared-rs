@@ -8,9 +8,11 @@ use rustix::fs::{CWD, FileType, Mode, mknodat};
 use tempfile::TempDir;
 
 use super::ProfileFileChecker;
-use crate::profile::{ProfileFileErrorCode, load_profile_from};
+use crate::profile::{
+    PROFILE_SOURCE_FILE_ENV, ProfileFileErrorCode, load_profile_file, load_profile_from,
+};
 use crate::tests::{CHATBOT, at, valid_profile_path, valid_profile_text, write_file};
-use crate::{PROFILE_FILE_ENV, PROFILE_SOURCE_FILE_ENV, ProfileFileStatus, load_profile_file};
+use crate::{PROFILE_FILE_ENV, ProfileFileStatus};
 
 fn copy() -> (TempDir, std::path::PathBuf, ProfileFileChecker) {
     let dir = TempDir::new().unwrap();

@@ -9,10 +9,11 @@ use serde_json::Value;
 use super::{QueueScope, QueueTarget, Registration, Registry, RegistryBuilder, Totals};
 use crate::counters::{AdmissionTotals, AttemptTotals, DiscardTotals, WorkerTotals};
 use crate::diagnostics::QueueDiagnostics;
+use crate::profile::load_profile_file;
 use crate::sampler::{QueueSnapshot, QueueSnapshotErrorCode, QueueSnapshotStatus, QueueValues};
 use crate::tests::{CHATBOT, at, fixture, load_workers, valid_profile_path, worker};
 use crate::tracker::ExecutorSnapshot;
-use crate::{LoadedProfile, ProfileFileChecker, load_profile_file};
+use crate::{LoadedProfile, ProfileFileChecker};
 
 pub const OBSERVED: i64 = 1_787_126_400_000;
 

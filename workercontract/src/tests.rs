@@ -5,9 +5,9 @@ use std::time::{Duration, SystemTime};
 use serde_json::json;
 use tempfile::TempDir;
 
+use crate::profile::load_profile_file;
 use crate::{
     CapacityPolicy, DurationPolicy, Error, ExecutorProfile, Identity, LoadedProfile, QueueProfile,
-    load_profile_file,
 };
 
 pub const CHATBOT_WORKERS: [&str; 5] =

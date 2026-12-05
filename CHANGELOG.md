@@ -2,6 +2,10 @@
 
 ## 미출시
 
+- 소비자가 쓰지 않는 공개 API를 줄임(공개 API 변경). `workercontract`에서 `load_profile_from_env`를 지우고, `load_profile_file`,
+  `PROFILE_SOURCE_FILE_ENV`, `PROFILE_FILE_CHECK_INTERVAL`, `QUEUE_SAMPLE_INTERVAL`, `QUEUE_SAMPLE_TIMEOUT`, `MAX_PROFILE_BYTES`를
+  크레이트 안에서만 씀. 프로세스 환경에서 프로필을 읽으려면 `load_profile_from(identity, &Env::from_process())`를 씀.
+  `logging::Guard::stats`·`Guard::path`도 크레이트 밖에 공개하지 않음. 전역 집계는 그대로 `logging::stats()`로 읽음. Fallback delta: none.
 - `logging`의 `dotted_groups`에서 한 span의 필드가 같은 그룹을 필드마다 따로 열어 `"http":{"method":"GET"},"http":{"path":"/a"}`처럼
   중복 키를 쓰던 문제를 고침. span 필드를 그룹 경로의 첫 등장 순서로 모아 한 객체로 씀. span과 event의 같은 그룹은 Go처럼 각각 씀.
 - `iris_h3` 연결이 첫 후보 주소의 서버가 QUIC `CONNECTION_REFUSED`로 거절하면 다음 후보를 바로 시도함. 전에는 그 거절로 연결 전체가 끝남.

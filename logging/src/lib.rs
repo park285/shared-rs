@@ -406,13 +406,15 @@ pub struct Guard {
 }
 
 impl Guard {
-    pub fn stats(&self) -> Stats {
+    #[cfg(test)]
+    pub(crate) fn stats(&self) -> Stats {
         self.lanes
             .as_ref()
             .map_or_else(Stats::default, |lanes| lanes.counters.snapshot())
     }
 
-    pub fn path(&self) -> Option<&Path> {
+    #[cfg(test)]
+    pub(crate) fn path(&self) -> Option<&Path> {
         self.lanes.as_ref().map(|lanes| lanes.file.path())
     }
 }
