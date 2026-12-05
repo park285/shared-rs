@@ -1,3 +1,4 @@
+use std::ops::ControlFlow;
 use std::panic;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -106,13 +107,23 @@ async fn run(inner: Weak<Inner>, stop: Arc<Notify>, mut timers: Vec<Timer>) {
             .filter(|timer| timer.next.is_some_and(|next| next <= now))
         {
             timer.next = now.checked_add(timer.every);
-            tokio::select! {
-                biased;
-                () = stop.notified() => return,
-                () = maintain(&inner, timer.job) => {}
+            if run_job(&inner, &stop, timer.job).await.is_break() {
+                return;
             }
         }
     }
+}
+
+async fn run_job(inner: &Arc<Inner>, stop: &Notify, job: Job) -> ControlFlow<()> {
+    match job {
+        Job::Sweep => maintain(inner, job).await,
+        Job::Checkpoint | Job::Optimize => tokio::select! {
+            biased;
+            () = stop.notified() => return ControlFlow::Break(()),
+            () = maintain(inner, job) => {}
+        },
+    }
+    ControlFlow::Continue(())
 }
 
 async fn maintain(inner: &Arc<Inner>, job: Job) {

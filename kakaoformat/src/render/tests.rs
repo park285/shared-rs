@@ -197,6 +197,20 @@ fn large_inputs_render_in_bounded_time() {
             "http://a ~~a ~~a",
         ),
         ("~~a ".repeat(100_000), "~~a ~~a ~~a"),
+        (
+            format!("_x http://a/a{}a", "_".repeat(50_000)),
+            "_x http://a/a___",
+        ),
+        (format!("http://a/{}", "\\".repeat(50_000)), "http://a/\\\\"),
+        (
+            format!("{} http://u", "[l](http://x) _a ".repeat(10_000)),
+            "l( http://x ) _a",
+        ),
+        ("x <sup>".repeat(20_000), "x <sup>x <sup>"),
+        (
+            format!("*x http://a*{}", "http://a*".repeat(10_000)),
+            "x http://ahttp://a",
+        ),
     ];
     for (input, prefix) in shapes {
         let started = Instant::now();

@@ -237,6 +237,8 @@ impl OpenerSet {
     pub(super) fn new(source: &str, runs: &[Run], links: &[Range<usize>]) -> Self {
         let mut candidates = Vec::new();
         let mut expiries = Vec::new();
+        let mut pending = links.iter().peekable();
+        let mut enclosing: Vec<&Range<usize>> = Vec::new();
         for run in runs
             .iter()
             .filter(|run| run.can_open() && !closed_tilde(source, run))
@@ -247,12 +249,12 @@ impl OpenerSet {
                 closes: run.can_close(),
             };
             candidates.push((opener, run.range.end));
-            let link_end = links
-                .iter()
-                .filter(|link| link.contains(&run.range.start))
-                .map(|link| link.end)
-                .min();
-            expiries.extend(link_end.map(|end| (end, opener)));
+            let position = run.range.start;
+            while let Some(link) = pending.next_if(|link| link.start <= position) {
+                enclosing.push(link);
+            }
+            while enclosing.pop_if(|link| link.end <= position).is_some() {}
+            expiries.extend(enclosing.last().map(|link| (link.end, opener)));
         }
         expiries.sort_by_key(|&(end, _)| end);
         Self {
@@ -385,35 +387,65 @@ pub(super) fn cut_at_closer(source: &str, span: Range<usize>, openers: &[Opener]
             next + source[next..].chars().next().map_or(0, char::len_utf8)
         });
     let line = &source[span.start..tail];
-    let mut end = span.end - span.start;
-    if !line.as_bytes()[..end]
+    let bytes = line.as_bytes();
+    let limit = span.end - span.start;
+    let mut index = 0;
+    while let Some(offset) = bytes[index..limit]
         .iter()
-        .any(|byte| matches!(byte, b'*' | b'_' | b'~'))
+        .position(|byte| matches!(byte, b'*' | b'_' | b'~'))
     {
-        return span.end;
-    }
-    for &opener in openers {
-        if let Some(index) = (0..end).find(|&index| closes(line, index, opener)) {
-            end = index;
+        let start = index + offset;
+        let byte = bytes[start];
+        let end = start
+            + bytes[start..]
+                .iter()
+                .take_while(|&&next| next == byte)
+                .count();
+        let run = DelimiterRun {
+            byte,
+            range: start..end,
+            escaped: markdown_escaped(bytes, start),
+            before: line[..start].chars().next_back().unwrap_or(' '),
+            after: line[end..].chars().next().unwrap_or(' '),
+        };
+        let cut = openers
+            .iter()
+            .filter(|opener| opener.byte == byte)
+            .filter_map(|&opener| run.first_closer(opener, limit))
+            .min();
+        if let Some(cut) = cut {
+            return span.start + cut;
         }
+        index = end.min(limit);
     }
-    span.start + end
+    span.end
 }
 
-fn closes(line: &str, index: usize, opener: Opener) -> bool {
-    let bytes = line.as_bytes();
-    if bytes[index] != opener.byte || markdown_escaped(bytes, index) {
-        return false;
+struct DelimiterRun {
+    byte: u8,
+    range: Range<usize>,
+    escaped: bool,
+    before: char,
+    after: char,
+}
+
+impl DelimiterRun {
+    fn first_closer(&self, opener: Opener, limit: usize) -> Option<usize> {
+        let start = self.range.start;
+        if !self.escaped && self.closes(opener, self.before, start) {
+            return Some(start);
+        }
+        (start + 1..self.range.end.min(limit))
+            .take(3)
+            .find(|&index| self.closes(opener, char::from(self.byte), index))
     }
-    let before = line[..index].chars().next_back().unwrap_or(' ');
-    let length = bytes[index..]
-        .iter()
-        .take_while(|&&byte| byte == opener.byte)
-        .count();
-    let after = line[index + length..].chars().next().unwrap_or(' ');
-    let closer = Flanking::new(opener.byte, before, after);
-    let blocked = (opener.closes || closer.open)
-        && (opener.width + length).is_multiple_of(3)
-        && !length.is_multiple_of(3);
-    closer.close && !blocked
+
+    fn closes(&self, opener: Opener, before: char, index: usize) -> bool {
+        let length = self.range.end - index;
+        let closer = Flanking::new(opener.byte, before, self.after);
+        let blocked = (opener.closes || closer.open)
+            && (opener.width + length).is_multiple_of(3)
+            && !length.is_multiple_of(3);
+        closer.close && !blocked
+    }
 }

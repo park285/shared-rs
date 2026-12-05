@@ -45,6 +45,12 @@
   본문을 drop해도 h3-quinn `stop_sending`의 `unwrap` 패닉 없이 응답함. 종료 중 GOAWAY 뒤에 도착한 요청은 계속 `H3_REQUEST_REJECTED`로 거절함.
   handshake 실패와 handler 패닉을 tracing으로 남김.
 - `iris_h3::Error`가 QUIC 연결·스트림, TLS·QUIC 설정, bind, CA·인증서 해석, 이름 조회, dial guard 오류의 원인을 `source()`로 돌려줌. 표시 문구는 그대로임.
+- `kakaoformat` 렌더 비용을 입력 길이에 비례하게 함. 리터럴 URL 안 구분자 런의 닫힘 판정, URL 안 백슬래시 이스케이프, 링크로 덮인 여는 구분자의 만료, 닫히지 않은 `<sup>`·`<sub>` 탐색,
+  같은 토큰 안 URL 재탐색이 입력 길이의 제곱으로 늘던 경로를 고침(50 KB 공격 입력 0.3~0.9 s → 10~30 ms). 출력은 바꾸기 전 구현과 무작위 입력 200만 건에서 같고 Go 기준 기록도 그대로 통과함.
+- `sqlitedb` 종료 정리. reader가 연결을 돌려준 직후 닫힘이 실행되면 남은 허가 수를 열린 reader로 세어 `CheckpointIncomplete`를 잘못 내던 문제를 고쳐, 실제로 빌려 간 연결만 셈.
+  닫힌 뒤에는 허가를 이미 받은 읽기도 새 reader 연결을 열지 않고 `Error::Closed`로 끝나며, 읽기 함수가 패닉해도 빌려 간 연결 수가 남지 않음.
+  배경 유지보수가 이미 시작한 유휴 연결 정리를 종료 신호로 버리지 않고 끝까지 기다려, 닫힘의 WAL checkpoint와 겹치지 않음.
+- `workercontract` 설정 검증이 집합(`BTreeSet`·`HashSet`)처럼 원소 순서를 바꾸는 컬렉션을 위치가 아니라 모양으로 맞춰, 유효한 설정을 `got object, want scalar`로 거절하지 않음.
 - 크레이트마다 `LICENSE`(저장소 루트 `LICENSE`를 가리키는 symlink)를 둠. Git 의존으로 받은 크레이트 디렉터리에 라이선스 원문이 없어 iris-console 릴리스의 제3자 라이선스 수집이 거절하던 문제를 고침.
 - HTTP/3 종료 정리. `iris_h3::Client::close`는 연결을 닫은 뒤 최대 100 ms 동안 endpoint가 비기를 기다려, 곧바로 끝나는 프로세스(healthprobe 등)도
   CONNECTION_CLOSE를 보냄. `iris_h3::Server`는 종료 중 진행 중 요청이 끝나고 보낸 응답을 상대가 모두 확인 응답한 연결을 바로 닫아, 닫지 않는

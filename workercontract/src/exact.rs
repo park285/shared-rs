@@ -17,23 +17,37 @@ pub fn decode<T: DeserializeOwned + Serialize>(raw: &Value, path: &str) -> Resul
 fn same_shape(raw: &Value, encoded: &Value, path: &str) -> Result<(), String> {
     match (raw, encoded) {
         (Value::Object(raw), Value::Object(encoded)) => same_members(raw, encoded, path),
-        (Value::Array(raw), Value::Array(encoded)) if raw.len() != encoded.len() => Err(format!(
-            "{path}: {} items decode to {}",
-            raw.len(),
-            encoded.len()
-        )),
-        (Value::Array(raw), Value::Array(encoded)) => raw
-            .iter()
-            .zip(encoded)
-            .enumerate()
-            .try_for_each(|(index, (raw, encoded))| {
-                same_shape(raw, encoded, &format!("{path}[{index}]"))
-            }),
+        (Value::Array(raw), Value::Array(encoded)) => same_items(raw, encoded, path),
         (Value::Object(_) | Value::Array(_), _) | (_, Value::Object(_) | Value::Array(_)) => {
             Err(format!("{path}: got {}, want {}", kind(raw), kind(encoded)))
         }
         _ => Ok(()),
     }
+}
+
+fn same_items(raw: &[Value], encoded: &[Value], path: &str) -> Result<(), String> {
+    if raw.len() != encoded.len() {
+        return Err(format!(
+            "{path}: {} items decode to {}",
+            raw.len(),
+            encoded.len()
+        ));
+    }
+    let mut unmatched = vec![true; encoded.len()];
+    for (index, item) in raw.iter().enumerate() {
+        let path = format!("{path}[{index}]");
+        let found = std::iter::once(index)
+            .chain(0..encoded.len())
+            .find(|&slot| unmatched[slot] && same_shape(item, &encoded[slot], &path).is_ok());
+        let Some(slot) = found else {
+            same_shape(item, &encoded[index], &path)?;
+            return Err(format!(
+                "{path}: its shape is already matched by another item"
+            ));
+        };
+        unmatched[slot] = false;
+    }
+    Ok(())
 }
 
 fn same_members(
