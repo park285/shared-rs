@@ -130,7 +130,7 @@ fn outcome(content: &str) -> Result<Loaded, String> {
 #[test]
 fn lines_stop_one_byte_short_of_64_kib() {
     let too_long =
-        |error: String| error.contains("envutil: dotenv line is longer than 65536 bytes path=");
+        |error: String| error.contains("envutil: dotenv line is longer than 65535 bytes path=");
     let read = [
         outcome(&line(65_535, "\n")).map_err(too_long),
         outcome(&line(65_534, "\r\n")).map_err(too_long),
