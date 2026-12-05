@@ -128,7 +128,7 @@ async fn a_final_failure_ends_the_race_without_trying_others() {
 }
 
 #[test]
-fn only_a_handshake_timeout_moves_to_the_next_candidate() {
+fn without_a_refusal_only_a_handshake_timeout_moves_to_the_next_candidate() {
     let moves = |kind| {
         matches!(
             Failure::handshake(Error::new(kind, "handshake")),
@@ -165,6 +165,38 @@ async fn no_candidates_is_a_resolve_error() {
         .await
         .expect_err("nothing to dial");
     assert_eq!(error.kind(), Kind::Resolve);
+}
+
+#[tokio::test]
+async fn connect_reaches_a_later_candidate_when_the_first_refuses_the_connection() {
+    let pair = pair();
+    let refusing = server_endpoint(&pair.certificate, &pair.key);
+    let refused = refusing.local_addr().expect("refusing address");
+    let live = server_endpoint(&pair.certificate, &pair.key);
+    let reachable = live.local_addr().expect("live address");
+    let refusal = tokio::spawn(async move {
+        if let Some(incoming) = refusing.accept().await {
+            incoming.refuse();
+        }
+        refusing.wait_idle().await;
+    });
+    let accepting = tokio::spawn(async move { accept(&live).await.map(|(quic, _)| quic) });
+    let roots = parse_roots(pair.authority.as_bytes()).expect("roots");
+    let config = client_config(&roots, QuicSettings::STACK).expect("client config");
+    let connection = connect(
+        &config,
+        &[refused, reachable],
+        "localhost",
+        Some(Duration::from_secs(5)),
+    )
+    .await;
+    refusal.abort();
+    assert!(connection.is_ok(), "{connection:?}");
+    let accepted = tokio::time::timeout(Duration::from_secs(5), accepting)
+        .await
+        .expect("accept within the deadline")
+        .expect("accept task");
+    assert!(accepted.is_some());
 }
 
 #[tokio::test]

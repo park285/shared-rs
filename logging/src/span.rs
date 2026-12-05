@@ -4,10 +4,16 @@ use std::fmt;
 use tracing::field::{Field, Visit};
 
 use super::Policy;
-use super::record::{Fields, Visitor};
+use super::record::{Capture, Fields, Visitor, group_path};
+
+struct Entry {
+    name: &'static str,
+    value: Vec<u8>,
+    capture: Capture,
+}
 
 pub struct SpanFields {
-    entries: Vec<(&'static str, Fields)>,
+    entries: Vec<Entry>,
     pub merged: Fields,
 }
 
@@ -26,34 +32,75 @@ impl SpanFields {
             policy,
         });
         let mut merged = Fields::new(policy);
-        for (_, fields) in &self.entries {
-            merged.json.extend_from_slice(&fields.json);
-            merged.capture.merge(&fields.capture);
+        for entry in self.ordered(policy) {
+            merged.put_value(entry.name, &entry.value);
+            merged.capture.merge(&entry.capture);
         }
         self.merged = merged;
+    }
+
+    fn ordered(&self, policy: Policy) -> Vec<&Entry> {
+        let mut order: Vec<usize> = (0..self.entries.len()).collect();
+        if policy.dotted_groups {
+            let paths: Vec<Vec<&str>> = self
+                .entries
+                .iter()
+                .map(|entry| group_path(entry.name))
+                .collect();
+            let first = |groups: &[&str]| {
+                paths
+                    .iter()
+                    .position(|path| path.len() > groups.len() && path.starts_with(groups))
+                    .unwrap_or_default()
+            };
+            let keys: Vec<Vec<usize>> = paths
+                .iter()
+                .enumerate()
+                .map(|(index, path)| {
+                    let groups = &path[..path.len() - 1];
+                    (1..=groups.len())
+                        .map(|depth| first(&groups[..depth]))
+                        .chain([index])
+                        .collect()
+                })
+                .collect();
+            order.sort_by(|&left, &right| keys[left].cmp(&keys[right]));
+        }
+        order
+            .into_iter()
+            .map(|index| &self.entries[index])
+            .collect()
     }
 }
 
 struct Keyed<'a> {
-    entries: &'a mut Vec<(&'static str, Fields)>,
+    entries: &'a mut Vec<Entry>,
     policy: Policy,
 }
 
 impl Keyed<'_> {
     fn one(&mut self, field: &Field, record: impl FnOnce(&mut Visitor<'_>)) {
-        let mut fields = Fields::new(self.policy);
+        let mut fields = Fields::bare(self.policy);
         record(&mut Visitor {
             fields: &mut fields,
             message: None,
         });
         let name = field.name();
-        match self.entries.iter_mut().find(|(key, _)| *key == name) {
-            Some((_, existing)) => *existing = fields,
-            None => self.entries.push((name, fields)),
+        let entry = Entry {
+            name,
+            value: fields.json,
+            capture: fields.capture,
+        };
+        match self
+            .entries
+            .iter_mut()
+            .find(|existing| existing.name == name)
+        {
+            Some(existing) => *existing = entry,
+            None => self.entries.push(entry),
         }
     }
 }
-
 impl Visit for Keyed<'_> {
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
         self.one(field, |visitor| visitor.record_debug(field, value));

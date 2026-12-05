@@ -142,7 +142,8 @@ Go 구현과 다른 점은 다음과 같습니다.
 - 이름 조회 결과는 `candidates`가 선호 패밀리(호스트가 IPv6 리터럴이 아니면 IPv4)부터 IPv4·IPv6를 번갈아 최대 4개 후보로 줄이고,
   `resolve`는 그 후보 목록을 돌려줍니다. `Client`와 `connect`는 첫 후보부터 연결을 시작해, 앞 후보가 그 주소 때문에 실패하면 바로,
   250 ms 안에 연결되지 않으면 그때 다음 후보를 시작합니다. 주소 때문인 실패는 dial guard 거부(`Denied`·`Unusable`), 로컬 소켓·연결 시작
-  실패, QUIC handshake 시간 초과입니다. 상대가 응답한 실패(인증서 검증, ALPN, QUIC 연결 오류, h3 설정)는 다른 후보를 시도하지 않고
+  실패, QUIC handshake 시간 초과, 그 주소의 서버가 새 연결을 거절한 QUIC `CONNECTION_REFUSED`입니다. 상대가 응답한 그 밖의 실패
+  (인증서 검증, ALPN, 다른 QUIC 연결 오류, h3 설정)는 다른 후보를 시도하지 않고
   그 오류로 끝냅니다. 먼저 연결된 하나만 쓰고 나머지 시도는 버리며, 연결이 수립된 뒤 요청은 한 번만 보냅니다.
   모든 시도는 `handshake_timeout` 하나에 묶이고, 모든 후보가 주소 때문에 실패하면 가장 앞 후보의 오류를 돌려줍니다. 실패한 후보마다
   `debug` 로그 `h3 dial candidate failed`(주소, 오류)를 남깁니다.
@@ -276,7 +277,7 @@ Go 구현과 다른 점은 다음과 같습니다.
 - 마이그레이션 목록은 디렉터리를 읽지 않고 호출자가 넘기므로, 이름이 `.sql`로 끝나고 이름 순으로 정렬되어 있어야 합니다.
   Go `LoadMigrations`가 디렉터리 순서로 보장하던 조건입니다.
 - 닫힘이 끝난 뒤 기한이 지난 쓰기를 Go는 커밋 실패(`ErrCommit`)로 알리지만, Rust는 되돌린 뒤 `Expired`로 알립니다. 쓰기 future를
-  중간에 버리면 관문 대기 중에는 시작하지 않고, 실행 중에는 끝까지 실행되며 호출자는 결과를 받지 못합니다. 결과가 필요하면 기한을 씁니다.
+  중간에 버리면 관문 대기 중에는 시작하지 않고, 실행 중에는 끝까지 실행되며 호출자는 결과를 받지 못합니다. 그래서 버린 쓰기는 기록되지 않았다고 보지 않고 결과 불명으로 다룹니다. 결과가 필요하면 기한을 씁니다.
 - `close`를 두 번 부르면 두 번째는 `Error::Closed`를 돌려줍니다. Go는 첫 번째 결과를 다시 돌려줍니다.
   `close`가 시작된 뒤 들어온 쓰기는 시작하지 않고 `WriteError::NotStarted(Error::Closed)`로, 읽기는 `Error::Closed`로 끝나 닫힘의 checkpoint와 겹치지 않습니다.
 - busy timeout은 1 ms 이상 `i32::MAX` 밀리초 이하만 받습니다. Go는 더 긴 값을 옵션에서 받은 뒤 쓰기 연결 설정 확인에서 실패합니다.
@@ -306,7 +307,7 @@ Go `ErrResponseBodyTooLarge`의 `response body` 대신 `httputil: body exceeds l
 ## logging
 
 `logging/`은 hololive-bot과 chat-bot-go-kakao에 따로 있던 tracing 로거를 합친 크레이트입니다. Go `log/slog` JSON 핸들러와 같은 줄을 쓰고, 비밀 값을 가리며, 파일 회전·보관·압축을 합니다.
-서비스마다 다른 점은 `Policy`로 받습니다. `privacy_keys`는 값을 가릴 필드 이름(정규화한 이름)이고, `dotted_groups`는 `a.b` 같은 필드 이름을 Go `slog.Group`처럼 `{"a":{"b":…}}`로 쓸지 정합니다.
+서비스마다 다른 점은 `Policy`로 받습니다. `privacy_keys`는 값을 가릴 필드 이름(정규화한 이름)이고, `dotted_groups`는 `a.b` 같은 필드 이름을 Go `slog.Group`처럼 `{"a":{"b":…}}`로 쓸지 정합니다. 한 span의 필드는 Go `With(slog.Group(…))`처럼 같은 그룹끼리 한 객체로 모으고, span과 event에 같은 그룹이 따로 있으면 Go처럼 각각 씁니다.
 
 | 항목 | 동작 |
 |---|---|

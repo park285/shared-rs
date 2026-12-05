@@ -2,6 +2,11 @@
 
 ## 미출시
 
+- `logging`의 `dotted_groups`에서 한 span의 필드가 같은 그룹을 필드마다 따로 열어 `"http":{"method":"GET"},"http":{"path":"/a"}`처럼
+  중복 키를 쓰던 문제를 고침. span 필드를 그룹 경로의 첫 등장 순서로 모아 한 객체로 씀. span과 event의 같은 그룹은 Go처럼 각각 씀.
+- `iris_h3` 연결이 첫 후보 주소의 서버가 QUIC `CONNECTION_REFUSED`로 거절하면 다음 후보를 바로 시도함. 전에는 그 거절로 연결 전체가 끝남.
+- `healthprobe` 오류 문구가 비밀번호에 `?`·`#`가 든 URL과 앞뒤 공백이 있는 URL에서 userinfo를 그대로 보이던 문제를 고침.
+  해석되지 않거나 포트가 숫자가 아닌 URL은 마지막 `@`까지 가림.
 - `iris_h3` 서버가 응답을 끝내지 못하고 버리는 요청 스트림을 FIN 대신 reset함. handler 시작 전(헤더 기한 초과, 종료 기한에 따른 강제 종료)은
   `H3_REQUEST_REJECTED`, 시작 뒤(패닉, 강제 종료, 응답 쓰기 실패)는 `H3_INTERNAL_ERROR`임. 헤더 없는 FIN을 받은 h3 클라이언트가
   `H3_FRAME_UNEXPECTED`로 연결 전체를 닫아, 같은 연결의 다른 요청까지 실패하던 문제를 고침. 헤더가 1 MiB를 넘어 h3가 431로 직접 답한

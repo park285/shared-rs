@@ -173,6 +173,10 @@ fn shown_targets_drop_only_the_authority_userinfo() {
         "/ready@probe.test",
         "user:secret@probe.test/cb?next=http://x",
         "//user:secret@probe.test/r",
+        "http://user:pa?ss@probe.test/ready",
+        "http://user:pa#ss@probe.test/ready",
+        " http://user:secret@probe.test/ready",
+        "http://user:secret@probe.test/ready\n",
     ]
     .map(|raw| display_target(raw).into_owned());
     assert_eq!(
@@ -189,6 +193,10 @@ fn shown_targets_drop_only_the_authority_userinfo() {
             "/ready@probe.test",
             "probe.test/cb?next=http://x",
             "//probe.test/r",
+            "http://probe.test/ready",
+            "http://probe.test/ready",
+            "http://probe.test/ready",
+            "http://probe.test/ready",
         ]
     );
 }
