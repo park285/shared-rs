@@ -241,7 +241,7 @@ impl<'a> Document<'a> {
     }
 
     fn code_block(&mut self, value: &str) -> String {
-        let value = value.strip_suffix('\n').unwrap_or(value);
+        let value = value.trim_suffix('\n');
         let lines: Vec<String> = value
             .split('\n')
             .map(|line| {
@@ -461,7 +461,7 @@ fn html_block(value: &str) -> String {
     if value.trim_start_matches(' ').starts_with("<!--") {
         return String::new();
     }
-    value.strip_suffix('\n').unwrap_or(value).to_owned()
+    value.trim_suffix('\n').to_owned()
 }
 
 const fn separator(blank: bool) -> &'static str {
@@ -513,8 +513,8 @@ fn table_row(cells: &[String]) -> String {
 
 fn table_column_count(line: &str) -> usize {
     let line = line.trim();
-    let line = line.strip_prefix('|').unwrap_or(line);
-    let line = line.strip_suffix('|').unwrap_or(line);
+    let line = line.trim_prefix('|');
+    let line = line.trim_suffix('|');
     line.replace("\\|", "").matches('|').count() + 1
 }
 

@@ -231,8 +231,8 @@ fn header_cells(line: &str) -> (usize, bool) {
 
 fn row_cells(line: &str) -> usize {
     let line = line.trim_matches([' ', '\t', '\r']);
-    let line = line.strip_prefix('|').unwrap_or(line);
-    let line = line.strip_suffix('|').unwrap_or(line);
+    let line = line.trim_prefix('|');
+    let line = line.trim_suffix('|');
     if line.is_empty() {
         return 0;
     }
@@ -266,8 +266,8 @@ fn delimiter_columns(line: &str) -> Option<usize> {
     let valid = !columns.is_empty()
         && columns.iter().all(|column| {
             let column = column.trim();
-            let column = column.strip_prefix(':').unwrap_or(column);
-            let column = column.strip_suffix(':').unwrap_or(column);
+            let column = column.trim_prefix(':');
+            let column = column.trim_suffix(':');
             !column.is_empty() && column.bytes().all(|byte| byte == b'-')
         });
     valid.then_some(columns.len())

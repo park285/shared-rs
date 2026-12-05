@@ -5,7 +5,7 @@ mod tables;
 #[cfg(test)]
 mod tests;
 
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use pulldown_cmark::Options;
 
@@ -27,6 +27,8 @@ const URL_ESCAPED: &[u8] = b"*_~[]!&";
 const BACKTICK_ENTITY: &str = "&#96;";
 const STAND_INS: [char; 4] = ['\u{2e3a}', '\u{2e3b}', '\u{a673}', '\u{2e3f}'];
 const CARRIAGE: char = '\u{c}';
+const PRIVATE_USE: RangeInclusive<char> = '\u{e000}'..='\u{f8ff}';
+const PRIVATE_WORDS: usize = 100;
 
 #[derive(Clone, Copy)]
 pub struct Glyphs {
@@ -36,18 +38,66 @@ pub struct Glyphs {
     pub(crate) carriage: Option<char>,
 }
 
+struct Seen {
+    private: [u64; PRIVATE_WORDS],
+    stand_ins: [bool; STAND_INS.len()],
+    carriage: bool,
+}
+
+fn private_bit(ch: char) -> Option<usize> {
+    PRIVATE_USE
+        .contains(&ch)
+        .then(|| (u32::from(ch) - u32::from(*PRIVATE_USE.start())) as usize)
+}
+
+impl Seen {
+    fn of(input: &str) -> Self {
+        let mut seen = Self {
+            private: [0; PRIVATE_WORDS],
+            stand_ins: [false; STAND_INS.len()],
+            carriage: false,
+        };
+        for ch in input.chars().filter(|&ch| !ch.is_ascii() || ch == CARRIAGE) {
+            seen.note(ch);
+        }
+        seen
+    }
+
+    fn note(&mut self, ch: char) {
+        if ch == CARRIAGE {
+            self.carriage = true;
+        } else if let Some(bit) = private_bit(ch) {
+            self.private[bit / 64] |= 1_u64 << (bit % 64);
+        } else if let Some(index) = STAND_INS.iter().position(|&stand_in| stand_in == ch) {
+            self.stand_ins[index] = true;
+        }
+    }
+
+    fn free_private(&self) -> impl Iterator<Item = char> + '_ {
+        PRIVATE_USE.filter(|&ch| {
+            private_bit(ch).is_some_and(|bit| self.private[bit / 64] & (1_u64 << (bit % 64)) == 0)
+        })
+    }
+
+    fn free_stand_in(&self) -> Option<char> {
+        STAND_INS
+            .into_iter()
+            .zip(self.stand_ins)
+            .find_map(|(ch, seen)| (!seen).then_some(ch))
+    }
+}
+
 impl Glyphs {
     pub(crate) fn pick(input: &str) -> Option<Self> {
-        let mut private = ('\u{e000}'..='\u{f8ff}').filter(|&ch| !input.contains(ch));
+        let seen = Seen::of(input);
+        let mut private = seen.free_private();
         let sentinel = private.next()?;
         let marker = private.next()?;
-        let stand_in = STAND_INS.into_iter().find(|&ch| !input.contains(ch))?;
-        let carriage = (!input.contains(CARRIAGE)).then_some(CARRIAGE);
         Some(Self {
             sentinel,
             marker,
-            stand_in,
-            carriage,
+            stand_in: seen.free_stand_in()?,
+            carriage: (!seen.carriage).then_some(CARRIAGE),
         })
     }
 
