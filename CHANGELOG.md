@@ -2,6 +2,8 @@
 
 ## 미출시
 
+- `logging`이 `&dyn Error`로 받은 오류 필드에도 `%` 필드와 같은 가림을 적용함. 전에는 정책과 무관한 비밀 값만 가려, 오류 사슬에 든 `privacy_keys`(`room`, `chat_id` 등) 값이 그대로 남았음. Fallback delta: none.
+- 오류 표시 규칙을 바꿈(계약 변경). `iris_h3`·`envutil`·`healthprobe`·`sqlitedb`·`httputil`·`workercontract`·`logging` 오류의 `Display`는 자기 층 문맥만 쓰고 원인은 `source()`로만 이음. 전에는 Go `%w`처럼 원인 문구를 이어 붙이면서 `source()`도 같은 원인을 돌려줘, 사슬을 출력하는 로거에서 같은 문구가 2~4번 반복됨. 원인만 감싼 `iris_h3` 오류는 종류 이름(`invalid h3 configuration`, `resolve h3 address`, `unusable h3 address`, `h3 dial denied`, `h3 timed out`, `h3 protocol violation`, `h3 request not processed`, `h3 request failed`, `h3 client closed`)을 표시하고 원인을 `source()`로 돌려줌. `sqlitedb::WriteError::NotStarted`는 `sqlitedb: write not started`, `logging::Error::PrepareDir`·`PrepareFile`은 `prepare log dir|file PATH`를 표시하고 `PermError::describe`를 지움. `sqlitedb::Error::Joined`는 각 오류의 사슬 전체를 표시하고 `source()`를 돌려주지 않음. `healthprobe` CLI는 오류 사슬을 이어 출력함. `to_string()`만 쓰던 소비자는 사슬을 이어 출력하거나 `logging` 필드에 `&dyn Error`로 넘겨야 원인 문구가 남음. Fallback delta: none.
 - `envutil::Env::int64`와 `ValueKind::Int64`를 지움(공개 API 변경). 오류 문구의 종류 이름만 `int`·`int64`로 다른 같은 함수였으므로 `Env::int`를 씀. dotenv 키나 값에 NUL이 있으면 Go `os.Setenv` 문구(`invalid argument`) 대신 `envutil: dotenv entry KEY contains a NUL byte path=PATH`로 실패함.
 - `workercontract::escape_help`·`escape_label_value`를 공개함. 소비자는 Prometheus 텍스트의 HELP와 label 값 이스케이프를 따로 구현하지 않고 이 함수를 씀. 특수 문자가 없으면 빌린 문자열을 그대로 돌려주며 `write_prometheus` 출력은 같음.
 - 소비자가 쓰지 않는 공개 API를 줄임(공개 API 변경). `workercontract`에서 `load_profile_from_env`를 지우고, `load_profile_file`,

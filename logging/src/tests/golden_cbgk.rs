@@ -217,10 +217,27 @@ fn replay(offset: i32, rows: &[&Row]) -> (Vec<String>, Vec<String>) {
     (file_lines(&path), sink.lines())
 }
 
+const MASKED_ERROR_CHAINS: [(&str, &str); 2] = [
+    (
+        "\"err\":\"\\nroom: \u{85}ſ: \\\"status\"",
+        "\"err\":\"\\nroom: ***REDACTED*** \\\"status\"",
+    ),
+    (
+        "\"err\":\"x: \u{feff}room: \\u0008access-tokenroom\"",
+        "\"err\":\"x: \u{feff}room: ***REDACTED***\"",
+    ),
+];
+
+fn rust_line(go: &str) -> String {
+    MASKED_ERROR_CHAINS
+        .iter()
+        .fold(go.to_owned(), |line, (go, rust)| line.replace(go, rust))
+}
+
 fn check(row: &Row, file: &str, stdout: &str) -> Option<String> {
     let line = without_source(file);
     let file_ok = match (&row.file, &row.file_sha256) {
-        (Some(expected), _) => *expected == line,
+        (Some(expected), _) => rust_line(expected) == line,
         (None, Some(digest)) => sha256_hex(line.as_bytes()) == *digest,
         (None, None) => false,
     };

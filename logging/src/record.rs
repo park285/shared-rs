@@ -198,25 +198,22 @@ impl Fields {
     }
 
     pub fn formatted(&mut self, key: &str, value: &dyn fmt::Debug) {
+        self.rendered(key, |text| write!(text, "{value:?}"));
+    }
+
+    pub fn error(&mut self, key: &str, error: &(dyn Error + 'static)) {
+        self.rendered(key, |text| chain(text, error));
+    }
+
+    fn rendered(&mut self, key: &str, render: impl FnOnce(&mut Bounded) -> fmt::Result) {
         let class = KeyClass::of(key, self.policy);
         if class == KeyClass::Masked {
             self.put_text(key, REDACTED);
             return;
         }
-        match bounded(|text| write!(text, "{value:?}")) {
+        match bounded(render) {
             Ok(text) if class.hides_rendered(&text) => self.put_text(key, REDACTED),
             Ok(text) => self.put_text(key, &redact_rendered(&text, self.policy)),
-            Err(blocked) => self.put_text(key, blocked),
-        }
-    }
-
-    pub fn error(&mut self, key: &str, error: &(dyn Error + 'static)) {
-        if KeyClass::of(key, self.policy) == KeyClass::Masked {
-            self.put_text(key, REDACTED);
-            return;
-        }
-        match bounded(|text| chain(text, error)) {
-            Ok(text) => self.put_text(key, &redact_diagnostic(&text)),
             Err(blocked) => self.put_text(key, blocked),
         }
     }

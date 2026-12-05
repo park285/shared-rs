@@ -138,19 +138,15 @@ impl std::fmt::Display for Error {
                 f,
                 "{ENABLE}: invalid log config: size={max_size_mb} backups={max_backups} age_days={max_age_days}"
             ),
-            Self::Zone(error) => write!(f, "{ENABLE}: resolve log time zone: {error}"),
-            Self::PrepareDir { path, source } => write!(
-                f,
-                "{ENABLE}: prepare log dir failed: {}",
-                source.describe(path)
-            ),
-            Self::PrepareFile { path, source } => write!(
-                f,
-                "{ENABLE}: prepare log file failed: {}",
-                source.describe(path)
-            ),
-            Self::Spawn(error) => write!(f, "{ENABLE}: start log thread: {error}"),
-            Self::Install(error) => write!(f, "install global log subscriber: {error}"),
+            Self::Zone(_) => write!(f, "{ENABLE}: resolve log time zone"),
+            Self::PrepareDir { path, .. } => {
+                write!(f, "{ENABLE}: prepare log dir {}", path.display())
+            }
+            Self::PrepareFile { path, .. } => {
+                write!(f, "{ENABLE}: prepare log file {}", path.display())
+            }
+            Self::Spawn(_) => write!(f, "{ENABLE}: start log thread"),
+            Self::Install(_) => f.write_str("install global log subscriber"),
         }
     }
 }

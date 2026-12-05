@@ -70,6 +70,11 @@ impl Error {
                 formatter.write_str("; ")?;
             }
             write!(formatter, "{error}")?;
+            let mut source = std::error::Error::source(error);
+            while let Some(cause) = source {
+                write!(formatter, ": {cause}")?;
+                source = std::error::Error::source(cause);
+            }
         }
         Ok(())
     }
@@ -90,7 +95,9 @@ impl fmt::Display for Error {
             Self::Options(problems) => {
                 write!(formatter, "sqlitedb: options: {}", problems.join("; "))
             }
-            Self::Io { action, source } => write!(formatter, "sqlitedb: {action}: {source}"),
+            Self::Io { action, .. } | Self::Sqlite { action, .. } => {
+                write!(formatter, "sqlitedb: {action}")
+            }
             Self::NotDirectory(path) => write!(
                 formatter,
                 "sqlitedb: database directory is not a directory: {}",
@@ -103,13 +110,10 @@ impl fmt::Display for Error {
             ),
             Self::InUse => formatter.write_str("sqlitedb: database is open in another process"),
             Self::Settings(found) => write!(formatter, "sqlitedb: settings not applied: {found}"),
-            Self::Sqlite { action, source } => write!(formatter, "sqlitedb: {action}: {source}"),
             Self::Migrations(problem) => write!(formatter, "sqlitedb: {problem}"),
-            Self::MigrationFailed {
-                action,
-                name,
-                source,
-            } => write!(formatter, "sqlitedb: {action} {name}: {source}"),
+            Self::MigrationFailed { action, name, .. } => {
+                write!(formatter, "sqlitedb: {action} {name}")
+            }
             Self::MigrationDrift { version, name } => write!(
                 formatter,
                 "sqlitedb: applied migration differs from the embedded migration: version {version} {name}"
@@ -139,9 +143,6 @@ impl std::error::Error for Error {
         match self {
             Self::Io { source, .. } => Some(source),
             Self::Sqlite { source, .. } | Self::MigrationFailed { source, .. } => Some(source),
-            Self::Joined(errors) => errors
-                .first()
-                .map(|error| error as &(dyn std::error::Error + 'static)),
             _ => None,
         }
     }
@@ -154,11 +155,19 @@ mod tests {
     use super::Error;
 
     #[test]
-    fn joined_errors_expose_the_first_as_their_source() {
-        let joined = Error::Joined(vec![Error::Closed, Error::Shutdown]);
+    fn joined_errors_show_every_chain_and_end_the_source_chain() {
+        let refused = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let joined = Error::Joined(vec![
+            Error::Io {
+                action: "open",
+                source: refused,
+            },
+            Error::Shutdown,
+        ]);
         assert_eq!(
-            joined.source().map(ToString::to_string),
-            Some("sqlitedb: database is closed".to_owned())
+            joined.to_string(),
+            "sqlitedb: open: permission denied; sqlitedb: runtime shut down first"
         );
+        assert!(joined.source().is_none());
     }
 }

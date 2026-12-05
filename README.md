@@ -6,6 +6,13 @@ iris-stack Rust 서비스가 함께 쓰는 범용 크레이트 모음입니다. 
 
 소비자는 이 저장소의 크레이트를 Git 의존으로 가져옵니다. Cargo는 Git 출처를 URL과 ref 표기로 구분하므로, 한 소비자 그래프 안의 모든 shared-rs 크레이트(`iris-client`가 가져오는 것 포함)는 글자까지 같은 ref를 가리켜야 같은 크레이트가 두 벌 들어오지 않습니다.
 
+## 오류 표시 규칙
+
+모든 크레이트의 오류는 `Display`에 자기 층의 문맥만 쓰고 원인은 `source()`로 잇습니다. `iris_h3` 오류가 원인만 감쌀 때는 종류 이름(`h3 request failed`,
+`invalid h3 configuration` 등)을 표시합니다. 한 줄로 남기려면 `source()` 사슬을 `: `로 이어 씁니다. `logging`은 tracing 필드에
+`&dyn Error`로 넘긴 오류를 이렇게 이어 쓰므로, 오류는 `error = %error`가 아니라 `error = &error as &dyn std::error::Error`로 남깁니다.
+`sqlitedb::Error::Joined`는 모아 둔 오류마다 사슬 전체를 `; `로 이어 표시하고 `source()`는 없습니다.
+
 ## 빌드와 검사
 
 ```sh
@@ -207,7 +214,7 @@ Go 구현과 다른 점은 다음과 같습니다. 같은 인자·환경 21가�
 | `WritePrometheus`, `ShapeProblems`, `Counters`, `ExecutorTracker` | `write_prometheus`, `shape_problems`, `Counters`, `ExecutorTracker`. `start_workers`·`begin_attempt`는 drop될 때 스스로 해제되는 `Workers`·`Attempt`를 돌려주므로, 취소·패닉으로 끝난 작업도 실행 중 수에 남지 않습니다 |
 
 `workercontract::Error`는 환경 변수, 프로필 파일, 프로필 내용, 설정 해석(`SettingsProblem`), 등록(`RegistrationProblem`), 봉인, 진단 인코딩 단계별
-variant로 나뉩니다. 표시 문구는 Go와 같고, 진단 인코딩 실패는 `source()`로 `serde_json::Error`를 돌려줍니다.
+variant로 나뉩니다. 진단 인코딩 실패는 `encode diagnostics`만 표시하고 원인 `serde_json::Error`는 `source()`로 돌려줍니다.
 
 `ProfileFileChecker::run`과 `QueueSampler::run`은 끝나지 않는 반복이므로 호출자가 작업으로 띄우고 종료할 때 멈춥니다.
 
@@ -311,7 +318,7 @@ Go `ErrResponseBodyTooLarge`의 `response body` 대신 `httputil: body exceeds l
 | 항목 | 동작 |
 |---|---|
 | `Config { level, dir, file, max_size_mb, max_backups, max_age_days, compress, policy }` | `dir`이 `None`이면 stdout에만 동기로 씁니다. 값이 있으면 파일 레인과 stdout 레인을 함께 씁니다. 회전 한도가 0이면 `Error::InvalidConfig`입니다. |
-| `install(&Config)`, `Builder::new(&Config)` | 전역 subscriber를 설치하거나(`install`) subscriber와 `Guard`를 돌려줍니다(`build`). 오류 문구는 Go `logging.go`처럼 원인을 이어 붙인 한 줄이고, `source()`는 그 원인을 돌려줍니다. |
+| `install(&Config)`, `Builder::new(&Config)` | 전역 subscriber를 설치하거나(`install`) subscriber와 `Guard`를 돌려줍니다(`build`). 오류 문구는 실패한 단계와 경로만 담고(`prepare log file PATH` 등) 원인(`PermError`, `io::Error`)은 `source()`로 돌려줍니다. |
 | 파일 레인 | 전용 스레드가 씁니다. 대기열은 256줄이고, 가득 차면 로그를 남기는 쪽이 기다리며 줄을 버리지 않습니다. 쓰기 실패는 `Stats::file_write_failed`로 셉니다. 대기열을 닫고 비우는 동안 새로 남긴 줄은 비우기가 끝난 뒤 써서 앞선 줄보다 먼저 기록되지 않습니다. |
 | stdout 레인 | 전용 스레드가 씁니다. 대기열 256줄이 차면 버리고 `stdout_dropped`로 세며, 64 KiB를 넘는 줄은 상관 필드만 남긴 요약으로 바꿉니다. |
 | `Guard` drop | stdout 레인을 최대 2초 기다리고, 그때까지 쓰지 못한 줄(쓰던 줄 포함)은 `stdout_dropped`에 더한 뒤 stdout 쓰기를 멈춥니다. 잃은 줄이 있으면 요약 줄을 파일에 남긴 뒤, 파일 대기열의 모든 줄이 쓰일 때까지 기다립니다. 파일 대기열 비우기에는 시간 상한이 없습니다. drop이 돌아왔을 때 앞선 줄이 모두 파일에 있다는 보장을 지키기 위한 결정이며, 디스크가 멈추면 drop을 부른 스레드(Tokio 작업 스레드일 수 있음)도 쓰기가 끝날 때까지 기다립니다. |
@@ -341,7 +348,7 @@ dotenv는 정규 파일만 읽습니다. FIFO·장치는 막히지 않는 플래
 아래 차이 말고는 같았습니다.
 
 `envutil::Error`는 `NotUtf8`·`Invalid { kind, key, cause }`·`BothSet`·`SecretFile { problem }`·`Dotenv { problem }`으로 나뉘어 호출자가 원인별로
-분기할 수 있습니다. 표시 문구는 Go 문구 그대로이고, 파일을 열거나 읽다 난 실패는 `source()`로 `io::Error`를 돌려줍니다.
+분기할 수 있습니다. 파일을 열거나 읽다 난 실패는 `is not readable`, `open dotenv file PATH`처럼 단계만 표시하고 `io::Error`는 `source()`로 돌려줍니다.
 
 Go 구현과 다른 점은 다음과 같습니다.
 

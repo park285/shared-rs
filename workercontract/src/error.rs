@@ -80,7 +80,7 @@ impl fmt::Display for Error {
                 formatter,
                 "worker registry: got workers {registered:?}, want {profile:?}"
             ),
-            Self::Encode(source) => write!(formatter, "encode diagnostics: {source}"),
+            Self::Encode(_) => formatter.write_str("encode diagnostics"),
         }
     }
 }

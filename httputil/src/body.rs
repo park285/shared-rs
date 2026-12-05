@@ -15,13 +15,13 @@ pub enum ReadError<E> {
     Body(E),
 }
 
-impl<E: fmt::Display> fmt::Display for ReadError<E> {
+impl<E> fmt::Display for ReadError<E> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::TooLarge { limit } => {
                 write!(formatter, "httputil: body exceeds limit: max_bytes={limit}")
             }
-            Self::Body(error) => write!(formatter, "httputil: read body: {error}"),
+            Self::Body(_) => formatter.write_str("httputil: read body"),
         }
     }
 }
