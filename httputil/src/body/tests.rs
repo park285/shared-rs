@@ -116,3 +116,11 @@ async fn a_single_chunk_is_returned_without_copying() {
     let read = read_limited(body, 4096).await.expect("read");
     assert_eq!((read.as_ptr(), read.len()), (chunk.as_ptr(), chunk.len()));
 }
+
+#[tokio::test]
+async fn a_huge_declared_length_under_an_unbounded_limit_is_not_preallocated() {
+    let mut body = Frames::data(&["abc", "def"]);
+    body.declared = Some(u64::MAX / 2);
+    let read = read_limited(body, u64::MAX).await.expect("read");
+    assert_eq!(read, Bytes::from_static(b"abcdef"));
+}

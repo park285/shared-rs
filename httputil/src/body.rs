@@ -35,6 +35,8 @@ impl<E: Error + 'static> Error for ReadError<E> {
     }
 }
 
+const READ_AHEAD_BYTES: u64 = 1 << 20;
+
 pub async fn read_limited<B: Body>(body: B, limit: u64) -> Result<Bytes, ReadError<B::Error>> {
     if body.size_hint().lower() > limit {
         return Err(ReadError::TooLarge { limit });
@@ -61,7 +63,9 @@ pub async fn read_limited<B: Body>(body: B, limit: u64) -> Result<Bytes, ReadErr
             first = data.copy_to_bytes(length);
         } else {
             let received = first.len() + length;
-            let expected = total.saturating_add(body.size_hint().lower()).min(limit);
+            let expected = total
+                .saturating_add(body.size_hint().lower().min(READ_AHEAD_BYTES))
+                .min(limit);
             let mut buffer = BytesMut::with_capacity(usize::try_from(expected).unwrap_or(received));
             buffer.put(std::mem::take(&mut first));
             buffer.put(data);
