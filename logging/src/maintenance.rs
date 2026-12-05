@@ -170,9 +170,7 @@ pub struct Backup {
 
 impl Backup {
     fn stem(&self) -> &str {
-        self.name
-            .strip_suffix(COMPRESS_SUFFIX)
-            .unwrap_or(&self.name)
+        self.name.trim_suffix(COMPRESS_SUFFIX)
     }
 }
 

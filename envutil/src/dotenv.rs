@@ -47,7 +47,7 @@ pub fn apply(env: &mut Env, options: DotenvOptions<'_>) -> Result<(), Error> {
         if read == 0 {
             return Ok(());
         }
-        let body = line.strip_suffix(b"\n").unwrap_or(&line);
+        let body = line.trim_suffix(b"\n");
         if body.len() >= MAX_LINE_BYTES {
             return Err(fail(DotenvProblem::LineTooLong {
                 limit: MAX_LINE_BYTES,

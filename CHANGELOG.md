@@ -12,7 +12,7 @@
 - `healthprobe`가 상태가 2xx가 아니면 본문을 읽지 않고 상태로 실패함. URL userinfo를 `Host`와 요청 대상에서 빼고, 오류가 원인을 `source()`로 돌려줌.
 - `httputil::read_limited`의 한도 초과 문구를 `httputil: body exceeds limit: max_bytes=N`으로 바꿈(요청 본문에도 씀). 상대가 알린 길이가 커도
   받은 양보다 1 MiB 넘게 버퍼를 미리 잡지 않아, 한도를 크게 잡은 호출에서 용량 패닉이 나지 않음. `constant_time_eq`가 `AsRef<[u8]>`를 받음.
-- `envutil` dotenv가 디렉터리를 가리키는 symlink를 Go처럼 디렉터리로 보고 건너뜀.
+- `envutil` dotenv가 디렉터리를 가리키는 symlink를 `NotRegular` 대신 디렉터리 오류(`dotenv path is directory`)로 거부함.
 - `kakaoformat`이 구분자 글리프를 입력 한 번 훑기로 고름. 사용자 정의 영역(PUA) 문자가 많은 입력도 렌더 시간이 길이에 비례함.
 - 모든 공개 타입이 `Debug`를 구현하고 `missing_debug_implementations`를 deny로 둠. 비밀이나 큰 버퍼는 `Debug`에 내용을 싣지 않음.
 - TLS 암호 공급자를 ring에서 aws-lc-rs로 바꾸고 rustls를 0.23.48로 올림. `iris-h3` 서버·클라이언트와 `healthprobe`의 키 교환이 하이브리드 양자내성 `X25519MLKEM768`을 먼저 쓰고, 지원하지 않는 상대와는 P-384·X25519·P-256으로 연결함. rustls 0.23.48이 ring 공급자를 deprecated로 바꾼 데 따른 전환이며, `httputil`·`workercontract`·`sqlitedb`의 SHA-256도 aws-lc-rs로 옮겨 빌드 대상 의존성 그래프에서 ring을 없앰(`Cargo.lock`에는 `quinn-proto`의 wasm 전용 의존성으로만 남음). 인증서 서명 알고리즘은 바뀌지 않음.

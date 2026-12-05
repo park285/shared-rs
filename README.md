@@ -327,6 +327,7 @@ Go 구현과 다른 점은 다음과 같습니다.
 - 서비스 dotenv(`EnvFileKey`·`RequireStaticSecretsKey`·`DefaultPath`), `LocalPaths`, `StringRaw`·`DurationE`·`List`·`Map`은 옮기지 않았습니다.
   소비자 둘이 함께 쓰지 않는 기능입니다.
 - dotenv 경로가 FIFO·장치처럼 정규 파일이 아니면 거부합니다. Go 로컬 dotenv는 FIFO에서 쓰는 쪽을 기다리며 멈추고, `/dev/zero`는 64 KiB 줄 한도까지 읽고 실패합니다.
+  디렉터리를 가리키는 symlink는 `dotenv path is directory`로 거부합니다. Go는 `Lstat`으로 판정해 열기까지 한 뒤 읽기 오류(`is a directory`)로 실패합니다.
 - `string_or_secret_file`은 값도 파일도 없을 때 빈 문자열 대신 `None`을 돌려줍니다.
 - 비밀 파일은 64 KiB까지만 읽고, 더 크면 `is larger than 65536 bytes` 오류로 거부합니다. Go는 크기 제한 없이 읽습니다.
 
