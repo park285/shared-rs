@@ -3,6 +3,7 @@ use std::{fmt, io};
 use http::StatusCode;
 
 const CA_REQUIRED: &str = "healthprobe: HEALTHCHECK_CA_CERT_FILE is required for https";
+const CANCELLED: &str = "healthprobe: TLS setup was cancelled by runtime shutdown";
 const IDENTITY_UNSUPPORTED: &str =
     "healthprobe: HEALTHCHECK_CLIENT_CERT_FILE and HEALTHCHECK_CLIENT_KEY_FILE are not supported";
 
@@ -28,6 +29,7 @@ pub enum ClientError {
     IdentityUnsupported,
     CaRequired,
     Tls(iris_h3::Error),
+    Cancelled,
 }
 
 #[derive(Debug)]
@@ -68,6 +70,7 @@ impl fmt::Display for ClientError {
             Self::IdentityUnsupported => f.write_str(IDENTITY_UNSUPPORTED),
             Self::CaRequired => f.write_str(CA_REQUIRED),
             Self::Tls(error) => error.fmt(f),
+            Self::Cancelled => f.write_str(CANCELLED),
         }
     }
 }
@@ -109,7 +112,7 @@ impl std::error::Error for ClientError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Tls(error) => Some(error),
-            Self::IdentityUnsupported | Self::CaRequired => None,
+            Self::IdentityUnsupported | Self::CaRequired | Self::Cancelled => None,
         }
     }
 }

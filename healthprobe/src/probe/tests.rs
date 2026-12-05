@@ -12,7 +12,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use super::{BODY_LIMIT, Settings, fetch, parse};
+use super::{BODY_LIMIT, Settings, display_target, fetch, parse};
 
 fn plain() -> Settings {
     Settings::from_env(&Env::default()).expect("settings")
@@ -144,6 +144,52 @@ async fn bodies_are_capped_at_64_kib() {
     assert_eq!(
         error,
         format!("read body {base}: healthprobe: response body exceeds limit")
+    );
+}
+
+#[tokio::test]
+async fn errors_name_the_target_without_its_userinfo() {
+    let (base, _server) = serve_once(response("500 Internal Server Error", b"boom")).await;
+    let shown = format!("{base}/ready");
+    let target = shown.replacen("http://", "http://user:secret@", 1);
+    let error = fetch(&target, None, &plain(), soon())
+        .await
+        .expect_err("non-2xx")
+        .to_string();
+    assert_eq!(error, format!("{shown} status: 500"));
+}
+
+#[test]
+fn shown_targets_drop_only_the_authority_userinfo() {
+    let shown = [
+        "http://user:secret@probe.test/ready",
+        "https://user@probe.test:8443/ready?x=1",
+        "http://us:er@ne@probe.test/",
+        "http://probe.test/mail@box",
+        "http://probe.test?to=a@b",
+        "http://user:secret@pro be.test/ready",
+        "localhost:30001/ready",
+        "user:secret@probe.test/ready",
+        "/ready@probe.test",
+        "user:secret@probe.test/cb?next=http://x",
+        "//user:secret@probe.test/r",
+    ]
+    .map(|raw| display_target(raw).into_owned());
+    assert_eq!(
+        shown,
+        [
+            "http://probe.test/ready",
+            "https://probe.test:8443/ready?x=1",
+            "http://probe.test/",
+            "http://probe.test/mail@box",
+            "http://probe.test?to=a@b",
+            "http://pro be.test/ready",
+            "localhost:30001/ready",
+            "probe.test/ready",
+            "/ready@probe.test",
+            "probe.test/cb?next=http://x",
+            "//probe.test/r",
+        ]
     );
 }
 

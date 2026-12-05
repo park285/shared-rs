@@ -4,6 +4,7 @@ mod http3;
 #[cfg(test)]
 mod tests;
 
+use std::borrow::Cow;
 use std::mem;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -65,7 +66,7 @@ impl Settings {
 }
 
 struct Target<'a> {
-    raw: &'a str,
+    shown: Cow<'a, str>,
     uri: Uri,
     host: String,
     port: u16,
@@ -89,7 +90,7 @@ fn parse(raw: &str) -> Result<Target<'_>, UrlError> {
         .and_then(|rest| rest.strip_suffix(']'));
     let default_port = if https { 443 } else { 80 };
     Ok(Target {
-        raw,
+        shown: display_target(raw),
         host: bare.unwrap_or(host).to_owned(),
         port: uri.port_u16().unwrap_or(default_port),
         https,
@@ -111,19 +112,42 @@ fn without_userinfo(uri: Uri) -> Result<Uri, UrlError> {
         .map_err(UrlError::Parse)
 }
 
+pub fn display_target(raw: &str) -> Cow<'_, str> {
+    let (head, rest) = raw.split_at(authority_start(raw));
+    let authority = rest.find(['/', '?', '#']).map_or(rest, |end| &rest[..end]);
+    match authority.rfind('@') {
+        Some(at) => Cow::Owned(format!("{head}{}", &rest[at + 1..])),
+        None => Cow::Borrowed(raw),
+    }
+}
+
+fn authority_start(raw: &str) -> usize {
+    if raw.starts_with("//") {
+        return 2;
+    }
+    let scheme = raw
+        .find(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.')))
+        .unwrap_or(raw.len());
+    if scheme > 0 && raw[scheme..].starts_with("://") {
+        scheme + "://".len()
+    } else {
+        0
+    }
+}
+
 fn succeeded(target: &Target<'_>, status: StatusCode) -> Result<(), Error> {
     if status.is_success() {
         return Ok(());
     }
     Err(Error::Status {
-        target: target.raw.to_owned(),
+        target: target.shown.clone().into_owned(),
         status,
     })
 }
 
 fn request_error(target: &Target<'_>, cause: Cause) -> Error {
     Error::Request {
-        target: target.raw.to_owned(),
+        target: target.shown.clone().into_owned(),
         cause,
     }
 }
@@ -142,7 +166,7 @@ fn read_error<E>(
 
 fn body_error(target: &Target<'_>, cause: Cause) -> Error {
     Error::Body {
-        target: target.raw.to_owned(),
+        target: target.shown.clone().into_owned(),
         cause,
     }
 }

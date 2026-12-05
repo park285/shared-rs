@@ -223,3 +223,23 @@ impl std::io::Write for Failing {
         Ok(())
     }
 }
+
+#[tokio::test]
+async fn failed_checks_name_the_target_without_its_userinfo() {
+    for (target, line) in [
+        (
+            "http://user:secret@probe.test/ready",
+            "check http://probe.test/ready: boom\n",
+        ),
+        (
+            "http://user:secret@pro be.test/ready",
+            "check http://pro be.test/ready: boom\n",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_cli(&["healthcheck", target], &[], |_, _| {
+            ready(Err::<Bytes, _>("boom".to_owned()))
+        })
+        .await;
+        assert_eq!((code, stdout.as_str(), stderr.as_str()), (1, "", line));
+    }
+}

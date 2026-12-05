@@ -20,7 +20,10 @@ async fn config(settings: &Settings) -> Result<ClientConfig, ClientError> {
             iris_h3::client_config(&roots, QuicSettings::STACK).map_err(ClientError::Tls)
         })
         .await
-        .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
+        .unwrap_or_else(|error| match error.try_into_panic() {
+            Ok(payload) => std::panic::resume_unwind(payload),
+            Err(_) => Err(ClientError::Cancelled),
+        })
     };
     settings.h3.get_or_try_init(build).await.cloned()
 }

@@ -11,6 +11,8 @@ use envutil::Env;
 use http::HeaderValue;
 use tokio::task::JoinSet;
 
+use crate::probe::display_target;
+
 const USAGE: &str = "usage: healthcheck <url> [url...]|--api-key-env <env> <url> [url...]|--body <url>|--body-api-key-env <env> <url>";
 
 pub struct Failure {
@@ -124,11 +126,14 @@ where
             probe
                 .await
                 .map(drop)
-                .map_err(|error| format!("check {target}: {error}"))
+                .map_err(|error| format!("check {}: {error}", display_target(&target)))
         });
     }
     while let Some(joined) = checks.join_next().await {
-        let outcome = joined.unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()));
+        let outcome = joined.unwrap_or_else(|error| match error.try_into_panic() {
+            Ok(payload) => std::panic::resume_unwind(payload),
+            Err(_) => Err("health check was cancelled".to_owned()),
+        });
         if let Err(message) = outcome {
             checks.shutdown().await;
             return Err(Failure::failed(message));
