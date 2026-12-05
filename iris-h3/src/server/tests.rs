@@ -1,5 +1,8 @@
+mod admission;
+
 use std::future::poll_fn;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::num::NonZeroUsize;
 use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,7 +38,9 @@ fn options(directory: &std::path::Path) -> ServerOptions {
         cert_file: paths.cert,
         key_file: paths.key,
         reload_interval: Duration::from_millis(100),
+        header_read_timeout: Duration::from_millis(200),
         body_read_timeout: Some(Duration::from_millis(200)),
+        max_connections: None,
     }
 }
 
@@ -52,9 +57,26 @@ where
     F: Fn(http::Request<RequestBody>) -> R + Send + Sync + 'static,
     R: Future<Output = http::Response<Bytes>> + Send + 'static,
 {
+    start_with(identity, handler, drain_timeout, None)
+}
+
+fn start_with<F, R>(
+    identity: &Pair,
+    handler: F,
+    drain_timeout: Duration,
+    max_connections: Option<NonZeroUsize>,
+) -> Running
+where
+    F: Fn(http::Request<RequestBody>) -> R + Send + Sync + 'static,
+    R: Future<Output = http::Response<Bytes>> + Send + 'static,
+{
     let directory = tempfile::tempdir().expect("tempdir");
     files(directory.path()).write(&identity.certificate, &identity.key);
-    let server = Server::bind(&options(directory.path())).expect("bind");
+    let server = Server::bind(&ServerOptions {
+        max_connections,
+        ..options(directory.path())
+    })
+    .expect("bind");
     let address = server.local_addr().expect("address");
     let (stop, stopped) = oneshot::channel();
     let serving = tokio::spawn(server.serve(handler, async move {
@@ -183,12 +205,16 @@ fn zero_intervals_are_refused() {
             ..options(directory.path())
         },
         ServerOptions {
+            header_read_timeout: Duration::ZERO,
+            ..options(directory.path())
+        },
+        ServerOptions {
             body_read_timeout: Some(Duration::ZERO),
             ..base
         },
     ]
     .map(|options| Server::bind(&options).err().map(|error| error.kind()));
-    assert_eq!(refused, [Some(Kind::Config), Some(Kind::Config)]);
+    assert_eq!(refused, [Some(Kind::Config); 3]);
 }
 
 #[tokio::test]
@@ -661,65 +687,6 @@ async fn a_finished_response_is_acknowledged_before_shutdown_closes_the_connecti
     assert_eq!(running.serving.await.expect("serve"), Drained::Complete);
 }
 
-async fn late_request(quic: &quinn::Connection) -> Result<Option<usize>, quinn::ReadError> {
-    let (mut late, mut late_body) = quic.open_bi().await.expect("late stream");
-    late.write_all(&[0x01, 0x00]).await.expect("late write");
-    let mut buffer = [0_u8; 16];
-    tokio::time::timeout(Duration::from_secs(2), late_body.read(&mut buffer))
-        .await
-        .expect("rejection before the deadline")
-}
-
-#[tokio::test]
-async fn requests_after_goaway_are_rejected_without_holding_shutdown() {
-    let identity = pair();
-    let release = Arc::new(Notify::new());
-    let entered = Arc::new(Notify::new());
-    let (on_release, on_enter) = (Arc::clone(&release), Arc::clone(&entered));
-    let running = start_draining(
-        &identity,
-        move |_request| {
-            let (release, entered) = (Arc::clone(&on_release), Arc::clone(&on_enter));
-            async move {
-                entered.notify_one();
-                release.notified().await;
-                reply(StatusCode::OK, "held")
-            }
-        },
-        Duration::from_secs(5),
-    );
-    let (mut sender, quic, driving) = raw_client(&identity, running.address).await;
-    let mut held = sender
-        .send_request(post(running.address, "/held"))
-        .await
-        .expect("request");
-    held.finish().await.expect("finish request");
-    entered.notified().await;
-    let started = Instant::now();
-    let _ = running.stop.send(());
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let rejected = late_request(&quic).await;
-    assert!(
-        matches!(
-            rejected,
-            Err(quinn::ReadError::Reset(code))
-                if code.into_inner() == h3::error::Code::H3_REQUEST_REJECTED.value()
-        ),
-        "{rejected:?}"
-    );
-    release.notify_one();
-    let response = held.recv_response().await.expect("held response");
-    assert_eq!(response.status(), StatusCode::OK);
-    while held.recv_data().await.expect("held body").is_some() {}
-    assert_eq!(running.serving.await.expect("serve"), Drained::Complete);
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        started.elapsed()
-    );
-    driving.abort();
-}
-
 async fn abandons_a_pending_read(request: http::Request<RequestBody>) -> http::Response<Bytes> {
     let mut body = Box::pin(request.into_body());
     let pending =
@@ -764,8 +731,7 @@ async fn an_untrusted_server_fails_with_the_quic_error_as_its_source() {
     let error = client(&stranger.authority, running.address)
         .send(&post(running.address, "/untrusted"), &[])
         .await
-        .err()
-        .expect("untrusted handshake");
+        .expect_err("untrusted handshake");
     let source = std::error::Error::source(&error).expect("source");
     assert!(
         source.downcast_ref::<quinn::ConnectionError>().is_some(),

@@ -84,4 +84,43 @@ impl fmt::Display for Cause {
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Url(error) => Some(error),
+            Self::Client(error) => Some(error),
+            Self::Build(error) => Some(error),
+            Self::Request { cause, .. } | Self::Body { cause, .. } => Some(cause),
+            Self::Status { .. } => None,
+        }
+    }
+}
+
+impl std::error::Error for UrlError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Parse(error) => Some(error),
+            Self::Scheme(_) | Self::MissingHost => None,
+        }
+    }
+}
+
+impl std::error::Error for ClientError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Tls(error) => Some(error),
+            Self::IdentityUnsupported | Self::CaRequired => None,
+        }
+    }
+}
+
+impl std::error::Error for Cause {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Connect(error) => Some(error),
+            Self::Http1(error) => Some(error),
+            Self::Http3(error) => Some(error),
+            Self::Deadline | Self::TooLarge => None,
+        }
+    }
+}

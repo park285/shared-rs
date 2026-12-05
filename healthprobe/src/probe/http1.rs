@@ -2,23 +2,20 @@ use std::mem::DropGuard;
 
 use bytes::Bytes;
 use http::header::HOST;
-use http::{HeaderValue, Method, Request, StatusCode};
+use http::uri::Authority;
+use http::{HeaderValue, Method, Request};
 use http_body_util::Empty;
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpStream;
 
-use super::{API_KEY, BODY_LIMIT, Cause, Error, Target, read_error, request_error};
+use super::{API_KEY, BODY_LIMIT, Cause, Error, Target, read_error, request_error, succeeded};
 
 fn request(target: &Target<'_>, key: Option<&HeaderValue>) -> Result<Request<Empty<Bytes>>, Error> {
     let path = target
         .uri
         .path_and_query()
         .map_or("/", |path| path.as_str());
-    let authority = target
-        .uri
-        .authority()
-        .map_or("", |authority| authority.as_str());
-    let host = authority.rsplit('@').next().unwrap_or(authority);
+    let host = target.uri.authority().map_or("", Authority::as_str);
     let mut builder = Request::builder()
         .method(Method::GET)
         .uri(path)
@@ -29,10 +26,7 @@ fn request(target: &Target<'_>, key: Option<&HeaderValue>) -> Result<Request<Emp
     builder.body(Empty::new()).map_err(Error::Build)
 }
 
-pub async fn get(
-    target: &Target<'_>,
-    key: Option<&HeaderValue>,
-) -> Result<(StatusCode, Bytes), Error> {
+pub async fn get(target: &Target<'_>, key: Option<&HeaderValue>) -> Result<Bytes, Error> {
     let message = request(target, key)?;
     let failed = |error| request_error(target, Cause::Http1(error));
     let stream = TcpStream::connect((target.host.as_str(), target.port))
@@ -49,8 +43,8 @@ pub async fn get(
     );
     let response = sender.send_request(message).await.map_err(failed)?;
     let (parts, body) = response.into_parts();
-    let bytes = httputil::read_limited(body, BODY_LIMIT)
+    succeeded(target, parts.status)?;
+    httputil::read_limited(body, BODY_LIMIT)
         .await
-        .map_err(|error| read_error(target, error, Cause::Http1))?;
-    Ok((parts.status, bytes))
+        .map_err(|error| read_error(target, error, Cause::Http1))
 }

@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod tests;
 
+use std::fmt;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
@@ -10,7 +11,10 @@ use std::time::Duration;
 use bytes::Bytes;
 use tokio::sync::watch;
 
-use crate::connection::{ClientConfig, Connection, Response, client_endpoint, establish, start};
+use crate::connection::{
+    ClientConfig, Connection, Response, client_endpoint, establish, handshake_deadline, start,
+    within,
+};
 use crate::error::{Error, Kind};
 
 pub type GuardError = Box<dyn std::error::Error + Send + Sync>;
@@ -46,6 +50,19 @@ pub struct ClientOptions {
     pub handshake_timeout: Option<Duration>,
 }
 
+impl fmt::Debug for ClientOptions {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ClientOptions")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("server_name", &self.server_name)
+            .field("guard", &self.guard.is_some())
+            .field("handshake_timeout", &self.handshake_timeout)
+            .finish()
+    }
+}
+
 pub struct Client {
     config: ClientConfig,
     options: ClientOptions,
@@ -55,17 +72,18 @@ pub struct Client {
     closed: watch::Sender<bool>,
 }
 
-fn closed() -> Error {
-    Error::new(Kind::Closed, "h3 client closed")
+impl fmt::Debug for Client {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Client")
+            .field("options", &self.options)
+            .field("closed", &*self.closed.borrow())
+            .finish_non_exhaustive()
+    }
 }
 
-fn copy(request: &http::Request<()>) -> http::Request<()> {
-    let mut copied = http::Request::new(());
-    *copied.method_mut() = request.method().clone();
-    *copied.uri_mut() = request.uri().clone();
-    *copied.version_mut() = request.version();
-    *copied.headers_mut() = request.headers().clone();
-    copied
+fn closed() -> Error {
+    Error::new(Kind::Closed, "h3 client closed")
 }
 
 impl Client {
@@ -117,7 +135,8 @@ impl Client {
     }
 
     async fn dial(&self) -> Result<Connection, Error> {
-        let address = self.address().await?;
+        let deadline = handshake_deadline(self.options.handshake_timeout);
+        let address = within(deadline, self.address()).await?;
         let server_name = self
             .options
             .server_name
@@ -130,7 +149,7 @@ impl Client {
             }
             Error::wrapped(Kind::Failed, error)
         })?;
-        establish(endpoint, connecting, self.options.handshake_timeout).await
+        establish(endpoint, connecting, deadline).await
     }
 
     fn cache(&self) -> std::sync::MutexGuard<'_, Option<Arc<Connection>>> {
@@ -188,11 +207,11 @@ impl Client {
         body: &[Bytes],
     ) -> Result<Response, Error> {
         let connection = self.connection().await?;
-        match Arc::clone(&connection).send(copy(request), body).await {
+        match Arc::clone(&connection).send(request.clone(), body).await {
             Err(error) if error.kind() == Kind::Unprocessed => {
                 self.forget(&connection);
                 let fresh = self.connection().await?;
-                fresh.send(copy(request), body).await
+                fresh.send(request.clone(), body).await
             }
             outcome => outcome,
         }

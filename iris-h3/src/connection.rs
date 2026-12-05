@@ -1,3 +1,4 @@
+use std::fmt;
 use std::mem::DropGuard;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
@@ -11,6 +12,7 @@ use h3::error::{Code, StreamError};
 use http_body::{Body, Frame};
 use quinn::crypto::rustls::{HandshakeData, QuicClientConfig};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use crate::error::{Error, Kind, Source};
 use crate::roots::Roots;
@@ -52,6 +54,14 @@ impl QuicSettings {
 #[derive(Clone)]
 pub struct ClientConfig(quinn::ClientConfig);
 
+impl fmt::Debug for ClientConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ClientConfig")
+            .finish_non_exhaustive()
+    }
+}
+
 fn config_error(error: impl Into<Source>) -> Error {
     Error::wrapped(Kind::Config, error)
 }
@@ -89,6 +99,15 @@ pub struct Connection {
 impl Drop for Connection {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+impl fmt::Debug for Connection {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Connection")
+            .field("remote", &self.quic.remote_address())
+            .finish_non_exhaustive()
     }
 }
 
@@ -141,9 +160,26 @@ pub async fn connect(
     server_name: &str,
     handshake_timeout: Option<Duration>,
 ) -> Result<Connection, Error> {
+    let deadline = handshake_deadline(handshake_timeout);
     let endpoint = client_endpoint(address)?;
     let connecting = start(&endpoint, config, address, server_name).map_err(failed)?;
-    establish(endpoint, connecting, handshake_timeout).await
+    establish(endpoint, connecting, deadline).await
+}
+
+pub fn handshake_deadline(limit: Option<Duration>) -> Option<Instant> {
+    limit.and_then(|limit| Instant::now().checked_add(limit))
+}
+
+pub async fn within<T>(
+    deadline: Option<Instant>,
+    work: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    match deadline {
+        Some(deadline) => tokio::time::timeout_at(deadline, work)
+            .await
+            .map_err(|_| Error::new(Kind::TimedOut, "timeout: no recent network activity"))?,
+        None => work.await,
+    }
 }
 
 pub fn start(
@@ -158,19 +194,17 @@ pub fn start(
 pub async fn establish(
     endpoint: quinn::Endpoint,
     connecting: quinn::Connecting,
-    handshake_timeout: Option<Duration>,
+    deadline: Option<Instant>,
 ) -> Result<Connection, Error> {
-    let handshake = match handshake_timeout {
-        Some(limit) => tokio::time::timeout(limit, connecting)
+    let (quic, mut driver, sender) = within(deadline, async {
+        let quic = connecting.await.map_err(|error| connection_error(&error))?;
+        negotiated_h3(&quic)?;
+        let (driver, sender) = h3::client::new(h3_quinn::Connection::new(quic.clone()))
             .await
-            .map_err(|_| Error::new(Kind::TimedOut, "timeout: no recent network activity"))?,
-        None => connecting.await,
-    };
-    let quic = handshake.map_err(|error| connection_error(&error))?;
-    negotiated_h3(&quic)?;
-    let (mut driver, sender) = h3::client::new(h3_quinn::Connection::new(quic.clone()))
-        .await
-        .map_err(failed)?;
+            .map_err(failed)?;
+        Ok((quic, driver, sender))
+    })
+    .await?;
     let ended = Arc::new(AtomicBool::new(false));
     let task = tokio::spawn({
         let ended = Arc::clone(&ended);
@@ -188,6 +222,7 @@ pub async fn establish(
     })
 }
 
+#[derive(Debug)]
 pub struct Response {
     pub head: http::response::Parts,
     pub body: RecvBody,
@@ -196,6 +231,12 @@ pub struct Response {
 pub struct RecvBody {
     stream: h3::client::RequestStream<h3_quinn::BidiStream<Bytes>, Bytes>,
     _connection: Arc<Connection>,
+}
+
+impl fmt::Debug for RecvBody {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("RecvBody").finish_non_exhaustive()
+    }
 }
 
 impl RecvBody {

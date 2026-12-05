@@ -10,7 +10,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use bytes::Bytes;
 use envutil::{Env, Error as EnvError};
-use http::{HeaderName, HeaderValue, Uri};
+use http::uri::PathAndQuery;
+use http::{HeaderName, HeaderValue, StatusCode, Uri};
 use httputil::ReadError;
 use iris_h3::{Client, ClientConfig};
 use tokio::sync::OnceCell;
@@ -78,6 +79,7 @@ fn parse(raw: &str) -> Result<Target<'_>, UrlError> {
         Some("https") => true,
         other => return Err(UrlError::Scheme(other.unwrap_or_default().to_owned())),
     };
+    let uri = without_userinfo(uri)?;
     let host = uri
         .host()
         .filter(|host| !host.is_empty())
@@ -92,6 +94,30 @@ fn parse(raw: &str) -> Result<Target<'_>, UrlError> {
         port: uri.port_u16().unwrap_or(default_port),
         https,
         uri,
+    })
+}
+
+fn without_userinfo(uri: Uri) -> Result<Uri, UrlError> {
+    let Some((_, host)) = uri
+        .authority()
+        .and_then(|authority| authority.as_str().rsplit_once('@'))
+    else {
+        return Ok(uri);
+    };
+    let path = uri.path_and_query().map_or("/", PathAndQuery::as_str);
+    let scheme = uri.scheme_str().unwrap_or_default();
+    format!("{scheme}://{host}{path}")
+        .parse()
+        .map_err(UrlError::Parse)
+}
+
+fn succeeded(target: &Target<'_>, status: StatusCode) -> Result<(), Error> {
+    if status.is_success() {
+        return Ok(());
+    }
+    Err(Error::Status {
+        target: target.raw.to_owned(),
+        status,
     })
 }
 
@@ -135,14 +161,7 @@ pub async fn fetch(
             http1::get(&target, key).await
         }
     };
-    let (status, body) = tokio::time::timeout_at(deadline, exchange)
+    tokio::time::timeout_at(deadline, exchange)
         .await
-        .map_err(|_| request_error(&target, Cause::Deadline))??;
-    if !status.is_success() {
-        return Err(Error::Status {
-            target: raw.to_owned(),
-            status,
-        });
-    }
-    Ok(body)
+        .map_err(|_| request_error(&target, Cause::Deadline))?
 }

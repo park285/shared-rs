@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
-use http::{HeaderValue, Method, Request, StatusCode};
+use http::{HeaderValue, Method, Request};
 use iris_h3::{Client, ClientConfig, ClientOptions, QuicSettings};
 
 use super::{
     API_KEY, BODY_LIMIT, Cause, ClientError, Error, Settings, Target, read_error, request_error,
+    succeeded,
 };
 
 async fn config(settings: &Settings) -> Result<ClientConfig, ClientError> {
@@ -28,7 +29,7 @@ pub async fn get(
     target: &Target<'_>,
     key: Option<&HeaderValue>,
     settings: &Settings,
-) -> Result<(StatusCode, Bytes), Error> {
+) -> Result<Bytes, Error> {
     let config = config(settings).await.map_err(Error::Client)?;
     let client = Arc::new(Client::new(
         config,
@@ -48,7 +49,7 @@ async fn exchange(
     client: &Client,
     target: &Target<'_>,
     key: Option<&HeaderValue>,
-) -> Result<(StatusCode, Bytes), Error> {
+) -> Result<Bytes, Error> {
     let mut message = Request::new(());
     *message.method_mut() = Method::GET;
     *message.uri_mut() = target.uri.clone();
@@ -59,8 +60,8 @@ async fn exchange(
         .send(&message, &[])
         .await
         .map_err(|error| request_error(target, Cause::Http3(error)))?;
-    let bytes = httputil::read_limited(response.body, BODY_LIMIT)
+    succeeded(target, response.head.status)?;
+    httputil::read_limited(response.body, BODY_LIMIT)
         .await
-        .map_err(|error| read_error(target, error, Cause::Http3))?;
-    Ok((response.head.status, bytes))
+        .map_err(|error| read_error(target, error, Cause::Http3))
 }

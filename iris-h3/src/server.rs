@@ -6,6 +6,7 @@ mod tests;
 use std::future::Future;
 use std::mem::DropGuard;
 use std::net::SocketAddr;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,12 +29,15 @@ const ALPN_H3: &[u8] = b"h3";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_FIELD_SECTION_SIZE: u64 = 1 << 20;
 
+#[derive(Debug)]
 pub struct ServerOptions {
     pub address: SocketAddr,
     pub cert_file: PathBuf,
     pub key_file: PathBuf,
     pub reload_interval: Duration,
+    pub header_read_timeout: Duration,
     pub body_read_timeout: Option<Duration>,
+    pub max_connections: Option<NonZeroUsize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,7 +50,22 @@ pub struct Server {
     endpoint: quinn::Endpoint,
     certificates: Arc<Certificates>,
     reload_interval: Duration,
+    header_read_timeout: Duration,
     body_read_timeout: Option<Duration>,
+    max_connections: Option<NonZeroUsize>,
+}
+
+impl std::fmt::Debug for Server {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Server")
+            .field("local", &self.endpoint.local_addr().ok())
+            .field("reload_interval", &self.reload_interval)
+            .field("header_read_timeout", &self.header_read_timeout)
+            .field("body_read_timeout", &self.body_read_timeout)
+            .field("max_connections", &self.max_connections)
+            .finish_non_exhaustive()
+    }
 }
 
 fn config_error(
@@ -79,23 +98,25 @@ fn joined(result: Result<(), JoinError>, task: &str) {
     }
 }
 
+fn validate(options: &ServerOptions) -> Result<(), Error> {
+    let refused = if options.reload_interval.is_zero() {
+        "h3 certificate reload interval must be positive"
+    } else if options.header_read_timeout.is_zero() {
+        "h3 header read timeout must be positive"
+    } else if options
+        .body_read_timeout
+        .is_some_and(|limit| limit.is_zero())
+    {
+        "h3 body read timeout must be positive; use None to disable it"
+    } else {
+        return Ok(());
+    };
+    Err(Error::new(Kind::Config, refused))
+}
+
 impl Server {
     pub fn bind(options: &ServerOptions) -> Result<Self, Error> {
-        if options.reload_interval.is_zero() {
-            return Err(Error::new(
-                Kind::Config,
-                "h3 certificate reload interval must be positive",
-            ));
-        }
-        if options
-            .body_read_timeout
-            .is_some_and(|limit| limit.is_zero())
-        {
-            return Err(Error::new(
-                Kind::Config,
-                "h3 body read timeout must be positive; use None to disable it",
-            ));
-        }
+        validate(options)?;
         let certificates = Arc::new(Certificates::load(&options.cert_file, &options.key_file)?);
         let config = server_config(Arc::clone(&certificates))?;
         let endpoint = quinn::Endpoint::server(config, options.address)
@@ -104,7 +125,9 @@ impl Server {
             endpoint,
             certificates,
             reload_interval: options.reload_interval,
+            header_read_timeout: options.header_read_timeout,
             body_read_timeout: options.body_read_timeout,
+            max_connections: options.max_connections,
         })
     }
 
@@ -129,7 +152,9 @@ impl Server {
         let pending = Arc::new(Pending::default());
         let serving = Serving {
             handler: Arc::new(handler),
+            header_read_timeout: self.header_read_timeout,
             body_read_timeout: self.body_read_timeout,
+            max_connections: self.max_connections,
             pending: Arc::clone(&pending),
         };
         let mut connections = JoinSet::new();
@@ -139,7 +164,7 @@ impl Server {
                 deadline = &mut shutdown => break deadline,
                 incoming = self.endpoint.accept() => {
                     let Some(incoming) = incoming else { break Instant::now() };
-                    connections.spawn(serving.clone().connection(incoming, closed.clone()));
+                    serving.admit(incoming, &mut connections, &closed);
                 }
                 Some(result) = connections.join_next(), if !connections.is_empty() => {
                     joined(result, "connection");
@@ -191,7 +216,9 @@ impl Server {
 
 struct Serving<F> {
     handler: Arc<F>,
+    header_read_timeout: Duration,
     body_read_timeout: Option<Duration>,
+    max_connections: Option<NonZeroUsize>,
     pending: Arc<Pending>,
 }
 
@@ -199,7 +226,9 @@ impl<F> Clone for Serving<F> {
     fn clone(&self) -> Self {
         Self {
             handler: Arc::clone(&self.handler),
+            header_read_timeout: self.header_read_timeout,
             body_read_timeout: self.body_read_timeout,
+            max_connections: self.max_connections,
             pending: Arc::clone(&self.pending),
         }
     }
@@ -290,6 +319,22 @@ where
     F: Fn(http::Request<RequestBody>) -> R + Send + Sync + 'static,
     R: Future<Output = http::Response<Bytes>> + Send + 'static,
 {
+    fn admit(
+        &self,
+        incoming: quinn::Incoming,
+        connections: &mut JoinSet<()>,
+        closed: &watch::Receiver<()>,
+    ) {
+        if self
+            .max_connections
+            .is_some_and(|limit| connections.len() >= limit.get())
+        {
+            incoming.refuse();
+            return;
+        }
+        connections.spawn(self.clone().connection(incoming, closed.clone()));
+    }
+
     async fn connection(self, incoming: quinn::Incoming, mut closed: watch::Receiver<()>) {
         let deliveries = Deliveries::new(Arc::clone(&self.pending));
         let Some(connection) = accept(incoming, &mut closed, deliveries.clone()).await else {
@@ -322,7 +367,8 @@ where
     }
 
     async fn request(self, resolver: Resolver, admitted: quic::Held) {
-        let Ok((head, stream)) = resolver.resolve_request().await else {
+        let resolving = tokio::time::timeout(self.header_read_timeout, resolver.resolve_request());
+        let Ok(Ok((head, stream))) = resolving.await else {
             return;
         };
         let (mut sender, receiver) = stream.split();

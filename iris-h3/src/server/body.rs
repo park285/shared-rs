@@ -1,3 +1,4 @@
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -17,6 +18,19 @@ pub struct RequestBody {
     stream: Stream,
     deadline: Option<Pin<Box<Sleep>>>,
     done: bool,
+}
+
+impl fmt::Debug for RequestBody {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RequestBody")
+            .field(
+                "deadline",
+                &self.deadline.as_ref().map(|sleep| sleep.deadline()),
+            )
+            .field("done", &self.done)
+            .finish_non_exhaustive()
+    }
 }
 
 impl RequestBody {
