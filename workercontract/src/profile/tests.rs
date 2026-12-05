@@ -227,3 +227,31 @@ fn source_is_observed_but_never_loaded() {
     let valid = valid_profile_path().to_string_lossy().into_owned();
     assert!(load_profile_from(CHATBOT, &lookup(Some(&invalid), Some(&valid))).is_err());
 }
+
+#[test]
+fn load_failures_keep_their_wording() {
+    let path = valid_profile_path().to_string_lossy().into_owned();
+    let dir = TempDir::new().unwrap();
+    let newer =
+        valid_profile_text().replacen("\"contract_version\": 1", "\"contract_version\": 2", 1);
+    let failures = [
+        load_profile_from(CHATBOT, &lookup(None, None)),
+        load_profile_from(CHATBOT, &lookup(Some(&format!(" {path}")), None)),
+        load_profile_from(CHATBOT, &lookup(Some(&path), Some(" "))),
+        load_profile_file("/nonexistent/profile.json", CHATBOT),
+        load_profile_file(write_file(&dir, "empty.json", ""), CHATBOT),
+        load_profile_file(write_file(&dir, "newer.json", newer), CHATBOT),
+    ]
+    .map(|result| result.err().unwrap().to_string());
+    assert_eq!(
+        failures,
+        [
+            "workercontract: STACK_WORKER_PROFILE_FILE is required",
+            "workercontract: STACK_WORKER_PROFILE_FILE must not contain surrounding whitespace",
+            "workercontract: STACK_WORKER_PROFILE_SOURCE_FILE must be non-empty without surrounding whitespace",
+            "workercontract: worker profile: profile_file_missing",
+            "workercontract: worker profile: invalid file content",
+            "workercontract: worker profile: contract_version: got 2, want 1",
+        ]
+    );
+}

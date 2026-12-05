@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use serde_json::json;
 use tempfile::TempDir;
@@ -33,8 +33,8 @@ pub fn valid_profile_text() -> String {
     fs::read_to_string(valid_profile_path()).unwrap()
 }
 
-pub fn at(millis: u64) -> SystemTime {
-    UNIX_EPOCH + Duration::from_millis(millis)
+pub fn at(millis: i64) -> SystemTime {
+    crate::epoch_time(millis).expect("representable time")
 }
 
 pub fn write_file(dir: &TempDir, name: &str, contents: impl AsRef<[u8]>) -> PathBuf {

@@ -4,7 +4,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use envutil::Env;
 use http::{HeaderValue, StatusCode};
-use iris_h3::{RequestBody, Server, ServerOptions};
+use iris_h3::{Drained, RequestBody, Server, ServerOptions};
 use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -217,7 +217,7 @@ async fn https_needs_a_ca_file_and_no_client_identity() {
 struct H3 {
     address: SocketAddr,
     stop: oneshot::Sender<()>,
-    serving: JoinHandle<()>,
+    serving: JoinHandle<Drained>,
     certificate: std::path::PathBuf,
     _directory: tempfile::TempDir,
 }
@@ -255,13 +255,13 @@ fn serve_h3(name: &str) -> H3 {
         key_file,
         reload_interval: iris_h3::DEFAULT_RELOAD_INTERVAL,
         body_read_timeout: None,
-        drain_timeout: Duration::from_secs(1),
     })
     .expect("bind");
     let address = server.local_addr().expect("address");
     let (stop, stopped) = oneshot::channel();
     let serving = tokio::spawn(server.serve(ready, async move {
         let _ = stopped.await;
+        Instant::now() + Duration::from_secs(1)
     }));
     H3 {
         address,
@@ -294,7 +294,7 @@ async fn https_trusts_the_certificate_named_by_the_ca_file_under_a_server_name()
         .to_string();
     assert_eq!(error, format!("{target} status: 401"));
     let _ = server.stop.send(());
-    server.serving.await.expect("serve");
+    assert_eq!(server.serving.await.expect("serve"), Drained::Complete);
 }
 
 #[test]

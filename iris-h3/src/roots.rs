@@ -8,7 +8,7 @@ use rustls::RootCertStore;
 use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::{PemObject, SectionKind};
 
-use crate::error::{Error, Kind};
+use crate::error::{Error, Kind, Source};
 
 const BEGIN: &[u8] = b"-----BEGIN CERTIFICATE-----";
 const END: &[u8] = b"-----END CERTIFICATE-----";
@@ -26,8 +26,16 @@ fn trim_space(bytes: &[u8]) -> &[u8] {
     &bytes[start..end]
 }
 
-fn invalid(reason: impl std::fmt::Display) -> Error {
+fn invalid(reason: &str) -> Error {
     Error::new(Kind::Config, format!("parse H3 CA cert file: {reason}"))
+}
+
+fn caused(reason: &str, error: impl Into<Source>) -> Error {
+    Error::caused(
+        Kind::Config,
+        &format!("parse H3 CA cert file: {reason}"),
+        error,
+    )
 }
 
 #[derive(Debug)]
@@ -37,6 +45,18 @@ pub struct Roots {
 }
 
 impl Roots {
+    pub fn from_der(certificates: Vec<CertificateDer<'static>>) -> Result<Self, Error> {
+        if certificates.is_empty() {
+            return Err(Error::new(Kind::Config, "no CA certificate"));
+        }
+        let store = store(&certificates)
+            .map_err(|error| Error::caused(Kind::Config, "invalid CA certificate", error))?;
+        Ok(Self {
+            store: Arc::new(store),
+            certificates,
+        })
+    }
+
     pub fn len(&self) -> usize {
         self.store.len()
     }
@@ -53,6 +73,14 @@ impl From<Arc<RootCertStore>> for Roots {
             certificates: Vec::new(),
         }
     }
+}
+
+fn store(certificates: &[CertificateDer<'static>]) -> Result<RootCertStore, rustls::Error> {
+    let mut store = RootCertStore::empty();
+    for certificate in certificates {
+        store.add(certificate.clone())?;
+    }
+    Ok(store)
 }
 
 struct Framed {
@@ -95,28 +123,23 @@ pub fn load_roots(path: &Path) -> Result<Roots, Error> {
 
 pub fn parse_roots(pem_bytes: &[u8]) -> Result<Roots, Error> {
     let framed = frame(pem_bytes)?;
-    let mut roots = RootCertStore::empty();
     let mut certificates = Vec::with_capacity(framed.blocks);
     for section in <(SectionKind, Vec<u8>)>::pem_slice_iter(&framed.text) {
-        let (kind, der) =
-            section.map_err(|error| invalid(format!("malformed PEM block: {error}")))?;
+        let (kind, der) = section.map_err(|error| caused("malformed PEM block", error))?;
         if kind != SectionKind::Certificate {
             return Err(invalid("unexpected PEM block"));
         }
-        let certificate = CertificateDer::from(der);
-        roots
-            .add(certificate.clone())
-            .map_err(|error| invalid(format!("invalid certificate: {error}")))?;
-        certificates.push(certificate);
+        certificates.push(CertificateDer::from(der));
     }
+    let store = store(&certificates).map_err(|error| caused("invalid certificate", error))?;
     if certificates.len() != framed.blocks {
         return Err(invalid("malformed PEM block"));
     }
-    if roots.is_empty() {
+    if store.is_empty() {
         return Err(invalid("no PEM certificate"));
     }
     Ok(Roots {
-        store: Arc::new(roots),
+        store: Arc::new(store),
         certificates,
     })
 }

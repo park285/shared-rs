@@ -10,13 +10,13 @@ use rustls::sign::CertifiedKey;
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 
-use crate::error::{Error, Kind};
+use crate::error::{Error, Kind, Source};
 use crate::pemfile;
 
 pub const DEFAULT_RELOAD_INTERVAL: Duration = Duration::from_secs(30);
 
-fn invalid(context: &str, error: impl std::fmt::Display) -> Error {
-    Error::new(Kind::Config, format!("{context}: {error}"))
+fn invalid(context: &str, error: impl Into<Source>) -> Error {
+    Error::caused(Kind::Config, context, error)
 }
 
 fn certified_key(cert_file: &Path, key_file: &Path) -> Result<CertifiedKey, Error> {
@@ -32,7 +32,7 @@ fn certified_key(cert_file: &Path, key_file: &Path) -> Result<CertifiedKey, Erro
         return Err(invalid("parse h3 certificate pair", "no certificate"));
     }
     let key = PrivateKeyDer::from_pem_slice(&key_pem).map_err(parse)?;
-    let provider = rustls::crypto::ring::default_provider();
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
     let certified = CertifiedKey::from_der(chain, key, &provider)
         .map_err(|error| invalid("parse h3 certificate pair", error))?;
     certified

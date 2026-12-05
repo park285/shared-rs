@@ -4,12 +4,17 @@ mod http3;
 #[cfg(test)]
 mod tests;
 
+use std::mem;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use bytes::Bytes;
 use envutil::{Env, Error as EnvError};
 use http::{HeaderName, HeaderValue, Uri};
 use httputil::ReadError;
+use iris_h3::{Client, ClientConfig};
+use tokio::sync::OnceCell;
+use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 pub use error::{Cause, ClientError, Error, UrlError};
@@ -25,6 +30,8 @@ pub struct Settings {
     ca_file: Option<PathBuf>,
     server_name: Option<String>,
     client_identity: bool,
+    h3: OnceCell<ClientConfig>,
+    opened: Mutex<Vec<Arc<Client>>>,
 }
 
 impl Settings {
@@ -34,7 +41,25 @@ impl Settings {
             server_name: env.get(SERVER_NAME_ENV)?,
             client_identity: env.get(CLIENT_CERT_FILE_ENV)?.is_some()
                 || env.get(CLIENT_KEY_FILE_ENV)?.is_some(),
+            h3: OnceCell::new(),
+            opened: Mutex::default(),
         })
+    }
+
+    fn opened(&self, client: Arc<Client>) {
+        self.opened
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(client);
+    }
+
+    pub async fn close(&self) {
+        let opened = mem::take(&mut *self.opened.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut closing = JoinSet::new();
+        for client in opened {
+            closing.spawn(async move { client.close().await });
+        }
+        while closing.join_next().await.is_some() {}
     }
 }
 

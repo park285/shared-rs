@@ -1,6 +1,7 @@
 mod checker;
 mod counters;
 mod diagnostics;
+mod error;
 mod exact;
 mod metrics;
 mod profile;
@@ -12,10 +13,9 @@ mod shape;
 mod tests;
 mod tracker;
 
-use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ring::digest::{SHA256, digest};
+use aws_lc_rs::digest::{SHA256, digest};
 
 pub use checker::{PROFILE_FILE_CHECK_INTERVAL, ProfileFileChecker, ProfileFileStatus};
 pub use counters::{
@@ -26,6 +26,7 @@ pub use diagnostics::{
     DiagnosticsEnvelope, ExecutorDiagnostics, ProfileDiagnostics, QueueDiagnostics,
     WorkerDiagnostics,
 };
+pub use error::{Error, RegistrationProblem, SettingsProblem};
 pub use metrics::{Labels, MetricFamily, MetricSample, MetricType, MetricValue, write_prometheus};
 pub use profile::{
     CapacityMode, CapacityPolicy, DurationMode, DurationPolicy, ExecutorProfile, Identity,
@@ -43,7 +44,7 @@ pub use sampler::{
 };
 pub use settings::Settings;
 pub use shape::{WorkerShape, shape_problems};
-pub use tracker::{AttemptId, ExecutorSnapshot, ExecutorTracker};
+pub use tracker::{Attempt, ExecutorSnapshot, ExecutorTracker, Workers};
 
 pub const CONTRACT_VERSION: u32 = 1;
 pub const MAX_PROFILE_BYTES: usize = 64 * 1024;
@@ -51,25 +52,13 @@ pub const MAX_CONFIGURED_WORKERS: usize = 4096;
 pub const MAX_QUEUE_CAPACITY_ITEMS: usize = 1_048_576;
 pub const MAX_FIXED_DURATION_MS: u64 = 86_400_000;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Error(String);
-
-impl Error {
-    fn new(message: impl Into<String>) -> Self {
-        Self(message.into())
+fn epoch_time(millis: i64) -> Option<SystemTime> {
+    let offset = Duration::from_millis(millis.unsigned_abs());
+    if millis < 0 {
+        UNIX_EPOCH.checked_sub(offset)
+    } else {
+        UNIX_EPOCH.checked_add(offset)
     }
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Error {}
-
-fn epoch_ms(time: SystemTime) -> u64 {
-    time.duration_since(UNIX_EPOCH).map_or(0, millis)
 }
 
 fn millis(duration: Duration) -> u64 {

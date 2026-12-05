@@ -104,3 +104,15 @@ async fn trailers_are_skipped_and_body_errors_are_kept() {
     );
     assert_eq!(read, (Some(Bytes::from_static(b"ok")), true));
 }
+
+#[tokio::test]
+async fn a_single_chunk_is_returned_without_copying() {
+    let chunk = Bytes::from(vec![7u8; 4096]);
+    let body = Frames::new([
+        Ok(Frame::data(Bytes::new())),
+        Ok(Frame::data(chunk.clone())),
+        Ok(Frame::trailers(http::HeaderMap::new())),
+    ]);
+    let read = read_limited(body, 4096).await.expect("read");
+    assert_eq!((read.as_ptr(), read.len()), (chunk.as_ptr(), chunk.len()));
+}

@@ -2,24 +2,65 @@
 
 ## 미출시
 
+- TLS 암호 공급자를 ring에서 aws-lc-rs로 바꾸고 rustls를 0.23.48로 올림. `iris-h3` 서버·클라이언트와 `healthprobe`의 키 교환이 하이브리드 양자내성 `X25519MLKEM768`을 먼저 쓰고, 지원하지 않는 상대와는 P-384·X25519·P-256으로 연결함. rustls 0.23.48이 ring 공급자를 deprecated로 바꾼 데 따른 전환이며, `httputil`·`workercontract`·`sqlitedb`의 SHA-256도 aws-lc-rs로 옮겨 빌드 대상 의존성 그래프에서 ring을 없앰(`Cargo.lock`에는 `quinn-proto`의 wasm 전용 의존성으로만 남음). 인증서 서명 알고리즘은 바뀌지 않음.
+- `envutil`에 Go `Int64E`에 해당하는 `Env::int64`를 더함. 값은 `Env::int`와 같은 i64이고, 오류 문구가 Go처럼 `envutil: invalid int64 env KEY (...)`로 나옴.
+- `logging` 크레이트를 추가함. hololive-bot·chat-bot-go-kakao의 로거 사본을 합치고, 서비스별 프라이버시 키와 점 구분 그룹은 `Policy`로 받음.
+  파일 쓰기와 회전을 전용 스레드로 옮김. 로그를 남기는 스레드는 대기열(256줄)이 찼을 때만 기다리고 줄을 버리지 않음. `Guard` drop은 시간 상한 없이 대기열을 모두 쓴 뒤 돌아옴.
+  점 구분 필드는 구간 하나라도 가릴 키이면 가림. 오류 문구는 Go처럼 원인을 이어 붙임. 새 의존성은 tracing-subscriber 0.3.23, regex 1.13.2, flate2 1.1.11.
+- `jsonv`가 깊이와 수 범위 정책을 `Syntax`로 받고, 같은 검사를 하면서 값을 호출자의 `Visit`에 넘기는 `Syntax::parse`를 공개함.
+  `validate`의 판정과 속도는 그대로이며, UTF-8 확인과 검사를 한 번에 하는 `validate_bytes`를 더함. 문법 판정을 Go 1.27.4 `jsontext` 기록 3,222건으로 고정함.
+- `gotext` 크레이트를 추가함. Go `Duration.String`·`ParseDuration`, `FormatFloat('g', -1)`, `encoding/json` 실수 표기를 한곳에 두고 Go 1.27.4 기준 기록 13,218건으로 고정함.
+  `workercontract`·`sqlitedb`에 따로 있던 Go `Time.UnixMilli` 변환도 `gotext::time::unix_milli` 하나로 합침.
+  hololive-bot·chat-bot-go-kakao의 사본을 대신함. JSON 실수 표기는 동률 판정용 767자리 정확 전개 없이 Go와 같은 글자를 내고, `-0.0`은 Go `encoding/json`·`log/slog`처럼 `-0`으로 씀.
+- `envutil::Error`·`workercontract::Error`를 문자열 래퍼에서 원인별 열거형으로 바꿈. 표시 문구는 그대로이며, 바꾸기 전 문구를 시험으로 고정함.
+  envutil dotenv는 정규 파일만 읽어 FIFO 경로에서 멈추지 않음. `httputil::read_limited`는 한 조각 본문을 복사하지 않고 돌려주고, 여러 조각일 때 버퍼를 한도 안에서 미리 잡음.
+- `workercontract::write_prometheus`가 샘플마다 라벨 문자열과 이스케이프 사본을 만들지 않고 바로 씀(작업자 5개 스크레이프 143→84 µs, 출력 동일).
+- `kakaoformat::is_open_chat`을 지움. Iris 웹훅의 방 종류 판별이라 `iris_client::webhook::is_open_chat`으로 옮김.
+- `kakaoformat::render`가 `\r`이 없으면 단독 CR 처리용, `[`가 없으면 작업 목록용 마크다운 파싱을 건너뜀(Go 기준 출력 6,679건 동일,
+  한 줄 평문 2.49→1.86 µs, 일반 메시지 9.3→6.9 µs). 겹치는 구분자 편집이 원문 조각을 두 번 내던 경로를 막고, 표 연속 줄 처리에서 빈 줄 목록을 인덱싱하지 않음.
+- `iris_h3::Client`가 연결 캐시 잠금을 쥔 채 이름 조회·dial guard·handshake를 하지 않음. 동시에 연결이 필요해진 요청은 dial을 차례로 기다려 앞선 dial이 성공하면 그 연결을 함께 쓰고,
+  `close`는 진행 중인 dial을 기다리지 않고 끊으며, 닫은 뒤의 `send`는 다시 연결하지 않고 `Kind::Closed`로 실패함. 재연결은 주소 패밀리별
+  `quinn::Endpoint`를 다시 쓰되 멈춘 endpoint는 버리고 다음 dial에서 새로 만들며, h3 드라이버가 끝난 연결은 닫힌 것으로 봄. `Roots::from_der`와 `Verifier`를 공개함.
+  서버의 handshake 실패 로그를 warn에서 debug로 낮춰, 원격 상대가 버린 handshake마다 경고 줄이 쌓이지 않게 함.
+- `sqlitedb` 쓰기 기한 처리. 기한 때문에 중단된 문장을 닫힘이 오류로 돌려줘도 `Aborted` 대신 `Expired`로 알림. `COMMIT` 전에 busy timeout을
+  설정값으로 되돌려 기한 직전의 커밋이 잠금 대기로 `CommitUnknown`이 되지 않게 함. `BEGIN`의 손상·I/O 오류를 기한이 지났다는 이유로
+  `Error::Deadline`으로 가리지 않음. 커밋 훅·진행 처리기를 쓰기마다 다시 달지 않고 연결마다 한 번 닮. 쓰기 연결을 slot 잠금 밖에서 염.
+  닫힘이 성공한 뒤 busy timeout 복원이 실패하면 닫힘을 실행하지 않았다는 뜻의 `NotStarted` 대신 새 `WriteError::RolledBack`으로 알리고
+  쓰기 연결을 버림. `WriteError`를 빠짐없이 match하는 소비자는 갈래를 하나 더해야 함.
+  관문은 허가를 받은 대기자를 지울 때 대기열 전체를 다시 훑지 않음(대기자 2만 개를 비우는 시간 341~392 ms → 3.1~3.3 ms).
+  `tokio::select!`에 필요한 `macros` 기능을 선언해 `sqlitedb`만 단독으로 빌드해도 컴파일됨.
+- `workercontract::ExecutorTracker`가 수동 `end_attempt`·`stop_workers` 대신 drop될 때 해제되는 `Attempt`·`Workers` guard를 돌려줌.
+  추적기는 상태를 `Arc`로 나눠 갖는 복제 가능한 핸들이라 guard를 spawn한 작업으로 옮길 수 있음. 취소·패닉으로 끝난 시도가 실행 중 수에 남던 문제를 고침.
+- `retry` 크레이트를 지움. 스택의 어느 저장소도 의존하지 않았고, `max_interval`을 jitter가 넘기던 계산을 고칠 소비자가 없음.
+- `workercontract`·`sqlitedb`의 epoch 밀리초를 Go `UnixMilli`처럼 부호 있는 `i64`로 셈. 시계가 1970년 이전이면 0 대신 음수를 남김.
+  `workercontract`의 `checked_at_epoch_ms`·`observed_at_epoch_ms`·`file_checked_at_epoch_ms`·`last_success_at_epoch_ms`가 `i64`이고,
+  시각 지표는 `MetricValue::Timestamp`로 냄. `ProfileFileChecker::run`은 profile 파일을 블로킹 스레드에서 읽음.
+- healthprobe가 `https` TLS 설정을 실행마다 한 번만 블로킹 스레드에서 만들고, `https` 연결을 모든 확인이 끝난 뒤 닫음.
+  기한 초과로 끊긴 단일 확인(`--body`)이 CONNECTION_CLOSE 없이 끝나던 문제와, 닫기 대기(최대 100 ms)가 4초 확인 기한을 쓰던 문제를 고침.
+- `envutil::Env`의 Go식 기본값 인자를 걷어냄. `Env::string`을 지우고(`Env::get`을 씀), `Env::int`·`Env::bool`은 비었거나 없으면 `None`을 돌려줌.
+  기본값은 호출자가 `unwrap_or`로 정함.
+- `iris_h3::Server::serve`가 종료 기한을 `shutdown` future의 출력(`tokio::time::Instant`)으로 받고 `Drained`(완료, 또는 강제 종료와 남은 요청·응답 수)를
+  돌려줌. `ServerOptions::drain_timeout`을 지우고, 기한을 두 번 쓰던 종료 대기를 한 번으로 줄임. 종료 중 새 연결은 바로 거절하고 handshake 중인 연결은 끊음.
+  본문 읽기 기한이 지나거나 읽기가 실패하면 STOP_SENDING(`H3_REQUEST_CANCELLED`)을 보냄. 서버 스트림 어댑터를 직접 두어, handler가 읽기가 대기 중인
+  본문을 drop해도 h3-quinn `stop_sending`의 `unwrap` 패닉 없이 응답함. 종료 중 GOAWAY 뒤에 도착한 요청은 계속 `H3_REQUEST_REJECTED`로 거절함.
+  handshake 실패와 handler 패닉을 tracing으로 남김.
+- `iris_h3::Error`가 QUIC 연결·스트림, TLS·QUIC 설정, bind, CA·인증서 해석, 이름 조회, dial guard 오류의 원인을 `source()`로 돌려줌. 표시 문구는 그대로임.
 - 크레이트마다 `LICENSE`(저장소 루트 `LICENSE`를 가리키는 symlink)를 둠. Git 의존으로 받은 크레이트 디렉터리에 라이선스 원문이 없어 iris-console 릴리스의 제3자 라이선스 수집이 거절하던 문제를 고침.
 - HTTP/3 종료 정리. `iris_h3::Client::close`는 연결을 닫은 뒤 최대 100 ms 동안 endpoint가 비기를 기다려, 곧바로 끝나는 프로세스(healthprobe 등)도
-  CONNECTION_CLOSE를 보냄. `iris_h3::Server`는 종료 중 GOAWAY를 보낸 연결에 진행 중 요청이 없으면 1초 뒤 연결을 닫아, 닫지 않는 유휴 클라이언트가
-  `drain_timeout`까지 종료를 붙잡지 않음.
+  CONNECTION_CLOSE를 보냄. `iris_h3::Server`는 종료 중 진행 중 요청이 끝나고 보낸 응답을 상대가 모두 확인 응답한 연결을 바로 닫아, 닫지 않는
+  유휴 클라이언트가 종료를 붙잡지 않으면서도 느린 경로에서 큰 응답의 끝부분이 잘리지 않음.
 - Rust 규칙 점검 반영. `iris_h3::Error`가 원인 오류를 `source()`로 돌려줘 CA·인증서·키 파일 읽기 실패의 `io::Error`가 남음.
   `Env::get`을 더해 기본값 없이 `Option`으로 읽고, healthprobe가 빈 문자열을 "없음"으로 쓰지 않게 함. PEM 크기 상한은 `usize`로 비교함.
 - 구현 리뷰 반영. `jsonv::validate`는 serde_json과 같은 127단계까지만 중첩을 받고, f64로 유한하지 않은 정수(400자리 등)도 거부하며, 값 자리 문자열은 복사하지 않고 검사함.
   `iris_h3::load_roots`를 더하고 CA·서버 인증서·키 파일을 막히지 않게 열어 정규 파일만 1 MiB까지 읽으며, 인증서 재적재를 블로킹 스레드에서 함.
-  healthprobe는 환경 값을 `envutil::Env` 규칙(앞뒤 공백 제거, UTF-8 아니면 오류)으로 읽음. `retry::RetryPolicy::max_attempts`는 `NonZeroU32`이고
-  마지막 시도가 실패하면 `should_retry`를 부르지 않음.
+  healthprobe는 환경 값을 `envutil::Env` 규칙(앞뒤 공백 제거, UTF-8 아니면 오류)으로 읽음.
 - 공개 API에서 Go식 빈 값과 콜백 묶음을 걷어냄. `Env::string_or_secret_file`은 `Option<String>`, `iris_h3::ClientOptions::server_name`과
-  healthprobe 설정의 CA·서버 이름은 `Option<String>`을 씀. `retry`는 `RetryOptions` 대신 `RetryPolicy`와 `RetryHooks<E>`를 받음.
+  healthprobe 설정의 CA·서버 이름은 `Option<String>`을 씀.
   `workercontract`는 `queue_backend`·`queue_scope` 대신 `QueueTarget`을, `load_profile_from`은 `ProfileLookup` 대신 `&envutil::Env`를 받음.
   `sqlitedb::Migration`은 `Cow<'static, str>`을 담고 `const fn from_static`을 더함.
 - `jsonv`를 `validate`만 남기고 JavaScript 속성 순서를 따르는 값 모델, `must_marshal`·`to_vec`·`format_float`, 문자열 도우미를 지움.
   `validate`는 유한하지 않은 수도 거부함.
 - `iris_h3::Client::close`가 응답 본문이 쥔 연결도 바로 닫음.
-- `retry`가 `max_delay`에 닿은 뒤에도 jitter를 유지함.
 - 비밀 파일을 64 KiB까지만 읽음.
 - `sqlitedb::Error::Joined`가 첫 오류를 `source`로 드러냄.
 - `iris-h3`의 손으로 짠 PEM 해석기를 지우고 `rustls-pki-types`로 읽음. 비 PEM 자료·인증서 밖 블록·헤더를 거부하는 규칙은 그대로 둠.

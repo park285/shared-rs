@@ -184,9 +184,18 @@ fn values_render_without_float_rounding() {
         (MetricValue::Seconds { millis: 0 }, "0"),
         (MetricValue::Seconds { millis: 1 }, "0.001"),
         (MetricValue::Seconds { millis: 1_050 }, "1.05"),
+        (MetricValue::Seconds { millis: 1_120 }, "1.12"),
         (MetricValue::Seconds { millis: 1_500 }, "1.5"),
         (
             MetricValue::Seconds {
+                millis: 1_787_126_400_123,
+            },
+            "1787126400.123",
+        ),
+        (MetricValue::Timestamp { millis: -1_500 }, "-1.5"),
+        (MetricValue::Timestamp { millis: -1 }, "-0.001"),
+        (
+            MetricValue::Timestamp {
                 millis: 1_787_126_400_123,
             },
             "1787126400.123",

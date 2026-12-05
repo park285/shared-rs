@@ -194,15 +194,11 @@ pub fn load_profile_file(
     identity: Identity<'_>,
 ) -> Result<LoadedProfile, Error> {
     let path = path.as_ref();
-    let raw = file::read(path)
-        .map_err(|code| Error::new(format!("workercontract: worker profile: {}", code.as_str())))?;
+    let raw = file::read(path).map_err(Error::ProfileFile)?;
     if raw.is_empty() || raw.len() > MAX_PROFILE_BYTES || raw.starts_with(BOM) {
-        return Err(Error::new(
-            "workercontract: worker profile: invalid file content",
-        ));
+        return Err(Error::ProfileContent);
     }
-    let profile = decode::profile(&raw, identity)
-        .map_err(|message| Error::new(format!("workercontract: worker profile: {message}")))?;
+    let profile = decode::profile(&raw, identity).map_err(Error::Profile)?;
     Ok(LoadedProfile {
         profile,
         hash: sha256_hex(&raw),
@@ -223,20 +219,16 @@ pub fn load_profile_from(identity: Identity<'_>, env: &Env) -> Result<LoadedProf
     let path = env
         .var_os(PROFILE_FILE_ENV)
         .filter(|path| !path.is_empty())
-        .ok_or_else(|| Error::new(format!("workercontract: {PROFILE_FILE_ENV} is required")))?;
+        .ok_or(Error::MissingProfileFile)?;
     if padded(&path) {
-        return Err(Error::new(format!(
-            "workercontract: {PROFILE_FILE_ENV} must not contain surrounding whitespace"
-        )));
+        return Err(Error::PaddedProfileFile);
     }
     let source = env.var_os(PROFILE_SOURCE_FILE_ENV);
     if source
         .as_deref()
         .is_some_and(|source| source.is_empty() || padded(source))
     {
-        return Err(Error::new(format!(
-            "workercontract: {PROFILE_SOURCE_FILE_ENV} must be non-empty without surrounding whitespace"
-        )));
+        return Err(Error::InvalidProfileSource);
     }
     let mut loaded = load_profile_file(PathBuf::from(path), identity)?;
     loaded.source = source.map(PathBuf::from);

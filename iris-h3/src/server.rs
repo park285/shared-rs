@@ -1,4 +1,5 @@
 mod body;
+mod quic;
 #[cfg(test)]
 mod tests;
 
@@ -14,9 +15,11 @@ use http::header::CONTENT_LENGTH;
 use http::{HeaderValue, Method, StatusCode};
 use quinn::crypto::rustls::QuicServerConfig;
 use tokio::sync::watch;
-use tokio::task::JoinSet;
+use tokio::task::{JoinError, JoinSet};
+use tokio::time::Instant;
 
 pub use self::body::RequestBody;
+use self::quic::{Deliveries, Pending};
 use crate::certificate::Certificates;
 use crate::connection::QuicSettings;
 use crate::error::{Error, Kind};
@@ -24,7 +27,6 @@ use crate::error::{Error, Kind};
 const ALPN_H3: &[u8] = b"h3";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_FIELD_SECTION_SIZE: u64 = 1 << 20;
-const IDLE_LINGER: Duration = Duration::from_secs(1);
 
 pub struct ServerOptions {
     pub address: SocketAddr,
@@ -32,7 +34,12 @@ pub struct ServerOptions {
     pub key_file: PathBuf,
     pub reload_interval: Duration,
     pub body_read_timeout: Option<Duration>,
-    pub drain_timeout: Duration,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Drained {
+    Complete,
+    Forced { requests: usize, deliveries: usize },
 }
 
 pub struct Server {
@@ -40,31 +47,43 @@ pub struct Server {
     certificates: Arc<Certificates>,
     reload_interval: Duration,
     body_read_timeout: Option<Duration>,
-    drain_timeout: Duration,
 }
 
-fn config_error(error: impl std::fmt::Display) -> Error {
-    Error::new(Kind::Config, error)
+fn config_error(
+    context: &str,
+    error: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+) -> Error {
+    Error::caused(Kind::Config, context, error)
 }
 
 fn server_config(certificates: Arc<Certificates>) -> Result<quinn::ServerConfig, Error> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut tls = rustls::ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(config_error)?
+        .map_err(|error| config_error("h3 TLS versions", error))?
         .with_no_client_auth()
         .with_cert_resolver(certificates);
     tls.alpn_protocols = vec![ALPN_H3.to_vec()];
-    let quic = QuicServerConfig::try_from(tls).map_err(config_error)?;
+    let quic =
+        QuicServerConfig::try_from(tls).map_err(|error| config_error("h3 QUIC TLS", error))?;
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(quic));
     config.transport_config(Arc::new(QuicSettings::STACK.transport()?));
     Ok(config)
 }
 
+fn joined(result: Result<(), JoinError>, task: &str) {
+    if let Err(error) = result
+        && error.is_panic()
+    {
+        tracing::error!(task, "h3 server task panicked");
+    }
+}
+
 impl Server {
     pub fn bind(options: &ServerOptions) -> Result<Self, Error> {
         if options.reload_interval.is_zero() {
-            return Err(config_error(
+            return Err(Error::new(
+                Kind::Config,
                 "h3 certificate reload interval must be positive",
             ));
         }
@@ -72,30 +91,30 @@ impl Server {
             .body_read_timeout
             .is_some_and(|limit| limit.is_zero())
         {
-            return Err(config_error(
+            return Err(Error::new(
+                Kind::Config,
                 "h3 body read timeout must be positive; use None to disable it",
             ));
         }
         let certificates = Arc::new(Certificates::load(&options.cert_file, &options.key_file)?);
         let config = server_config(Arc::clone(&certificates))?;
         let endpoint = quinn::Endpoint::server(config, options.address)
-            .map_err(|error| Error::new(Kind::Failed, format!("bind h3 server: {error}")))?;
+            .map_err(|error| Error::caused(Kind::Failed, "bind h3 server", error))?;
         Ok(Self {
             endpoint,
             certificates,
             reload_interval: options.reload_interval,
             body_read_timeout: options.body_read_timeout,
-            drain_timeout: options.drain_timeout,
         })
     }
 
     pub fn local_addr(&self) -> Result<SocketAddr, Error> {
         self.endpoint
             .local_addr()
-            .map_err(|error| Error::new(Kind::Failed, error))
+            .map_err(|error| Error::caused(Kind::Failed, "h3 server address", error))
     }
 
-    pub async fn serve<F, R>(self, handler: F, shutdown: impl Future<Output = ()>)
+    pub async fn serve<F, R>(self, handler: F, shutdown: impl Future<Output = Instant>) -> Drained
     where
         F: Fn(http::Request<RequestBody>) -> R + Send + Sync + 'static,
         R: Future<Output = http::Response<Bytes>> + Send + 'static,
@@ -107,45 +126,73 @@ impl Server {
             |task| task.abort(),
         );
         let (closing, closed) = watch::channel(());
+        let pending = Arc::new(Pending::default());
+        let serving = Serving {
+            handler: Arc::new(handler),
+            body_read_timeout: self.body_read_timeout,
+            pending: Arc::clone(&pending),
+        };
         let mut connections = JoinSet::new();
-        let handler = Arc::new(handler);
         tokio::pin!(shutdown);
-        loop {
+        let deadline = loop {
             tokio::select! {
-                () = &mut shutdown => break,
+                deadline = &mut shutdown => break deadline,
                 incoming = self.endpoint.accept() => {
-                    let Some(incoming) = incoming else { break };
-                    let serving = Serving {
-                        handler: Arc::clone(&handler),
-                        body_read_timeout: self.body_read_timeout,
-                    };
-                    connections.spawn(serving.connection(incoming, closed.clone()));
+                    let Some(incoming) = incoming else { break Instant::now() };
+                    connections.spawn(serving.clone().connection(incoming, closed.clone()));
                 }
-                Some(_) = connections.join_next(), if !connections.is_empty() => {}
+                Some(result) = connections.join_next(), if !connections.is_empty() => {
+                    joined(result, "connection");
+                }
             }
-        }
+        };
         drop(reload);
-        self.drain(connections, &closing).await;
+        closing.send_replace(());
+        let drained = self.drain(&mut connections, &pending, deadline).await;
+        self.endpoint.close(0_u32.into(), b"shutdown");
+        let _ = tokio::time::timeout_at(deadline, self.endpoint.wait_idle()).await;
+        drained
     }
 
-    async fn drain(&self, mut connections: JoinSet<()>, closing: &watch::Sender<()>) {
-        self.endpoint.set_server_config(None);
-        closing.send_replace(());
-        let drained = async { while connections.join_next().await.is_some() {} };
-        if tokio::time::timeout(self.drain_timeout, drained)
-            .await
-            .is_err()
-        {
-            connections.abort_all();
+    async fn drain(
+        &self,
+        connections: &mut JoinSet<()>,
+        pending: &Pending,
+        deadline: Instant,
+    ) -> Drained {
+        let finished = async {
+            loop {
+                tokio::select! {
+                    result = connections.join_next() => match result {
+                        Some(result) => joined(result, "connection"),
+                        None => break,
+                    },
+                    Some(incoming) = self.endpoint.accept() => incoming.refuse(),
+                }
+            }
+        };
+        if tokio::time::timeout_at(deadline, finished).await.is_ok() {
+            return Drained::Complete;
         }
-        self.endpoint.close(0_u32.into(), b"shutdown");
-        let _ = tokio::time::timeout(self.drain_timeout, self.endpoint.wait_idle()).await;
+        let (requests, deliveries) = pending.counts();
+        connections.abort_all();
+        while connections.join_next().await.is_some() {}
+        tracing::warn!(
+            requests,
+            deliveries,
+            "h3 drain deadline forced connections closed"
+        );
+        Drained::Forced {
+            requests,
+            deliveries,
+        }
     }
 }
 
 struct Serving<F> {
     handler: Arc<F>,
     body_read_timeout: Option<Duration>,
+    pending: Arc<Pending>,
 }
 
 impl<F> Clone for Serving<F> {
@@ -153,46 +200,89 @@ impl<F> Clone for Serving<F> {
         Self {
             handler: Arc::clone(&self.handler),
             body_read_timeout: self.body_read_timeout,
+            pending: Arc::clone(&self.pending),
         }
     }
 }
 
-type Resolver = h3::server::RequestResolver<h3_quinn::Connection, Bytes>;
-type H3Connection = h3::server::Connection<h3_quinn::Connection, Bytes>;
+type Resolver = h3::server::RequestResolver<quic::Connection, Bytes>;
+type H3Connection = h3::server::Connection<quic::Connection, Bytes>;
+
+async fn handshake(
+    incoming: quinn::Incoming,
+    deliveries: Deliveries,
+) -> Result<H3Connection, Error> {
+    let quic = tokio::time::timeout(HANDSHAKE_TIMEOUT, incoming)
+        .await
+        .map_err(|_| Error::new(Kind::TimedOut, "h3 handshake timed out"))?
+        .map_err(|error| Error::caused(Kind::Failed, "h3 handshake", error))?;
+    let mut builder = h3::server::builder();
+    builder.max_field_section_size(MAX_FIELD_SECTION_SIZE);
+    builder
+        .build(quic::Connection::new(quic, deliveries))
+        .await
+        .map_err(|error| Error::caused(Kind::Protocol, "h3 connection setup", error))
+}
+
+async fn accept(
+    incoming: quinn::Incoming,
+    closed: &mut watch::Receiver<()>,
+    deliveries: Deliveries,
+) -> Option<H3Connection> {
+    let remote = incoming.remote_address();
+    tokio::select! {
+        _ = closed.changed() => None,
+        connection = handshake(incoming, deliveries) => match connection {
+            Ok(connection) => Some(connection),
+            Err(error) => {
+                tracing::debug!(%remote, error = %error, "h3 handshake failed");
+                None
+            }
+        },
+    }
+}
 
 enum Next {
     Close,
     Request(Box<Resolver>),
+    Stopped,
     Reaped,
-    End,
 }
 
-async fn next(
-    connection: &mut H3Connection,
-    closed: &mut watch::Receiver<()>,
-    requests: &mut JoinSet<()>,
+struct Session {
+    connection: H3Connection,
+    deliveries: Deliveries,
+    requests: JoinSet<()>,
+    delivering: JoinSet<()>,
+    accepting: bool,
     closing: bool,
-) -> Next {
-    let idle = closing && requests.is_empty();
-    tokio::select! {
-        _ = closed.changed(), if !closing => Next::Close,
-        () = tokio::time::sleep(IDLE_LINGER), if idle => Next::End,
-        accepted = connection.accept() => match accepted {
-            Ok(Some(resolver)) => Next::Request(Box::new(resolver)),
-            _ => Next::End,
-        },
-        Some(_) = requests.join_next(), if !requests.is_empty() => Next::Reaped,
-    }
 }
 
-async fn accept(incoming: quinn::Incoming) -> Option<H3Connection> {
-    let quic = tokio::time::timeout(HANDSHAKE_TIMEOUT, incoming)
-        .await
-        .ok()?
-        .ok()?;
-    let mut builder = h3::server::builder();
-    builder.max_field_section_size(MAX_FIELD_SECTION_SIZE);
-    builder.build(h3_quinn::Connection::new(quic)).await.ok()
+impl Session {
+    fn settled(&mut self) -> bool {
+        for delivery in self.deliveries.take() {
+            self.delivering.spawn(delivery);
+        }
+        (self.closing || !self.accepting) && self.requests.is_empty() && self.delivering.is_empty()
+    }
+
+    async fn next(&mut self, closed: &mut watch::Receiver<()>) -> Next {
+        tokio::select! {
+            _ = closed.changed(), if !self.closing => Next::Close,
+            accepted = self.connection.accept(), if self.accepting => match accepted {
+                Ok(Some(resolver)) => Next::Request(Box::new(resolver)),
+                _ => Next::Stopped,
+            },
+            Some(result) = self.requests.join_next(), if !self.requests.is_empty() => {
+                joined(result, "request");
+                Next::Reaped
+            }
+            Some(result) = self.delivering.join_next(), if !self.delivering.is_empty() => {
+                joined(result, "delivery");
+                Next::Reaped
+            }
+        }
+    }
 }
 
 impl<F, R> Serving<F>
@@ -201,28 +291,37 @@ where
     R: Future<Output = http::Response<Bytes>> + Send + 'static,
 {
     async fn connection(self, incoming: quinn::Incoming, mut closed: watch::Receiver<()>) {
-        let Some(mut connection) = accept(incoming).await else {
+        let deliveries = Deliveries::new(Arc::clone(&self.pending));
+        let Some(connection) = accept(incoming, &mut closed, deliveries.clone()).await else {
             return;
         };
-        let mut requests = JoinSet::new();
-        let mut closing = false;
-        loop {
-            match next(&mut connection, &mut closed, &mut requests, closing).await {
+        let mut session = Session {
+            connection,
+            deliveries,
+            requests: JoinSet::new(),
+            delivering: JoinSet::new(),
+            accepting: true,
+            closing: false,
+        };
+        while !session.settled() {
+            match session.next(&mut closed).await {
                 Next::Close => {
-                    closing = true;
-                    let _ = connection.shutdown(0).await;
+                    session.closing = true;
+                    let _ = session.connection.shutdown(0).await;
                 }
                 Next::Request(resolver) => {
-                    requests.spawn(self.clone().request(*resolver));
+                    let admitted = self.pending.request();
+                    session
+                        .requests
+                        .spawn(self.clone().request(*resolver, admitted));
                 }
+                Next::Stopped => session.accepting = false,
                 Next::Reaped => {}
-                Next::End => break,
             }
         }
-        while requests.join_next().await.is_some() {}
     }
 
-    async fn request(self, resolver: Resolver) {
+    async fn request(self, resolver: Resolver, admitted: quic::Held) {
         let Ok((head, stream)) = resolver.resolve_request().await else {
             return;
         };
@@ -242,6 +341,7 @@ where
             return;
         }
         let _ = sender.finish().await;
+        drop(admitted);
     }
 }
 

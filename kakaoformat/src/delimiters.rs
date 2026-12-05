@@ -2,6 +2,8 @@ mod analysis;
 mod lines;
 mod runs;
 mod tables;
+#[cfg(test)]
+mod tests;
 
 use std::ops::Range;
 
@@ -122,20 +124,33 @@ impl Edit {
 }
 
 pub fn normalize(source: &str, glyphs: Glyphs) -> Normalized {
-    let carriages = glyphs.carriage.map(|carriage| {
-        apply(
-            source,
-            &lone_carriage_returns(source, carriage, glyphs.marker),
-            glyphs.marker,
-        )
-    });
+    let carriages = glyphs
+        .carriage
+        .filter(|_| source.contains('\r'))
+        .map(|carriage| {
+            apply(
+                source,
+                &lone_carriage_returns(source, carriage, glyphs.marker),
+                glyphs.marker,
+            )
+        });
     let text = carriages
         .as_ref()
         .map_or(source, |stage| stage.text.as_str());
-    let mut tasks = apply(text, &task_edits(text, glyphs.marker), glyphs.marker);
-    tasks.base = carriages.map(Box::new);
-    let mut normalized = normalize_stage(&tasks.text, glyphs);
-    normalized.base = Some(Box::new(tasks));
+    let tasks = text
+        .contains('[')
+        .then(|| apply(text, &task_edits(text, glyphs.marker), glyphs.marker));
+    let mut normalized = normalize_stage(
+        tasks.as_ref().map_or(text, |stage| stage.text.as_str()),
+        glyphs,
+    );
+    normalized.base = match tasks {
+        Some(mut tasks) => {
+            tasks.base = carriages.map(Box::new);
+            Some(Box::new(tasks))
+        }
+        None => carriages.map(Box::new),
+    };
     normalized
 }
 
@@ -179,6 +194,9 @@ fn apply(source: &str, edits: &[Edit], marker: char) -> Normalized {
     let mut last = 0;
     for edit in edits {
         let (position, _) = edit.key();
+        if position < last {
+            continue;
+        }
         copy(source, last..position, &mut text, &mut segments);
         last = position;
         match edit {

@@ -11,15 +11,16 @@ name = "workercontract"
 path = "src/lib.rs"
 
 [dependencies]
+aws-lc-rs.workspace = true
 bytes = { workspace = true }
 envutil = { workspace = true }
+gotext = { workspace = true }
 http = { workspace = true }
 jsonv = { workspace = true }
-ring = { workspace = true }
 rustix = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["rt", "time"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

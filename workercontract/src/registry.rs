@@ -3,9 +3,10 @@ pub mod tests;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use bytes::Bytes;
+use gotext::time::unix_milli;
 use http::header::{CONTENT_TYPE, HeaderValue};
 use http::{Response, StatusCode};
 use serde::Serialize;
@@ -22,7 +23,7 @@ use crate::sampler::{
     QueueSnapshotStatus, QueueValues,
 };
 use crate::tracker::ExecutorSnapshot;
-use crate::{CONTRACT_VERSION, Error, epoch_ms};
+use crate::{CONTRACT_VERSION, Error, RegistrationProblem, epoch_time};
 
 pub const RUNTIME: &str = "rust";
 
@@ -132,16 +133,18 @@ impl RegistryBuilder {
 
     pub fn register(&mut self, registration: Registration) -> Result<(), Error> {
         let id = registration.worker_id.as_str();
-        let failure =
-            |problem: &str| Error::new(format!("workercontract: worker registry: {id}: {problem}"));
+        let failure = |problem| Error::Registration {
+            worker: id.to_owned(),
+            problem,
+        };
         let worker = self
             .loaded
             .profile()
             .workers
             .get(id)
-            .ok_or_else(|| failure("unknown worker"))?;
+            .ok_or_else(|| failure(RegistrationProblem::UnknownWorker))?;
         if self.registrations.contains_key(id) {
-            return Err(failure("duplicate worker"));
+            return Err(failure(RegistrationProblem::DuplicateWorker));
         }
         registration_problem(worker, &registration)
             .map_or(Ok(()), |problem| Err(failure(problem)))?;
@@ -151,17 +154,15 @@ impl RegistryBuilder {
     }
 
     pub fn seal(self) -> Result<Registry, Error> {
-        let expected: Vec<&String> = self.loaded.profile().workers.keys().collect();
-        if expected.is_empty() {
-            return Err(Error::new(
-                "workercontract: worker registry: profile must contain workers",
-            ));
+        let profile = &self.loaded.profile().workers;
+        if profile.is_empty() {
+            return Err(Error::NoWorkers);
         }
-        let actual: Vec<&String> = self.registrations.keys().collect();
-        if actual != expected {
-            return Err(Error::new(format!(
-                "workercontract: worker registry: got workers {actual:?}, want {expected:?}"
-            )));
+        if !self.registrations.keys().eq(profile.keys()) {
+            return Err(Error::WorkerSet {
+                registered: self.registrations.keys().cloned().collect(),
+                profile: profile.keys().cloned().collect(),
+            });
         }
         Ok(Registry {
             loaded: self.loaded,
@@ -174,18 +175,18 @@ impl RegistryBuilder {
 fn registration_problem(
     worker: &WorkerProfile,
     registration: &Registration,
-) -> Option<&'static str> {
+) -> Option<RegistrationProblem> {
     let enabled = worker.executor.enabled;
     if enabled && registration.executor.is_none() {
-        Some("executor snapshot source required")
+        Some(RegistrationProblem::ExecutorSourceRequired)
     } else if registration.queue.is_none()
         && (registration.queue_target != QueueTarget::Memory || enabled)
     {
-        Some("queue snapshot source required")
+        Some(RegistrationProblem::QueueSourceRequired)
     } else if worker.executor.attempt_timeout.mode() == DurationMode::PerJob
         && !registration.per_job_deadline_validated
     {
-        Some("per-job deadline storage is not validated")
+        Some(RegistrationProblem::PerJobDeadlineUnvalidated)
     } else {
         None
     }
@@ -214,7 +215,7 @@ impl Registry {
             contract_version: CONTRACT_VERSION,
             service: profile.service.clone(),
             role: profile.role.clone(),
-            observed_at_epoch_ms: epoch_ms(observed_at),
+            observed_at_epoch_ms: unix_milli(observed_at),
             complete: workers.values().all(|worker| {
                 worker.executor.running_workers.is_some()
                     && worker.queue.snapshot_status == QueueSnapshotStatus::Current
@@ -232,8 +233,7 @@ impl Registry {
 
     pub fn response(&self, observed_at: SystemTime) -> Result<Response<Bytes>, Error> {
         let envelope = self.diagnostics(observed_at);
-        let body = serde_json::to_vec(&envelope)
-            .map_err(|error| Error::new(format!("workercontract: encode diagnostics: {error}")))?;
+        let body = serde_json::to_vec(&envelope).map_err(Error::Encode)?;
         let mut response = Response::new(Bytes::from(body));
         if !envelope.complete {
             *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
@@ -320,7 +320,7 @@ fn stale(snapshot: QueueSnapshot, observed_at: SystemTime) -> bool {
     snapshot.status() == QueueSnapshotStatus::Current
         && snapshot
             .last_success_at_epoch_ms()
-            .zip(observed_at.duration_since(UNIX_EPOCH).ok())
-            .and_then(|(success, observed)| observed.checked_sub(Duration::from_millis(success)))
+            .and_then(epoch_time)
+            .and_then(|success| observed_at.duration_since(success).ok())
             .is_some_and(|age| age > limit)
 }

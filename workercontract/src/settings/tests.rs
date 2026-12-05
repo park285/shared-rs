@@ -226,3 +226,34 @@ fn duplicate_and_trailing_settings_fail_profile_loading() {
         );
     }
 }
+
+#[test]
+fn failures_name_the_worker_and_the_problem() {
+    let loaded = load_workers(&[
+        ("alpha", worker(true, r#"{"a":11,"b":true}"#)),
+        ("zeta", worker(true, r#"{"a":22,"b":false}"#)),
+    ])
+    .unwrap();
+    let failures = [
+        loaded.decode_settings(|set| set.decode::<Inner>("missing")),
+        loaded.decode_settings(|set| {
+            set.decode::<Inner>("alpha")?;
+            set.decode::<Inner>("alpha")
+        }),
+        loaded.decode_settings(|set| set.decode::<Inner>("alpha")),
+        loaded.decode_settings(|set| {
+            set.decode::<Inner>("zeta")?;
+            set.decode::<Holder<i64>>("alpha").map(|_| Inner::default())
+        }),
+    ]
+    .map(|result| result.unwrap_err().to_string());
+    assert_eq!(
+        failures,
+        [
+            "workercontract: decode missing settings: worker is missing",
+            "workercontract: decode alpha settings: worker was already decoded",
+            r#"workercontract: worker settings: decoder worker set must match profile; missing ["zeta"]"#,
+            "workercontract: decode alpha settings: settings: missing field `value`",
+        ]
+    );
+}

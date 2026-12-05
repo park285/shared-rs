@@ -4,13 +4,13 @@ mod tests;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
-use tokio::sync::Mutex;
+use tokio::sync::watch;
 
-use crate::connection::{ClientConfig, Connection, Response, connect};
+use crate::connection::{ClientConfig, Connection, Response, client_endpoint, establish, start};
 use crate::error::{Error, Kind};
 
 pub type GuardError = Box<dyn std::error::Error + Send + Sync>;
@@ -32,7 +32,7 @@ pub fn select_address(addresses: &[SocketAddr], want_ipv6: bool) -> Option<Socke
 pub async fn resolve(host: &str, port: u16, want_ipv6: bool) -> Result<SocketAddr, Error> {
     let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
         .await
-        .map_err(|error| Error::new(Kind::Resolve, format!("lookup IP address: {error}")))?
+        .map_err(|error| Error::caused(Kind::Resolve, "lookup IP address", error))?
         .collect();
     select_address(&addresses, want_ipv6)
         .ok_or_else(|| Error::new(Kind::Resolve, format!("no addresses for {host}")))
@@ -50,6 +50,13 @@ pub struct Client {
     config: ClientConfig,
     options: ClientOptions,
     cached: Mutex<Option<Arc<Connection>>>,
+    dialing: tokio::sync::Mutex<()>,
+    endpoints: Mutex<[Option<quinn::Endpoint>; 2]>,
+    closed: watch::Sender<bool>,
+}
+
+fn closed() -> Error {
+    Error::new(Kind::Closed, "h3 client closed")
 }
 
 fn copy(request: &http::Request<()>) -> http::Request<()> {
@@ -66,8 +73,28 @@ impl Client {
         Self {
             config,
             options,
-            cached: Mutex::new(None),
+            cached: Mutex::default(),
+            dialing: tokio::sync::Mutex::new(()),
+            endpoints: Mutex::default(),
+            closed: watch::Sender::new(false),
         }
+    }
+
+    fn endpoints(&self) -> std::sync::MutexGuard<'_, [Option<quinn::Endpoint>; 2]> {
+        self.endpoints
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn endpoint(&self, address: SocketAddr) -> Result<quinn::Endpoint, Error> {
+        let mut endpoints = self.endpoints();
+        let slot = &mut endpoints[usize::from(address.is_ipv6())];
+        if let Some(endpoint) = slot {
+            return Ok(endpoint.clone());
+        }
+        let endpoint = client_endpoint(address)?;
+        *slot = Some(endpoint.clone());
+        Ok(endpoint)
     }
 
     async fn address(&self) -> Result<SocketAddr, Error> {
@@ -82,7 +109,7 @@ impl Client {
         guard
             .check(address.ip())
             .await
-            .map_err(|error| Error::new(Kind::Denied, error))?;
+            .map_err(|error| Error::wrapped(Kind::Denied, error))?;
         Ok(address)
     }
 
@@ -93,30 +120,57 @@ impl Client {
             .server_name
             .as_deref()
             .unwrap_or(&self.options.host);
-        connect(
-            &self.config,
-            address,
-            server_name,
-            self.options.handshake_timeout,
-        )
-        .await
+        let endpoint = self.endpoint(address)?;
+        let connecting = start(&endpoint, &self.config, address, server_name).map_err(|error| {
+            if matches!(error, quinn::ConnectError::EndpointStopping) {
+                self.endpoints()[usize::from(address.is_ipv6())] = None;
+            }
+            Error::wrapped(Kind::Failed, error)
+        })?;
+        establish(endpoint, connecting, self.options.handshake_timeout).await
+    }
+
+    fn cache(&self) -> std::sync::MutexGuard<'_, Option<Arc<Connection>>> {
+        self.cached.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn live(&self) -> Result<Option<Arc<Connection>>, Error> {
+        if *self.closed.borrow() {
+            return Err(closed());
+        }
+        Ok(self
+            .cache()
+            .as_ref()
+            .filter(|connection| !connection.is_closed())
+            .map(Arc::clone))
     }
 
     async fn connection(&self) -> Result<Arc<Connection>, Error> {
-        let mut cached = self.cached.lock().await;
-        if let Some(connection) = cached.as_ref()
-            && !connection.is_closed()
-        {
-            return Ok(Arc::clone(connection));
+        if let Some(live) = self.live()? {
+            return Ok(live);
         }
-        *cached = None;
-        let fresh = Arc::new(self.dial().await?);
+        let mut closing = self.closed.subscribe();
+        let _turn = tokio::select! {
+            turn = self.dialing.lock() => turn,
+            _ = closing.wait_for(|closed| *closed) => return Err(closed()),
+        };
+        if let Some(live) = self.live()? {
+            return Ok(live);
+        }
+        let fresh = tokio::select! {
+            dialed = self.dial() => Arc::new(dialed?),
+            _ = closing.wait_for(|closed| *closed) => return Err(closed()),
+        };
+        let mut cached = self.cache();
+        if *self.closed.borrow() {
+            return Err(closed());
+        }
         *cached = Some(Arc::clone(&fresh));
         Ok(fresh)
     }
 
-    async fn forget(&self, stale: &Arc<Connection>) {
-        let mut cached = self.cached.lock().await;
+    fn forget(&self, stale: &Arc<Connection>) {
+        let mut cached = self.cache();
         if cached
             .as_ref()
             .is_some_and(|current| Arc::ptr_eq(current, stale))
@@ -133,7 +187,7 @@ impl Client {
         let connection = self.connection().await?;
         match Arc::clone(&connection).send(copy(request), body).await {
             Err(error) if error.kind() == Kind::Unprocessed => {
-                self.forget(&connection).await;
+                self.forget(&connection);
                 let fresh = self.connection().await?;
                 fresh.send(copy(request), body).await
             }
@@ -142,7 +196,8 @@ impl Client {
     }
 
     pub async fn close(&self) {
-        let connection = self.cached.lock().await.take();
+        self.closed.send_replace(true);
+        let connection = self.cache().take();
         if let Some(connection) = connection {
             connection.close_flushed().await;
         }

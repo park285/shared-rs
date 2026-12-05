@@ -14,7 +14,7 @@ use crate::tests::{CHATBOT, at, fixture, load_workers, valid_profile_path, worke
 use crate::tracker::ExecutorSnapshot;
 use crate::{LoadedProfile, ProfileFileChecker, load_profile_file};
 
-pub const OBSERVED: u64 = 1_787_126_400_000;
+pub const OBSERVED: i64 = 1_787_126_400_000;
 
 pub fn running(workers: u64, in_flight: u64, oldest: u64) -> super::ExecutorSource {
     let snapshot = ExecutorSnapshot {
@@ -255,4 +255,34 @@ fn an_unavailable_executor_nulls_only_its_own_values() {
     assert_eq!(diagnostics.workers["solo"].queue.depth, Some(0));
     available.store(true, Ordering::SeqCst);
     assert!(registry.diagnostics(at(OBSERVED)).complete);
+}
+
+#[test]
+fn registration_failures_keep_their_wording() {
+    let mut registry = builder(load_profile_file(valid_profile_path(), CHATBOT).unwrap());
+    registry
+        .register(memory("draw", Some(running(1, 0, 0))))
+        .unwrap();
+    let mut failures: Vec<String> = [
+        memory("unknown", Some(running(1, 0, 0))),
+        memory("draw", Some(running(1, 0, 0))),
+        memory("command", None),
+    ]
+    .into_iter()
+    .map(|registration| registry.register(registration).unwrap_err().to_string())
+    .collect();
+    failures.extend(
+        [registry, builder(load_workers(&[]).unwrap())]
+            .map(|builder| builder.seal().err().unwrap().to_string()),
+    );
+    assert_eq!(
+        failures,
+        [
+            "workercontract: worker registry: unknown: unknown worker",
+            "workercontract: worker registry: draw: duplicate worker",
+            "workercontract: worker registry: command: executor snapshot source required",
+            r#"workercontract: worker registry: got workers ["draw"], want ["command", "compaction", "draw", "summary", "webhook_inbox"]"#,
+            "workercontract: worker registry: profile must contain workers",
+        ]
+    );
 }

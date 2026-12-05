@@ -5,4 +5,4 @@ mod secret;
 
 pub use dotenv::DotenvOptions;
 pub use env::Env;
-pub use error::Error;
+pub use error::{Cause, DotenvProblem, Error, SecretProblem, ValueKind};

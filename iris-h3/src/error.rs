@@ -10,9 +10,10 @@ pub enum Kind {
     Protocol,
     Unprocessed,
     Failed,
+    Closed,
 }
 
-type Source = Box<dyn std::error::Error + Send + Sync>;
+pub type Source = Box<dyn std::error::Error + Send + Sync>;
 
 #[derive(Debug)]
 pub struct Error {
@@ -27,6 +28,15 @@ impl Error {
             kind,
             message: message.to_string(),
             source: None,
+        }
+    }
+
+    pub(crate) fn wrapped(kind: Kind, source: impl Into<Source>) -> Self {
+        let source = source.into();
+        Self {
+            kind,
+            message: source.to_string(),
+            source: Some(source),
         }
     }
 

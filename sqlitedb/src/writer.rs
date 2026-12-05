@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior};
 use tokio::time::Instant;
 
 use crate::gate::Priority;
@@ -14,6 +14,9 @@ const NO_BUSY_WAIT_SQL: &str = include_str!("../queries/no_busy_wait.sql");
 const WAL_CHECKPOINT_SQL: &str = include_str!("../queries/wal_checkpoint.sql");
 const WAL_CHECKPOINT_PASSIVE_SQL: &str = include_str!("../queries/wal_checkpoint_passive.sql");
 const PROGRESS_STEPS: i32 = 1000;
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WriteOptions {
@@ -26,6 +29,7 @@ pub enum WriteError<E> {
     NotStarted(Error),
     Aborted(E),
     Expired,
+    RolledBack(Error),
     CommitUnknown(rusqlite::Error),
 }
 
@@ -37,6 +41,7 @@ impl<E: fmt::Display> fmt::Display for WriteError<E> {
             Self::Expired => {
                 formatter.write_str("sqlitedb: write rolled back: deadline passed before commit")
             }
+            Self::RolledBack(error) => write!(formatter, "sqlitedb: write rolled back: {error}"),
             Self::CommitUnknown(error) => {
                 write!(
                     formatter,
@@ -50,7 +55,7 @@ impl<E: fmt::Display> fmt::Display for WriteError<E> {
 impl<E: std::error::Error + 'static> std::error::Error for WriteError<E> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::NotStarted(error) => Some(error),
+            Self::NotStarted(error) | Self::RolledBack(error) => Some(error),
             Self::Aborted(error) => Some(error),
             Self::Expired => None,
             Self::CommitUnknown(error) => Some(error),
@@ -70,33 +75,37 @@ enum Slot {
 pub struct Writer {
     options: Options,
     create: bool,
+    bound: Arc<Bound>,
     slot: Mutex<Slot>,
 }
 
 impl Writer {
-    pub fn new(options: Options, create: bool, connection: Connection) -> Self {
-        Self {
+    pub fn new(options: Options, create: bool, mut connection: Connection) -> Result<Self, Error> {
+        let bound = Arc::default();
+        Bound::install(&bound, &mut connection)?;
+        Ok(Self {
             options,
             create,
+            bound,
             slot: Mutex::new(Slot::idle(connection)),
-        }
+        })
     }
 
     pub fn transact<T, E, F>(&self, deadline: Option<Instant>, apply: F) -> Result<T, WriteError<E>>
     where
         F: FnOnce(&Transaction<'_>) -> Result<T, E>,
     {
-        let budget = Budget::new(deadline, self.options.busy_timeout);
+        let budget = Budget::new(&self.bound, deadline, self.options.busy_timeout);
         if budget.expired() {
             return Err(WriteError::NotStarted(Error::Deadline));
         }
         let mut connection = self.take().map_err(WriteError::NotStarted)?;
-        let settled = match budget.arm(&mut connection) {
+        let settled = match budget.arm(&connection) {
             Ok(()) => run(&mut connection, &budget, apply),
             Err(error) => Settled::discard(WriteError::NotStarted(error)),
         };
         if settled.reusable {
-            match budget.disarm(&mut connection) {
+            match budget.settle(&connection) {
                 Ok(()) => self.give_back(connection),
                 Err(error) => tracing::warn!(%error, "sqlitedb: discarding the writer connection"),
             }
@@ -164,15 +173,19 @@ impl Writer {
     }
 
     fn take(&self) -> Result<Connection, Error> {
-        let mut slot = self.lock();
-        match mem::replace(&mut *slot, Slot::Empty) {
-            Slot::Idle { connection, .. } => Ok(connection),
-            Slot::Empty => connect::writer(&self.options, self.create),
-            Slot::Closed => {
-                *slot = Slot::Closed;
-                Err(Error::Closed)
+        let previous = {
+            let mut slot = self.lock();
+            if matches!(*slot, Slot::Closed) {
+                return Err(Error::Closed);
             }
+            mem::replace(&mut *slot, Slot::Empty)
+        };
+        if let Slot::Idle { connection, .. } = previous {
+            return Ok(connection);
         }
+        let mut connection = connect::writer(&self.options, self.create)?;
+        Bound::install(&self.bound, &mut connection)?;
+        Ok(connection)
     }
 
     fn give_back(&self, connection: Connection) {
@@ -201,57 +214,77 @@ impl Slot {
     }
 }
 
-struct Budget {
-    deadline: Option<Instant>,
-    busy_timeout: Duration,
-    running: Arc<AtomicBool>,
+#[derive(Debug, Default)]
+struct Bound {
+    applying: AtomicBool,
+    interrupted: AtomicBool,
+    deadline: Mutex<Option<Instant>>,
 }
 
-impl Budget {
-    fn new(deadline: Option<Instant>, busy_timeout: Duration) -> Self {
-        Self {
-            deadline,
-            busy_timeout,
-            running: Arc::new(AtomicBool::new(true)),
-        }
-    }
-
-    fn arm(&self, connection: &mut Connection) -> Result<(), Error> {
-        let applying = Arc::clone(&self.running);
+impl Bound {
+    fn install(this: &Arc<Self>, connection: &mut Connection) -> Result<(), Error> {
+        let bound = Arc::clone(this);
         connection
-            .commit_hook(Some(move || applying.load(Ordering::Acquire)))
+            .commit_hook(Some(move || bound.applying.load(Ordering::Acquire)))
             .map_err(Error::sqlite("refuse commits inside the write"))?;
-        let Some(deadline) = self.deadline else {
-            return Ok(());
-        };
-        let remaining =
-            deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(1);
+        let bound = Arc::clone(this);
         connection
-            .busy_timeout(remaining.min(self.busy_timeout))
-            .map_err(Error::sqlite("bound the busy wait"))?;
-        let running = Arc::clone(&self.running);
-        connection
-            .progress_handler(
-                PROGRESS_STEPS,
-                Some(move || running.load(Ordering::Acquire) && Instant::now() >= deadline),
-            )
+            .progress_handler(PROGRESS_STEPS, Some(move || bound.interrupt()))
             .map_err(Error::sqlite("bound statements"))
     }
 
-    fn settle(&self) {
-        self.running.store(false, Ordering::Release);
+    fn interrupt(&self) -> bool {
+        let passed = self.applying.load(Ordering::Acquire)
+            && self
+                .deadline
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some_and(|deadline| Instant::now() >= deadline);
+        if passed {
+            self.interrupted.store(true, Ordering::Release);
+        }
+        passed
+    }
+}
+
+struct Budget<'a> {
+    bound: &'a Bound,
+    deadline: Option<Instant>,
+    busy_timeout: Duration,
+}
+
+impl<'a> Budget<'a> {
+    const fn new(bound: &'a Bound, deadline: Option<Instant>, busy_timeout: Duration) -> Self {
+        Self {
+            bound,
+            deadline,
+            busy_timeout,
+        }
     }
 
-    fn disarm(&self, connection: &mut Connection) -> Result<(), Error> {
-        connection
-            .commit_hook(None::<fn() -> bool>)
-            .map_err(Error::sqlite("allow commits again"))?;
+    fn arm(&self, connection: &Connection) -> Result<(), Error> {
+        if let Some(deadline) = self.deadline {
+            let remaining =
+                deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(1);
+            connection
+                .busy_timeout(remaining.min(self.busy_timeout))
+                .map_err(Error::sqlite("bound the busy wait"))?;
+        }
+        *self
+            .bound
+            .deadline
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = self.deadline;
+        self.bound.interrupted.store(false, Ordering::Release);
+        self.bound.applying.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    fn settle(&self, connection: &Connection) -> Result<(), Error> {
+        self.bound.applying.store(false, Ordering::Release);
         if self.deadline.is_none() {
             return Ok(());
         }
-        connection
-            .progress_handler(0, None::<fn() -> bool>)
-            .map_err(Error::sqlite("clear the statement bound"))?;
         connection
             .busy_timeout(self.busy_timeout)
             .map_err(Error::sqlite("restore the busy wait"))
@@ -262,8 +295,16 @@ impl Budget {
             .is_some_and(|deadline| Instant::now() >= deadline)
     }
 
+    fn interrupted(&self) -> bool {
+        self.bound.interrupted.load(Ordering::Acquire)
+    }
+
     fn begin_error(&self, source: rusqlite::Error) -> Error {
-        if self.expired() {
+        let waited = matches!(
+            source.sqlite_error_code(),
+            Some(ErrorCode::DatabaseBusy | ErrorCode::OperationInterrupted)
+        );
+        if waited && self.expired() {
             Error::Deadline
         } else {
             Error::Sqlite {
@@ -271,6 +312,12 @@ impl Budget {
                 source,
             }
         }
+    }
+}
+
+impl Drop for Budget<'_> {
+    fn drop(&mut self) {
+        self.bound.applying.store(false, Ordering::Release);
     }
 }
 
@@ -302,7 +349,7 @@ impl<T, E> Settled<T, E> {
     }
 }
 
-fn run<T, E, F>(connection: &mut Connection, budget: &Budget, apply: F) -> Settled<T, E>
+fn run<T, E, F>(connection: &mut Connection, budget: &Budget<'_>, apply: F) -> Settled<T, E>
 where
     F: FnOnce(&Transaction<'_>) -> Result<T, E>,
 {
@@ -311,11 +358,18 @@ where
         Err(error) => return Settled::keep(Err(WriteError::NotStarted(budget.begin_error(error)))),
     };
     let applied = apply(&transaction);
-    budget.settle();
-    match applied {
-        Err(error) => Settled::rolled_back(WriteError::Aborted(error), transaction),
-        Ok(_) if budget.expired() => Settled::rolled_back(WriteError::Expired, transaction),
-        Ok(value) => match transaction.commit() {
+    let settled = budget.settle(&transaction);
+    match (applied, settled) {
+        (Err(_), _) if budget.interrupted() => {
+            Settled::rolled_back(WriteError::Expired, transaction)
+        }
+        (Err(error), _) => Settled::rolled_back(WriteError::Aborted(error), transaction),
+        (Ok(_), _) if budget.expired() => Settled::rolled_back(WriteError::Expired, transaction),
+        (Ok(_), Err(error)) => {
+            roll_back(transaction);
+            Settled::discard(WriteError::RolledBack(error))
+        }
+        (Ok(value), Ok(())) => match transaction.commit() {
             Ok(()) => Settled::keep(Ok(value)),
             Err(error) => Settled::discard(WriteError::CommitUnknown(error)),
         },

@@ -165,7 +165,7 @@ impl Inner {
 
     fn connect(options: Options, owner_lock: Option<File>) -> Result<Self, Error> {
         let create = owner_lock.is_some();
-        let writer = Writer::new(options.clone(), create, connect::writer(&options, create)?);
+        let writer = Writer::new(options.clone(), create, connect::writer(&options, create)?)?;
         let readers = Readers::new(options.clone(), connect::reader(&options)?);
         Ok(Self {
             options,

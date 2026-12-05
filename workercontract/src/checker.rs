@@ -1,21 +1,30 @@
 #[cfg(test)]
 mod tests;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use gotext::time::unix_milli;
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 
 use crate::profile::{LoadedProfile, ProfileFileErrorCode};
-use crate::{epoch_ms, profile, sha256_hex};
+use crate::{profile, sha256_hex};
 
 pub const PROFILE_FILE_CHECK_INTERVAL: Duration = Duration::from_secs(60);
+
+fn observe(path: &Path, loaded_hash: &str) -> Option<ProfileFileErrorCode> {
+    match profile::read_file(path) {
+        Err(code) => Some(code),
+        Ok(raw) if sha256_hex(&raw) == loaded_hash => None,
+        Ok(_) => Some(ProfileFileErrorCode::Changed),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProfileFileStatus {
     pub matches: bool,
-    pub checked_at_epoch_ms: u64,
+    pub checked_at_epoch_ms: i64,
     pub error_code: Option<ProfileFileErrorCode>,
 }
 
@@ -33,7 +42,7 @@ impl ProfileFileChecker {
             loaded_hash: loaded.hash().to_owned(),
             status: Mutex::new(ProfileFileStatus {
                 matches: true,
-                checked_at_epoch_ms: epoch_ms(loaded_at),
+                checked_at_epoch_ms: unix_milli(loaded_at),
                 error_code: None,
             }),
         };
@@ -44,14 +53,17 @@ impl ProfileFileChecker {
     }
 
     pub fn check(&self, now: SystemTime) -> ProfileFileStatus {
-        let error_code = match profile::read_file(&self.path) {
-            Err(code) => Some(code),
-            Ok(raw) if sha256_hex(&raw) == self.loaded_hash => None,
-            Ok(_) => Some(ProfileFileErrorCode::Changed),
-        };
+        self.record(observe(&self.path, &self.loaded_hash), now)
+    }
+
+    fn record(
+        &self,
+        error_code: Option<ProfileFileErrorCode>,
+        now: SystemTime,
+    ) -> ProfileFileStatus {
         let status = ProfileFileStatus {
             matches: error_code.is_none(),
-            checked_at_epoch_ms: epoch_ms(now),
+            checked_at_epoch_ms: unix_milli(now),
             error_code,
         };
         *self.status.lock().unwrap_or_else(PoisonError::into_inner) = status;
@@ -70,7 +82,12 @@ impl ProfileFileChecker {
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             ticks.tick().await;
-            self.check(SystemTime::now());
+            let now = SystemTime::now();
+            let (path, loaded_hash) = (self.path.clone(), self.loaded_hash.clone());
+            let error_code = tokio::task::spawn_blocking(move || observe(&path, &loaded_hash))
+                .await
+                .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()));
+            self.record(error_code, now);
         }
     }
 }

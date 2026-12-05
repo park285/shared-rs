@@ -17,6 +17,10 @@ use crate::probe::Settings;
 const CLI_TIMEOUT: Duration = Duration::from_secs(4);
 
 pub fn run_main(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
+    run_with(args, &Env::from_process(), stdout, stderr)
+}
+
+fn run_with(args: &[String], env: &Env, stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -27,12 +31,12 @@ pub fn run_main(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write)
             return cli::report(Err(failure), stdout, stderr);
         }
     };
-    let env = Env::from_process();
-    let settings = match Settings::from_env(&env) {
+    let settings = match Settings::from_env(env) {
         Ok(settings) => Arc::new(settings),
         Err(error) => return cli::report(Err(Failure::failed(error.to_string())), stdout, stderr),
     };
     let deadline = Instant::now() + CLI_TIMEOUT;
+    let opened = Arc::clone(&settings);
     let fetch = move |target: String, key: Option<HeaderValue>| {
         let settings = Arc::clone(&settings);
         async move {
@@ -41,7 +45,11 @@ pub fn run_main(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write)
                 .map_err(|error| format!("fetch URL: {error}"))
         }
     };
-    let outcome = runtime.block_on(cli::execute(args, &env, fetch));
+    let outcome = runtime.block_on(async {
+        let outcome = cli::execute(args, env, fetch).await;
+        opened.close().await;
+        outcome
+    });
     runtime.shutdown_background();
     cli::report(outcome, stdout, stderr)
 }

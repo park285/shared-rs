@@ -93,16 +93,16 @@ pub(super) fn continuation_edits(
     let interrupts = |begin: usize| {
         row_interrupt(line_from(source, begin)) || setext_underline(line_from(source, begin))
     };
-    let prefix = if container.nested {
-        container_prefix(source, container.line_starts[0])
-    } else {
-        String::new()
-    };
     let first = container
         .line_starts
         .first()
         .copied()
         .unwrap_or(container.range.start);
+    let prefix = if container.nested {
+        container_prefix(source, first)
+    } else {
+        String::new()
+    };
     let end = container.range.end.min(source.len());
     let body_end = source[..end].trim_end_matches('\n').len().max(first);
     let last_begin = source[first..body_end]

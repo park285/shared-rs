@@ -8,7 +8,7 @@ use rustls::client::danger::ServerCertVerifier;
 use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
 
 use super::Verifier;
-use crate::{Roots, parse_roots};
+use crate::{Kind, Roots, parse_roots};
 
 fn leaf_params(name: &str) -> CertificateParams {
     let mut params = CertificateParams::new(vec![name.to_owned()]).expect("leaf params");
@@ -42,7 +42,7 @@ fn verify_with(
     presented: &CertificateDer<'_>,
     name: &str,
 ) -> Result<(), rustls::Error> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let verifier = Verifier::new(roots, provider).expect("verifier");
     let name = ServerName::try_from(name.to_owned()).expect("server name");
     verifier
@@ -112,5 +112,17 @@ fn a_bare_store_trusts_only_webpki_chains() {
     assert_eq!(
         rejected(verify_with(&roots, &der, "127.0.0.1").expect_err("leaf only in store")),
         CertificateError::UnknownIssuer
+    );
+}
+
+#[test]
+fn roots_from_der_trust_a_listed_leaf_like_pem_roots() {
+    let (_, der) = issued(&leaf_params("127.0.0.1"));
+    let roots = Roots::from_der(vec![der.clone()]).expect("roots");
+    verify_with(&roots, &der, "127.0.0.1").expect("listed leaf from DER");
+    let empty = Roots::from_der(Vec::new()).map(|roots| roots.len());
+    assert!(
+        matches!(&empty, Err(error) if error.kind() == Kind::Config),
+        "{empty:?}"
     );
 }

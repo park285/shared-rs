@@ -41,16 +41,33 @@ pub async fn read_limited<B: Body>(body: B, limit: u64) -> Result<Bytes, ReadErr
         return Err(ReadError::TooLarge { limit });
     }
     let mut body = pin!(body);
-    let mut collected = BytesMut::new();
+    let mut first = Bytes::new();
+    let mut joined: Option<BytesMut> = None;
+    let mut total: u64 = 0;
     while let Some(frame) = body.frame().await {
-        let Ok(data) = frame.map_err(ReadError::Body)?.into_data() else {
+        let Ok(mut data) = frame.map_err(ReadError::Body)?.into_data() else {
             continue;
         };
-        let total = collected.len().saturating_add(data.remaining());
-        if u64::try_from(total).unwrap_or(u64::MAX) > limit {
+        let length = data.remaining();
+        total = total.saturating_add(u64::try_from(length).unwrap_or(u64::MAX));
+        if total > limit {
             return Err(ReadError::TooLarge { limit });
         }
-        collected.put(data);
+        if length == 0 {
+            continue;
+        }
+        if let Some(buffer) = &mut joined {
+            buffer.put(data);
+        } else if first.is_empty() {
+            first = data.copy_to_bytes(length);
+        } else {
+            let expected = total.saturating_add(body.size_hint().lower()).min(limit);
+            let mut buffer =
+                BytesMut::with_capacity(usize::try_from(expected).unwrap_or(usize::MAX));
+            buffer.put(std::mem::take(&mut first));
+            buffer.put(data);
+            joined = Some(buffer);
+        }
     }
-    Ok(collected.freeze())
+    Ok(joined.map_or(first, BytesMut::freeze))
 }

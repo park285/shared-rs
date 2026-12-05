@@ -11,7 +11,7 @@ use h3::error::Code;
 
 use crate::error::{Error, Kind};
 
-type Stream = h3::server::RequestStream<h3_quinn::RecvStream, Bytes>;
+type Stream = h3::server::RequestStream<super::quic::Receiving, Bytes>;
 
 pub struct RequestBody {
     stream: Stream,
@@ -20,7 +20,7 @@ pub struct RequestBody {
 }
 
 impl RequestBody {
-    pub(crate) fn new(stream: Stream, read_timeout: Option<Duration>) -> Self {
+    pub(super) fn new(stream: Stream, read_timeout: Option<Duration>) -> Self {
         Self {
             stream,
             deadline: read_timeout.map(|limit| Box::pin(tokio::time::sleep(limit))),
@@ -61,6 +61,7 @@ impl Body for RequestBody {
             return Poll::Ready(None);
         }
         if this.expired(context) {
+            this.stream.stop_sending(Code::H3_REQUEST_CANCELLED);
             this.finish();
             let error = Error::new(Kind::TimedOut, "request body read timed out");
             return Poll::Ready(Some(Err(error)));
@@ -76,8 +77,13 @@ impl Body for RequestBody {
                 Poll::Ready(None)
             }
             Poll::Ready(Err(error)) => {
+                this.stream.stop_sending(Code::H3_REQUEST_CANCELLED);
                 this.finish();
-                Poll::Ready(Some(Err(Error::new(Kind::Failed, error))))
+                Poll::Ready(Some(Err(Error::caused(
+                    Kind::Failed,
+                    "h3 request body",
+                    error,
+                ))))
             }
         }
     }

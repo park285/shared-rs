@@ -18,4 +18,5 @@ pub use connection::{
 };
 pub use error::{Error, Kind};
 pub use roots::{Roots, load_roots, parse_roots};
-pub use server::{RequestBody, Server, ServerOptions};
+pub use server::{Drained, RequestBody, Server, ServerOptions};
+pub use verifier::Verifier;
