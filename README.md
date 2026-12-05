@@ -25,7 +25,7 @@ bash scripts/ci/verify-tools.sh scan
 | `kakaoformat.Render` | `kakaoformat::render` |
 | `kakaoformat.EscapeMarkdown` | `kakaoformat::escape_markdown` |
 | `kakaoformat.CodeRanges` | `kakaoformat::code_ranges`(입력을 빌리는 `CodeRange`) |
-| `kakaoformat.IsOpenChat` | `kakaoformat::is_open_chat` |
+| `kakaoformat.IsOpenChat` | `iris_client::webhook::is_open_chat`(Iris 방 정보 판별이라 iris-client에 둡니다) |
 
 파서는 pulldown-cmark 0.13.6(기본 기능 끔)입니다. goldmark와 다르게 해석하는 구문은 파싱 전에 입력을 고쳐 Go 결과에 맞춥니다.
 `kakaoformat/testdata/go-oracle.jsonl`은 Go 구현이 만든 렌더·이스케이프·코드 범위 기록 6,679건이고, 시험이 모든 기록의 일치를 확인합니다.
@@ -57,51 +57,91 @@ Go 구현과 다른 점은 다음과 같습니다.
 링크 글자와 주소가 대소문자만 다를 때 주소만 남기는 판정은 Go `strings.EqualFold`와 같은 단순 대소문자 접기를 씁니다(`ς`·`σ`, `ſ`·`s`는 같고
 `İ`·`i`, `ı`·`i`는 다름). 짝 없는 `~~`가 많은 입력도 선형 시간에 렌더합니다(release 빌드에서 `~~a ` 25,000번 반복 19 ms, 100,000번 반복 72 ms).
 
+## gotext
+
+`gotext/`는 Go 표준 라이브러리와 같은 결과를 내는 시간·실수 표기와 시각 변환을 둡니다. hololive-bot과 chat-bot-go-kakao에 따로 옮겨져 있던 사본을 합친 것입니다.
+
+| Go | Rust |
+|---|---|
+| `time.Duration.String`(음수 아닌 값) | `gotext::duration::format(Duration)` |
+| `time.ParseDuration` | `gotext::duration::parse(&str) -> Option<i64>`(나노초) |
+| `strconv.FormatFloat(f, 'g', -1, 64)` | `gotext::float::format_g`(`NaN`·`+Inf`·`-Inf` 포함) |
+| `encoding/json`의 float64 표기 | `gotext::float::format_json`(유한하지 않으면 `None`) |
+| `time.Time.UnixMilli` | `gotext::time::unix_milli(SystemTime) -> i64`(epoch 이전은 Go처럼 내림) |
+
+`gotext/testdata/go-oracle.tsv`는 Go 1.27.4가 만든 기록 13,218건(실수 g·JSON 표기 각 약 4천, Duration 표기 2천, 파싱 3천)이고, 시험이 모든 기록의 일치를 확인합니다.
+최단 자릿수는 Rust의 최단 표기와 같은 자릿수로 정확히 반올림한 표기 중 원래 값으로 돌아오는 쪽을 골라, Go처럼 동률이면 짝수 자릿수가 됩니다.
+기록과 별도로 무작위 52만 건(실수 20만 건씩, Duration 표기 10만, 파싱 2.4만)을 Go와 대조해 불일치가 없었습니다.
+
 ## jsonv
 
-`jsonv/`는 serde_json으로 디코딩하기 전에 JSON 문서를 엄격하게 검사하는 `validate` 하나만 둡니다. serde_json이 받아들이는
-중복 이름(이스케이프를 푼 뒤 비교)과 함께 외톨이 서로게이트, 제어 문자, 뒤따르는 값, 127단계를 넘는 중첩(serde_json의 한도와 같음), `1e400`이나 400자리 정수처럼 f64로 유한하지 않은 수를 거부합니다.
-`iris-client`와 `workercontract`는 본문을 serde로 디코딩하기 전에 이 함수로 검사합니다. 값 모델과 직렬화는 두지 않으며, 소비자는 serde_json을 씁니다.
+`jsonv/`는 JSON 문서를 엄격하게 검사합니다. 문법 판정은 Go `encoding/json/jsontext`의 기본 옵션과 같습니다. 중복 이름(이스케이프를 푼 뒤 비교), 잘못된 UTF-8, 외톨이 서로게이트,
+제어 문자, 뒤따르는 값을 거부합니다. 깊이와 수 범위는 `Syntax { max_depth: u8, numbers }`로 정합니다.
+
+| 진입점 | 정책 |
+|---|---|
+| `validate(&str)`, `validate_bytes(&[u8]) -> Result<&str, Invalid>` | `Syntax::SERDE`: 중첩 127단계(serde_json 한도와 같음), `1e400`처럼 f64로 유한하지 않은 수 거부 |
+| `Syntax::validate(&str)` | 호출자가 정한 깊이(최대 255)와 `Numbers::Finite`·`Numbers::Unbounded` |
+| `Syntax::parse(&str, &mut impl Visit)` | 같은 검사를 하면서 값을 `Visit`에 넘겨 호출자의 트리를 만듦(이름·문자열은 이스케이프를 푼 값, 수는 원문) |
+
+`validate_bytes`는 Go jsontext와 serde_json이 모두 받는 문서만 받습니다. serde_json으로 디코딩하기 전에 쓰며, 검사한 `&str`을 돌려주므로 UTF-8 확인을 따로 하지 않습니다.
+Go 기본 옵션과 다른 점은 깊이 한도(Go는 10,000)와 수 범위(Go는 보지 않음)뿐입니다. `jsonv/testdata/go-jsontext.tsv`는 Go 1.27.4 `jsontext.Value.IsValid`로 판정한
+기록 3,222건이고, 시험은 깊이 255·`Unbounded` 정책이 모든 기록에서 Go와 같고 `validate_bytes`가 Go와 serde_json의 공통 판정과 같음을 확인합니다.
+`validate`는 값을 모으지 않는 경로로 컴파일되어 트리를 만들지 않습니다. 값 모델과 직렬화는 두지 않으며, 소비자는 serde_json을 쓰거나 `Visit`로 자기 트리를 만듭니다.
 
 ## iris-h3
 
-`iris-h3/`는 shared-go `transport/h3`를 대신할 HTTP/3 계층이며, 지금은 `iris-client`가 이 위에서 동작합니다. TLS 1.3과 ring 공급자, ALPN `h3` 확인을 고정하고,
+`iris-h3/`는 shared-go `transport/h3`를 대신할 HTTP/3 계층이며, 지금은 `iris-client`가 이 위에서 동작합니다. TLS 1.3과 aws-lc-rs 공급자, ALPN `h3` 확인을 고정하고,
+키 교환은 하이브리드 양자내성 `X25519MLKEM768`을 먼저 쓰고 상대가 지원하지 않으면 P-384, X25519, P-256 순으로 내려갑니다(rustls 0.23.48 기본값).
+Go 1.27 `crypto/tls`도 같은 하이브리드를 기본으로 제안하므로 Go 상대와도 양방향으로 `X25519MLKEM768`이 협상됩니다. 인증서 서명은 그대로 고전 방식입니다.
 QUIC 설정은 호출자가 `QuicSettings`로 정합니다(`QuicSettings::STACK`은 shared-go와 같은 초기 패킷 1200바이트,
 keep-alive 10초, idle 60초).
 
 | shared-go `transport/h3` | Rust |
 |---|---|
-| `NewClient`, `ClientOptions` | `iris_h3::client_config` + `Client::new(config, ClientOptions)`. 출처 하나에 연결 하나를 재사용하고, GOAWAY·`H3_REQUEST_REJECTED`로 처리되지 않은 요청은 새 연결로 한 번 다시 보냅니다. 응답 본문 `RecvBody`는 `http_body::Body`를 구현합니다. |
-| `NewServerWithTLSConfig`, `NewCertificateReloader` | `Server::bind(&ServerOptions)` + `serve(handler, shutdown)` |
+| `NewClient`, `ClientOptions` | `iris_h3::client_config` + `Client::new(config, ClientOptions)`. 출처 하나에 연결 하나를 재사용하고, GOAWAY·`H3_REQUEST_REJECTED`로 처리되지 않은 요청은 새 연결로 한 번 다시 보냅니다. 동시에 연결이 필요해진 요청들은 dial을 하나씩 차례로 기다려, 앞선 dial이 성공하면 그 연결을 함께 쓰고 실패하면 다음 요청이 다시 dial합니다. 재연결은 주소 패밀리별 UDP endpoint를 다시 쓰고, 멈춘 endpoint(`EndpointStopping`)는 그 dial을 실패로 돌려준 뒤 버려 다음 dial이 새로 만듭니다. `close`는 캐시한 endpoint도 놓아 UDP 소켓을 풀고, 닫은 뒤에는 endpoint를 새로 만들지 않습니다. h3 드라이버가 끝난 연결은 닫힌 것으로 보고 새로 엽니다. 응답 본문 `RecvBody`는 `http_body::Body`를 구현합니다. |
+| `NewServerWithTLSConfig`, `NewCertificateReloader` | `Server::bind(&ServerOptions)` + `serve(handler, shutdown) -> Drained` |
 | `runtime/httpserver.WithBodyReadTimeout` | `ServerOptions::body_read_timeout`. 기한이 지나면 본문 읽기가 `Kind::TimedOut`으로 실패합니다. |
 
 handler는 `http::Request<RequestBody>`를 받아 `http::Response<Bytes>`를 돌려주며, `RequestBody`는 `http_body::Body`입니다.
 응답에 `Content-Length`가 없으면 본문 길이로 채웁니다(1xx·204·304 제외). 1xx·204·304 응답과 HEAD 요청의 응답에는
 handler가 본문을 돌려줘도 보내지 않으며, HEAD 응답의 `Content-Length`는 같은 본문의 길이입니다. 요청 헤더 한도는 Go와 같은 1 MiB입니다.
-`shutdown`이 끝나면 새 연결을 받지 않고 연결마다 GOAWAY를 보낸 뒤, 진행 중인 요청을 마치고 클라이언트가 연결을 닫기를
-`drain_timeout`까지 기다렸다가 남은 연결을 닫습니다. 닫은 뒤 상대가 종료 알림을 받도록 기다리는 시간도 최대 `drain_timeout`이므로,
-종료는 길게는 `drain_timeout`의 두 배가 걸립니다. quic-go 클라이언트는 GOAWAY를 받으면 연결을 닫아 곧바로 끝나지만(측정 84 ms),
-`iris_h3::Client`(h3 0.0.8)는 GOAWAY를 기록만 하고 연결을 닫지 않으므로, 이 클라이언트가 연결을 쥐고 있으면 종료가 `drain_timeout`만큼
-걸립니다(측정: `drain_timeout` 5초에서 5.08초). `drain_timeout`은 서비스 정지 제한 시간보다 짧게 잡습니다. 인증서는 `reload_interval`(Go 기본값은 `DEFAULT_RELOAD_INTERVAL`, 30초)마다
+`shutdown` future가 끝나면 그 출력(`tokio::time::Instant`)을 종료 기한으로 삼습니다. 종료 중 새 연결은 handshake를 기다리지 않고 바로 거절하고,
+handshake 중이던 연결은 끊습니다. 연결마다 GOAWAY를 보낸 뒤 진행 중인 요청을 마치고, 보낸 응답을 상대가 모두 확인 응답(ACK)하면 연결을 닫습니다.
+연결을 닫지 않는 유휴 클라이언트도 종료를 붙잡지 않으며, 느린 경로에서도 큰 응답의 끝부분이 잘리지 않습니다. 모두 끝나면 `serve`가
+`Drained::Complete`를, 기한이 지나 남은 연결을 닫았으면 `Drained::Forced { requests, deliveries }`(끝나지 않은 요청 수, 확인받지 못한 응답 수)를
+돌려줍니다. 요청은 handler가 응답을 끝낼 때까지, 응답은 끝낸 뒤 상대가 확인 응답할 때까지 셉니다. CONNECTION_CLOSE가 상대에게 닿기를 기다리는 시간도
+같은 기한 안에서만 쓰므로 `serve`는 기한을 넘기지 않습니다. 기한을 넘겨 강제로 닫을 때는 이 대기가 없어, 프로세스가 곧바로 끝나면 상대는 idle timeout으로
+종료를 알게 됩니다. 종료 중 GOAWAY 뒤에 도착한 요청은 `H3_REQUEST_REJECTED`로 거절합니다. 기한은 서비스 정지 제한 시간보다 짧게 잡습니다.
+본문 읽기 기한이 지나거나 읽기가 실패하면 `H3_REQUEST_CANCELLED`로 STOP_SENDING을 보내 상대가 본문을 더 보내지 않게 합니다.
+handshake 실패는 `tracing::debug!`, handler 패닉은 `tracing::error!`로 남기고 연결은 계속 받습니다. 인증서는 `reload_interval`(Go 기본값은 `DEFAULT_RELOAD_INTERVAL`, 30초)마다
 다시 읽고, 읽기·해석·키 불일치에 실패하면 이전 인증서를 유지하며 같은 오류는 한 번만 경고합니다.
 
 Go 구현과 다른 점은 다음과 같습니다.
 
 - CA 묶음에 든 인증서를 서버가 그대로 내밀면, Go `crypto/x509`처럼 발급자 확인 없이 이름·유효 기간·서버 용도(EKU)만 확인하고 신뢰합니다. 배포가 `HEALTHCHECK_CA_CERT_FILE`에 서버 leaf 인증서를 지정하는 방식이 이 규칙에 기댑니다. 다른 인증서는 webpki 검증을 거치며, `Roots::from(Arc<RootCertStore>)`로 만든 신뢰 목록(시스템 저장소 등)은 webpki 검증만 씁니다.
+  이미 DER로 가진 인증서는 `Roots::from_der`로 같은 규칙의 신뢰 목록을 만들고, TCP TLS 등 다른 rustls 연결에도 같은 검증을 쓰려면 `Verifier::new(&roots, provider)`를 `dangerous().with_custom_certificate_verifier`에 넘깁니다.
 - 클라이언트 인증서(mTLS)와 시스템 신뢰 저장소 기본값은 옮기지 않았습니다. 지금 이를 쓰는 소비자가 없으며, CA는 호출자가 `load_roots`(파일)나 `parse_roots`(바이트)로 넘깁니다.
 - CA·서버 인증서·키 파일은 막히지 않게(`O_NONBLOCK`) 열어 정규 파일만 받고, 1 MiB를 넘으면 거부합니다. 심볼릭 링크는 따라갑니다. FIFO나 장치 파일이 지정되어도 읽기가 멈추지 않습니다.
 - 인증서 재적재는 TLS 핸드셰이크 안에서 하지 않고, `serve`가 항상 띄우는 재적재 작업이 블로킹 스레드(`spawn_blocking`)에서 맡습니다.
 - 호출별 `context`와 요청 전체 제한 시간은 없습니다. 호출자가 future를 drop하거나 `tokio::time::timeout`으로 감쌉니다.
 - `ClientOptions::server_name`은 `Option<String>`이며, `None`이면 `host`로 인증서 이름을 확인합니다(Go는 빈 문자열).
-  `Client::close`는 아직 읽는 응답 본문이 연결을 쥐고 있어도 Go `Close`처럼 연결을 바로 닫습니다.
-- `reload_interval`이 0이거나 `body_read_timeout`이 `Some(Duration::ZERO)`이면 `Server::bind`가 `Kind::Config`로 거절합니다. Go는 0 이하를
+  `Client::close`는 아직 읽는 응답 본문이 연결을 쥐고 있어도 Go `Close`처럼 연결을 바로 닫습니다. 진행 중인 dial은 기다리지 않고 끊으며,
+  닫은 뒤의 `send`는 dial 없이 `Kind::Closed`로 실패합니다.
+- `ClientOptions::handshake_timeout`은 QUIC handshake만이 아니라 이름 조회, dial guard 확인, h3 설정까지 dial 전체에 걸리며, 넘기면 `Kind::TimedOut`입니다.
+  Go의 `HandshakeIdleTimeout`은 QUIC handshake만 셉니다. 이름 조회 결과에서 고른 주소 하나만 시도하고 다른 주소로 넘어가지 않습니다.
+- `ServerOptions::header_read_timeout`은 요청 스트림이 열린 뒤 헤더를 다 받기까지의 기한입니다. 넘기면 그 스트림만 끊으므로 헤더를 보내지 않는
+  스트림이 연결과 종료를 붙잡지 않습니다. `ServerOptions::max_connections`가 `Some(n)`이면 연결이 n개일 때 새 연결을 handshake 전에 거절합니다.
+  Go 구현에는 둘 다 없습니다(Go는 연결 수 상한 없이 idle timeout 60초만 둡니다). 연결당 동시 스트림 수는 QUIC 전송 설정이 정합니다.
+- `reload_interval`이나 `header_read_timeout`이 0이거나 `body_read_timeout`이 `Some(Duration::ZERO)`이면 `Server::bind`가 `Kind::Config`로 거절합니다. Go는 0 이하를
   기본값(30초)과 제한 없음으로 읽으므로, 옮길 때 기본값은 `DEFAULT_RELOAD_INTERVAL`로, 제한 없음은 `None`으로 넘깁니다.
-- 요청한 쪽이 스트림을 끊거나 연결이 닫혀도 handler future는 취소되지 않고 끝까지 실행됩니다. 종료 중에는 `drain_timeout`이 지나면 중단됩니다.
+- 요청한 쪽이 스트림을 끊거나 연결이 닫혀도 handler future는 취소되지 않고 끝까지 실행됩니다. 종료 중에는 종료 기한이 지나면 중단됩니다.
   quic-go는 이때 요청 `Context`를 취소하므로, 오래 걸리는 handler는 `tokio::time::timeout`으로 감쌉니다.
 
 ## healthprobe
 
-`healthprobe/`는 shared-go `transport/healthprobe.RunMain`을 옮긴 컨테이너 상태 확인 명령입니다. 봇의 상태 확인 바이너리는
+`healthprobe/`는 shared-go `transport/healthprobe.RunMain`을 옮긴 Iris 스택 서비스 전용 컨테이너 상태 확인 명령입니다. 인증 헤더(`X-API-Key`)와
+`https` = `iris-h3` 위 HTTP/3라는 전송 선택은 스택 서비스의 상태 확인 계약이라 고정이며, 다른 인증 방식이나 TCP TLS 대상에는 쓰지 않습니다. 봇의 상태 확인 바이너리는
 일반 `fn main`에서 `ExitCode::from(healthprobe::run_main(&args, &mut stdout, &mut stderr))`를 돌려줍니다. `run_main`은 자체
 current-thread tokio 런타임을 띄우므로 이미 도는 tokio 런타임 안에서 부르면 패닉합니다.
 
@@ -122,6 +162,11 @@ Go 구현과 다른 점은 다음과 같습니다. 같은 인자·환경 21가�
 - `https`에는 `HEALTHCHECK_CA_CERT_FILE`이 필요합니다(시스템 신뢰 저장소를 쓰지 않음).
   `HEALTHCHECK_CLIENT_CERT_FILE`·`HEALTHCHECK_CLIENT_KEY_FILE`이 설정되어 있으면 클라이언트 인증서를 보내지 않고 오류로 알립니다.
 - 환경 값은 `envutil::Env` 규칙대로 앞뒤 공백을 지우고, UTF-8이 아니면 미설정으로 넘기지 않고 오류(종료 코드 1)로 알립니다.
+- `https` 대상의 TLS 설정은 첫 `https` 확인 때 블로킹 스레드에서 한 번 만들어 같은 실행의 다른 대상과 나눠 씁니다.
+- `https` 연결은 4초 기한과 따로, 모든 확인이 끝난 뒤(기한 초과나 다른 확인의 실패로 중단된 경우 포함) 한꺼번에 닫습니다.
+  닫을 때 CONNECTION_CLOSE가 나가기를 최대 100 ms 기다리므로 명령은 길게는 4.1초 걸리며, 닫기 대기가 확인 기한을 쓰지 않습니다.
+- 상태가 2xx가 아니면 본문을 읽지 않고 상태로 실패합니다. Go는 본문을 64 KiB까지 먼저 읽으므로 그보다 큰 오류 본문을 상태 대신 본문 한도 초과로 알립니다.
+- URL의 userinfo(`user:pass@`)는 `Host`와 요청 대상에서 빼고 보내지 않습니다. Go `net/http`는 이를 Basic 인증 헤더로 보냅니다.
 
 ## workercontract
 
@@ -137,7 +182,10 @@ Go 구현과 다른 점은 다음과 같습니다. 같은 인자·환경 21가�
 | `NewQueueSampler`, `Sample`, `Run` | `QueueSampler::new`, `sample`, `run` |
 | `NewRegistry`, `Register`, `Seal` | `RegistryBuilder::new`, `register`, `seal` → `Registry` |
 | `Registry.Diagnostics`, `Metrics`, `Handler` | `Registry::diagnostics`, `metrics`, `response`(`http::Response<Bytes>`) |
-| `WritePrometheus`, `ShapeProblems`, `Counters`, `ExecutorTracker` | `write_prometheus`, `shape_problems`, `Counters`, `ExecutorTracker` |
+| `WritePrometheus`, `ShapeProblems`, `Counters`, `ExecutorTracker` | `write_prometheus`, `shape_problems`, `Counters`, `ExecutorTracker`. `start_workers`·`begin_attempt`는 drop될 때 스스로 해제되는 `Workers`·`Attempt`를 돌려주므로, 취소·패닉으로 끝난 작업도 실행 중 수에 남지 않습니다 |
+
+`workercontract::Error`는 환경 변수, 프로필 파일, 프로필 내용, 설정 해석(`SettingsProblem`), 등록(`RegistrationProblem`), 봉인, 진단 인코딩 단계별
+variant로 나뉩니다. 표시 문구는 Go와 같고, 진단 인코딩 실패는 `source()`로 `serde_json::Error`를 돌려줍니다.
 
 `ProfileFileChecker::run`과 `QueueSampler::run`은 끝나지 않는 반복이므로 호출자가 작업으로 띄우고 종료할 때 멈춥니다.
 
@@ -157,7 +205,7 @@ Go와 같은 점은 다음과 같습니다. 고정 자료 19건과 변형 73건,
 Go 구현과 다른 점은 다음과 같습니다.
 
 - 봉투와 라벨의 `runtime`은 항상 `rust`입니다. Go에서 옮겨 온 서비스는 시계열의 `runtime` 라벨이 `go`에서 `rust`로 바뀝니다.
-- 지표 값은 `MetricValue`(`Flag`·`Count`·`Seconds`)로 두고 소수로 씁니다. Go는 `1.7871264e+09`처럼 지수로 쓰는 값이 있지만 수는 같습니다.
+- 지표 값은 `MetricValue`(`Flag`·`Count`·`Seconds`·`Timestamp`)로 두고 소수로 씁니다. `Timestamp`는 1970년 이전 시각을 음수로 씁니다. Go는 `1.7871264e+09`처럼 지수로 쓰는 값이 있지만 수는 같습니다.
 - 설정 해석은 꺼낸 값을 다시 직렬화해 원본과 키 집합·객체와 배열 구분을 재귀로 비교하므로, 설정 형식은 `Deserialize`와 `Serialize`를 함께
   구현하고 `skip_serializing_if`를 쓰지 않습니다. `null`은 `Option` 필드만 받지만, `serde_json::Value` 필드는 `null`도 받습니다(Go의 `any`는 거부).
 - settings 안의 유한하지 않은 수(`1e400`)를 Go는 설정 해석 때, Rust는 프로필 적재 때 거부합니다.
@@ -180,12 +228,16 @@ rusqlite 0.43.0 `bundled`의 SQLite 3.54.1로, Go 드라이버(ncruces go-sqlite
 | `Reader()` | `Db::read(\|connection\| ...)`. 닫힘의 오류 형식은 `From<sqlitedb::Error>`를 구현하며, `rusqlite::Error`는 `?`로 `sqlitedb::Error`가 됩니다. |
 | `MustQuery` | `include_str!` |
 
-`Db::write`의 결과는 넷으로 나뉩니다. `NotStarted`는 관문이나 `BEGIN`에서 멈춰 실행하지 않은 경우, `Aborted(E)`는 닫힘이 돌려준
-오류로 되돌린 경우, `Expired`는 닫힘은 끝났지만 기한이 지나 되돌린 경우, `CommitUnknown`은 `COMMIT`이 실패해 결과를 모르는 경우입니다.
+`Db::write`의 결과는 다섯으로 나뉩니다. `NotStarted`는 관문이나 `BEGIN`에서 멈춰 실행하지 않은 경우, `Aborted(E)`는 닫힘이 돌려준
+오류로 되돌린 경우, `Expired`는 닫힘은 끝났지만 기한이 지나 되돌린 경우, `RolledBack`은 닫힘은 성공했지만 `COMMIT` 전에 busy timeout을
+설정값으로 되돌리지 못해 쓰기를 되돌리고 그 연결을 버린 경우, `CommitUnknown`은 `COMMIT`이 실패해 결과를 모르는 경우입니다.
 기한은 관문 대기, SQLite 잠금 대기(busy timeout을 남은 시간으로 줄임), 닫힘 안의 문장 실행(진행 처리기로 중단)을 함께 묶고,
 쓰기가 끝나면 해제되어 다음 쓰기에 남지 않습니다. 기한이 이미 지났으면 Go처럼 닫힘을 부르지 않고 `NotStarted`로 끝납니다.
-기한 때문에 문장이 중단되면 SQLite가 트랜잭션을 되돌리고 그 문장은 `ErrorCode::OperationInterrupted` 오류를 냅니다. 닫힘이 이 오류를 돌려주면
-`Aborted(E)`로, 오류를 삼키고 `Ok`를 돌려주면 `Expired`로 끝납니다. 중단 뒤 닫힘이 실행한 문장은 커밋되지 않습니다(닫힘이 끝날 때까지 커밋 훅이 커밋을 거부).
+`BEGIN`이 기한 안에 잠금을 얻지 못하거나 중단되면 `NotStarted(Error::Deadline)`이고, 그 밖의 `BEGIN` 오류(손상, I/O 등)는 기한이 지났어도
+`NotStarted(Error::Sqlite)`로 그대로 남습니다. 기한 때문에 문장이 중단되면 SQLite가 트랜잭션을 되돌리고 그 문장은 `ErrorCode::OperationInterrupted`
+오류를 냅니다. 닫힘이 이 오류를 돌려주든 삼키고 `Ok`를 돌려주든 결과는 `Expired`입니다. 중단 뒤 닫힘이 실행한 문장은 커밋되지 않습니다(닫힘이
+끝날 때까지 커밋 훅이 커밋을 거부). 닫힘이 기한 안에 끝나 `COMMIT`에 들어가면 busy timeout을 설정값으로 되돌려, 남은 시간이 짧아도 잠금 대기
+때문에 `CommitUnknown`이 되지 않습니다. 닫힘이 패닉해도 커밋 거부는 풀려 이후 마이그레이션·정비의 커밋을 막지 않습니다.
 `Db::close`는 백그라운드 정비를 멈추고(관문을 기다리던 정비는 버림) 우선 관문을 얻은 뒤 닫습니다. `close` future를 중간에 버려도 닫기는 별도 작업에서 끝까지 진행됩니다.
 
 Go와 같은 점은 다음과 같습니다. 같은 파일을 Go와 Rust가 번갈아 열어 아래 동작이 같음을 확인했습니다.
@@ -204,37 +256,12 @@ Go 구현과 다른 점은 다음과 같습니다.
 - 닫힘이 끝난 뒤 기한이 지난 쓰기를 Go는 커밋 실패(`ErrCommit`)로 알리지만, Rust는 되돌린 뒤 `Expired`로 알립니다. 쓰기 future를
   중간에 버리면 관문 대기 중에는 시작하지 않고, 실행 중에는 끝까지 실행되며 호출자는 결과를 받지 못합니다. 결과가 필요하면 기한을 씁니다.
 - `close`를 두 번 부르면 두 번째는 `Error::Closed`를 돌려줍니다. Go는 첫 번째 결과를 다시 돌려줍니다.
+  `close`가 시작된 뒤 들어온 쓰기는 시작하지 않고 `WriteError::NotStarted(Error::Closed)`로, 읽기는 `Error::Closed`로 끝나 닫힘의 checkpoint와 겹치지 않습니다.
 - busy timeout은 1 ms 이상 `i32::MAX` 밀리초 이하만 받습니다. Go는 더 긴 값을 옵션에서 받은 뒤 쓰기 연결 설정 확인에서 실패합니다.
 - 모든 연결이 큰따옴표 문자열 리터럴을 거부합니다. Go 드라이버 빌드(`SQLITE_DQS=0`)와 같은 동작을 연결 설정으로 맞췄습니다.
 - 엔진 빌드 옵션이 다릅니다. Go 빌드에만 수학 함수, `generate_series`, `decimal`·`ieee754`·`uuid`·`regexp`·`base64` 함수와
   `LIKE_DOESNT_MATCH_BLOBS`·`STRICT_SUBTYPE`이 있고, FTS·R-Tree·`dbstat`은 Rust 빌드에만 있습니다.
 - 공개 `Checkpoint`와 `Writer()`·`Reader()`의 원시 풀 접근은 두지 않았습니다. 이를 부르는 소비자 코드가 없습니다.
-
-## retry
-
-`retry/`는 shared-go `pkg/backoff`의 지수 대기 계산과 `pkg/retry`의 재시도 루프를 옮긴 크레이트입니다.
-
-| shared-go | Rust |
-|---|---|
-| `backoff.ComputeExponentialBackoff(attempt, base, max, jitter)` | `retry::exponential_backoff(attempt, base, max_interval, jitter)` |
-| `retry.WithRetry(ctx, RetryOptions{...}, fn)` | `retry::with_retry(&RetryPolicy { .. }, &mut hooks, \|\| async { ... })` |
-
-`RetryPolicy`는 `max_attempts`, `base_delay`, `max_delay`, `jitter` 값만 담습니다. Go의 `ShouldRetry`·`DelayOverride`·`OnRetry`는
-`RetryHooks<E>` 트레이트의 `should_retry`·`delay`·`on_retry` 메서드이며, 모두 기본 구현이 있어 필요한 것만 구현합니다. 훅이 필요 없으면 `&mut ()`을 넘깁니다.
-메서드는 `&mut self`를 받으므로 훅이 상태를 쌓을 수 있습니다. 대기 시간은 시도마다 두 배로 늘고, 덮어쓰기를 적용한 뒤 `max_delay`로 자릅니다.
-`on_retry`는 실패한 시도 번호(1부터)와 오류, 대기 시간을 받습니다.
-`exponential_backoff`의 jitter는 상한을 적용한 뒤 `[0, jitter)` 범위에서 더하므로 결과가 `max_interval`을 넘을 수 있고, 최댓값에서 포화합니다.
-대기는 `tokio::time::sleep`이고 취소는 future를 drop해 이뤄집니다. 대기가 0이면 Go처럼 타이머 없이 곧바로 다시 시도합니다. 대기 계산 504가지, 재시도 사례 192가지(시도 횟수, 성공 시점,
-`should_retry` 거절, 덮어쓰기, 상한), jitter 범위 5가지를 Go 구현과 대조해 모두 같았습니다.
-
-Go 구현과 다른 점은 다음과 같습니다.
-
-- 상한 없음은 `None`입니다(Go는 0). `Duration`에는 음수가 없으므로 Go의 음수 덮어쓰기 오류가 없습니다.
-- `max_attempts`는 `NonZeroU32`이므로 Go처럼 0을 1로 바꾸지 않습니다. 마지막 시도가 실패하면 `should_retry`를 부르지 않고 오류를 돌려줍니다.
-- 마지막 오류를 감싸지 않고 그대로 돌려줍니다. Go는 `ShouldRetry`가 거절한 오류를 `retry aborted by ShouldRetry predicate`로 감쌉니다.
-- 대기 함수 주입(`Sleep`)은 없고, 시험은 tokio의 멈춘 시계(`start_paused`)로 합니다.
-- `max_delay`가 있으면 jitter를 뺀 값까지만 지수 대기를 키운 뒤 jitter를 더하므로, 상한에 닿은 뒤에도 대기가 `[max_delay - jitter, max_delay)`에 흩어집니다.
-  Go는 jitter를 더한 뒤 상한으로 잘라 이 구간에서 모든 대기가 `max_delay`로 같아집니다.
 
 ## httputil
 
@@ -242,14 +269,34 @@ Go 구현과 다른 점은 다음과 같습니다.
 
 | shared-go `httputil` | Rust |
 |---|---|
-| `ConstantTimeStringEqual` | `httputil::constant_time_eq` |
+| `ConstantTimeStringEqual` | `httputil::constant_time_eq`. 문자열과 바이트(`AsRef<[u8]>`)를 모두 받습니다 |
 | `ReadAllLimited`, `ErrResponseBodyTooLarge` | `httputil::read_limited(body, limit)`, `ReadError::TooLarge` |
 
 `read_limited`는 `http_body::Body`를 한도까지 모으고, 한도를 1바이트라도 넘으면 `TooLarge { limit }`로 끝냅니다. `size_hint`로 길이를
 알리는 본문(hyper `Incoming`의 `Content-Length` 등)은 그 하한이 한도를 넘으면 읽지 않고 바로 거절합니다. `iris_h3::RecvBody`는 길이를 알리지 않으므로
-`content-length` 헤더 확인은 호출자가 맡습니다. trailers 프레임은 건너뜁니다. hyper `Incoming`과 `iris_h3::RecvBody`가
+`content-length` 헤더 확인은 호출자가 맡습니다. trailers 프레임은 건너뜁니다. 한 조각으로 끝나는 본문은 복사하지 않고 그 `Bytes`를
+그대로 돌려주고, 여러 조각이면 받은 양에 남은 길이 힌트를 더해 한도를 넘지 않게 잡은 버퍼에 모읍니다. 상대가 알린 길이가 커도
+받은 양보다 1 MiB 넘게 미리 잡지 않습니다. hyper `Incoming`과 `iris_h3::RecvBody`가
 모두 `Body`이므로 같은 함수로 읽습니다. 파일처럼 `Body`가 아닌 입력은 `std::io::Read::take`로 읽습니다.
-한도·크기·조각 크기 96가지와 문자열 비교 6쌍을 Go 구현과 대조해 모두 같았습니다.
+한도·크기·조각 크기 96가지와 문자열 비교 6쌍을 Go 구현과 대조해 모두 같았습니다. 한도 초과 문구는 요청 본문에도 쓰이므로
+Go `ErrResponseBodyTooLarge`의 `response body` 대신 `httputil: body exceeds limit: max_bytes=<한도>`입니다.
+
+## logging
+
+`logging/`은 hololive-bot과 chat-bot-go-kakao에 따로 있던 tracing 로거를 합친 크레이트입니다. Go `log/slog` JSON 핸들러와 같은 줄을 쓰고, 비밀 값을 가리며, 파일 회전·보관·압축을 합니다.
+서비스마다 다른 점은 `Policy`로 받습니다. `privacy_keys`는 값을 가릴 필드 이름(정규화한 이름)이고, `dotted_groups`는 `a.b` 같은 필드 이름을 Go `slog.Group`처럼 `{"a":{"b":…}}`로 쓸지 정합니다.
+
+| 항목 | 동작 |
+|---|---|
+| `Config { level, dir, file, max_size_mb, max_backups, max_age_days, compress, policy }` | `dir`이 `None`이면 stdout에만 동기로 씁니다. 값이 있으면 파일 레인과 stdout 레인을 함께 씁니다. 회전 한도가 0이면 `Error::InvalidConfig`입니다. |
+| `install(&Config)`, `Builder::new(&Config)` | 전역 subscriber를 설치하거나(`install`) subscriber와 `Guard`를 돌려줍니다(`build`). 오류 문구는 Go `logging.go`처럼 원인을 이어 붙인 한 줄입니다. |
+| 파일 레인 | 전용 스레드가 씁니다. 대기열은 256줄이고, 가득 차면 로그를 남기는 쪽이 기다리며 줄을 버리지 않습니다. 쓰기 실패는 `Stats::file_write_failed`로 셉니다. |
+| stdout 레인 | 전용 스레드가 씁니다. 대기열 256줄이 차면 버리고 `stdout_dropped`로 세며, 64 KiB를 넘는 줄은 상관 필드만 남긴 요약으로 바꿉니다. |
+| `Guard` drop | stdout 레인을 최대 2초 기다리고, 잃은 줄이 있으면 요약 줄을 파일에 남긴 뒤, 파일 대기열의 모든 줄이 쓰일 때까지 기다립니다. 파일 대기열 비우기에는 시간 상한이 없습니다. drop이 돌아왔을 때 앞선 줄이 모두 파일에 있다는 보장을 지키기 위한 결정이며, 디스크가 멈추면 drop을 부른 스레드(Tokio 작업 스레드일 수 있음)도 쓰기가 끝날 때까지 기다립니다. |
+| `redact_diagnostic(&str)` | 서비스 정책과 무관한 비밀 값(Bearer, URL 자격 증명, `token=` 등)을 가립니다. |
+
+`Guard`를 drop하지 않고 프로세스가 끝나면(신호의 기본 동작으로 강제 종료, `process::exit`) 파일 대기열에 남은 줄을 잃을 수 있습니다.
+`logging/src/testdata/golden.jsonl`(hololive-bot 정책)과 `cbgk-golden.jsonl`(chat-bot-go-kakao 정책)은 두 Go 서비스가 기록한 줄이고, 시험은 각 정책으로 같은 이벤트를 다시 내어 바이트 단위로 비교합니다.
 
 ## envutil
 
@@ -259,16 +306,19 @@ Go 구현과 다른 점은 다음과 같습니다.
 | shared-go `envutil` | Rust |
 |---|---|
 | `LoadDotenv(DotenvOptions{LocalEnableKey, LocalPathKey})` | `Env::load(DotenvOptions { enable_key, path_key })` |
-| `String`, `IntE`·`Int64E`, `BoolE` | `Env::string`, `Env::int`(i64), `Env::bool`; 기본값 없이 `Option`으로 읽을 때는 `Env::get`(비었거나 없으면 `None`) |
+| `String`, `IntE`·`Int64E`, `BoolE` | `Env::get`, `Env::int`·`Env::int64`(둘 다 i64이고 오류 문구의 종류만 `int`·`int64`로 다름), `Env::bool`. 비었거나 없으면 `None`이므로 Go의 기본값 인자는 호출자가 `unwrap_or`로 넘깁니다 |
 | `StringOrSecretFile` | `Env::string_or_secret_file`(둘 다 없으면 `None`) |
 | `os.Getenv`, `os.LookupEnv` | `Env::var_os` |
 
 `Env::from_process`는 dotenv 없이 프로세스 환경만 담고, `Env::from_vars`는 주어진 쌍으로 만듭니다. dotenv는 이미 있는 키를 덮지 않으며,
 앞 줄이 정한 키도 덮지 않습니다. 줄 형식(`export ` 접두사, 바깥 따옴표 한 겹, 64 KiB 줄 한도), 활성화 키, 없는 파일과 디렉터리 처리는 Go와 같습니다.
-파일은 줄 단위로 읽으므로 `/dev/zero`처럼 끝나지 않는 파일도 첫 64 KiB 줄에서 멈춥니다.
+dotenv는 정규 파일만 읽습니다. FIFO·장치는 막히지 않는 플래그로 열어 확인한 뒤 `dotenv file must be regular file` 오류로 거부합니다.
 비밀 파일은 Go처럼 symlink, 정규 파일이 아닌 것, 소유자 읽기가 없거나 그룹 쓰기·실행·다른 사용자 권한이 있는 것, 빈 내용을 거부하고,
 열기 전후의 파일이 같은지 확인하며, 오류에 값을 넣지 않습니다. 값 29가지, 비밀 파일 17가지, dotenv 17가지를 Go 구현과 대조했고,
 아래 차이 말고는 같았습니다.
+
+`envutil::Error`는 `NotUtf8`·`Invalid { kind, key, cause }`·`BothSet`·`SecretFile { problem }`·`Dotenv { problem }`으로 나뉘어 호출자가 원인별로
+분기할 수 있습니다. 표시 문구는 Go 문구 그대로이고, 파일을 열거나 읽다 난 실패는 `source()`로 `io::Error`를 돌려줍니다.
 
 Go 구현과 다른 점은 다음과 같습니다.
 
@@ -276,7 +326,8 @@ Go 구현과 다른 점은 다음과 같습니다.
 - dotenv가 중간 줄에서 실패하면 아무 값도 적용하지 않습니다. Go는 실패한 줄 앞까지 프로세스 환경에 남깁니다.
 - 서비스 dotenv(`EnvFileKey`·`RequireStaticSecretsKey`·`DefaultPath`), `LocalPaths`, `StringRaw`·`DurationE`·`List`·`Map`은 옮기지 않았습니다.
   소비자 둘이 함께 쓰지 않는 기능입니다.
-- 정수 오류 문구의 종류는 `int` 하나입니다(Go `Int64E`는 `int64`).
+- dotenv 경로가 FIFO·장치처럼 정규 파일이 아니면 거부합니다. Go 로컬 dotenv는 FIFO에서 쓰는 쪽을 기다리며 멈추고, `/dev/zero`는 64 KiB 줄 한도까지 읽고 실패합니다.
+  디렉터리를 가리키는 symlink는 `dotenv path is directory`로 거부합니다. Go는 `Lstat`으로 판정해 열기까지 한 뒤 읽기 오류(`is a directory`)로 실패합니다.
 - `string_or_secret_file`은 값도 파일도 없을 때 빈 문자열 대신 `None`을 돌려줍니다.
 - 비밀 파일은 64 KiB까지만 읽고, 더 크면 `is larger than 65536 bytes` 오류로 거부합니다. Go는 크기 제한 없이 읽습니다.
 

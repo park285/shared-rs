@@ -4,7 +4,7 @@ use std::os::unix::fs::MetadataExt;
 
 use rustix::fs::{Mode, OFlags};
 
-use crate::error::Error;
+use crate::error::{Error, SecretProblem};
 
 const MAX_SECRET_BYTES: u64 = 64 * 1024;
 
@@ -12,50 +12,50 @@ const MAX_SECRET_BYTES: u64 = 64 * 1024;
 mod tests;
 
 pub fn read(file_key: &str, path: &str) -> Result<String, Error> {
-    let describe =
-        |problem: &str| format!("envutil: secret file: {file_key} path {path:?} {problem}");
-    let before = fs::symlink_metadata(path)
-        .map_err(|error| Error::io(describe("is not readable"), error))?;
-    check(&before).map_err(|problem| Error::new(describe(&problem)))?;
-    let file = open(path).map_err(|error| Error::io(describe("is not readable"), error))?;
+    let fail = |problem| Error::SecretFile {
+        file_key: file_key.to_owned(),
+        path: path.to_owned(),
+        problem,
+    };
+    let before =
+        fs::symlink_metadata(path).map_err(|error| fail(SecretProblem::Unreadable(error)))?;
+    check(&before).map_err(fail)?;
+    let file = open(path).map_err(|error| fail(SecretProblem::Unreadable(error)))?;
     let opened = file
         .metadata()
-        .map_err(|error| Error::io(describe("cannot be inspected"), error))?;
-    check(&opened).map_err(|problem| Error::new(describe(&problem)))?;
+        .map_err(|error| fail(SecretProblem::Uninspectable(error)))?;
+    check(&opened).map_err(fail)?;
     if (before.dev(), before.ino()) != (opened.dev(), opened.ino()) {
-        return Err(Error::new(describe("changed while opening")));
+        return Err(fail(SecretProblem::Replaced));
     }
     let mut bytes = Vec::new();
     file.take(MAX_SECRET_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|error| Error::io(describe("cannot be read"), error))?;
+        .map_err(|error| fail(SecretProblem::Unread(error)))?;
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_SECRET_BYTES {
-        return Err(Error::new(describe(&format!(
-            "is larger than {MAX_SECRET_BYTES} bytes"
-        ))));
+        return Err(fail(SecretProblem::TooLarge {
+            limit: MAX_SECRET_BYTES,
+        }));
     }
-    let text = String::from_utf8(bytes).map_err(|_| Error::new(describe("is not valid UTF-8")))?;
+    let text = String::from_utf8(bytes).map_err(|_| fail(SecretProblem::NotUtf8))?;
     let value = text.trim();
     if value.is_empty() {
-        return Err(Error::new(describe("is empty")));
+        return Err(fail(SecretProblem::Empty));
     }
     Ok(value.to_owned())
 }
 
-fn check(metadata: &Metadata) -> Result<(), String> {
+fn check(metadata: &Metadata) -> Result<(), SecretProblem> {
     let kind = metadata.file_type();
     if kind.is_symlink() {
-        return Err("must not be a symlink".to_owned());
+        return Err(SecretProblem::Symlink);
     }
     if !kind.is_file() {
-        return Err("must be a regular file".to_owned());
+        return Err(SecretProblem::NotRegular);
     }
     let permissions = metadata.mode() & 0o777;
     if permissions & 0o400 == 0 || permissions & 0o137 != 0 {
-        return Err(format!(
-            "has insecure permissions {}",
-            symbolic(permissions)
-        ));
+        return Err(SecretProblem::Permissions(permissions));
     }
     Ok(())
 }
@@ -63,15 +63,4 @@ fn check(metadata: &Metadata) -> Result<(), String> {
 fn open(path: &str) -> io::Result<File> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     Ok(File::from(rustix::fs::open(path, flags, Mode::empty())?))
-}
-
-fn symbolic(permissions: u32) -> String {
-    let marks = b"rwxrwxrwx".iter().enumerate().map(|(index, mark)| {
-        if permissions & (0o400 >> index) == 0 {
-            '-'
-        } else {
-            char::from(*mark)
-        }
-    });
-    std::iter::once('-').chain(marks).collect()
 }

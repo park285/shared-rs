@@ -1,16 +1,20 @@
 #[cfg(test)]
 mod tests;
 
+use std::fmt;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
-use tokio::sync::Mutex;
+use tokio::sync::watch;
 
-use crate::connection::{ClientConfig, Connection, Response, connect};
+use crate::connection::{
+    ClientConfig, Connection, Response, client_endpoint, establish, handshake_deadline, start,
+    within,
+};
 use crate::error::{Error, Kind};
 
 pub type GuardError = Box<dyn std::error::Error + Send + Sync>;
@@ -32,7 +36,7 @@ pub fn select_address(addresses: &[SocketAddr], want_ipv6: bool) -> Option<Socke
 pub async fn resolve(host: &str, port: u16, want_ipv6: bool) -> Result<SocketAddr, Error> {
     let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
         .await
-        .map_err(|error| Error::new(Kind::Resolve, format!("lookup IP address: {error}")))?
+        .map_err(|error| Error::caused(Kind::Resolve, "lookup IP address", error))?
         .collect();
     select_address(&addresses, want_ipv6)
         .ok_or_else(|| Error::new(Kind::Resolve, format!("no addresses for {host}")))
@@ -46,19 +50,40 @@ pub struct ClientOptions {
     pub handshake_timeout: Option<Duration>,
 }
 
+impl fmt::Debug for ClientOptions {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ClientOptions")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("server_name", &self.server_name)
+            .field("guard", &self.guard.is_some())
+            .field("handshake_timeout", &self.handshake_timeout)
+            .finish()
+    }
+}
+
 pub struct Client {
     config: ClientConfig,
     options: ClientOptions,
     cached: Mutex<Option<Arc<Connection>>>,
+    dialing: tokio::sync::Mutex<()>,
+    endpoints: Mutex<[Option<quinn::Endpoint>; 2]>,
+    closed: watch::Sender<bool>,
 }
 
-fn copy(request: &http::Request<()>) -> http::Request<()> {
-    let mut copied = http::Request::new(());
-    *copied.method_mut() = request.method().clone();
-    *copied.uri_mut() = request.uri().clone();
-    *copied.version_mut() = request.version();
-    *copied.headers_mut() = request.headers().clone();
-    copied
+impl fmt::Debug for Client {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Client")
+            .field("options", &self.options)
+            .field("closed", &*self.closed.borrow())
+            .finish_non_exhaustive()
+    }
+}
+
+fn closed() -> Error {
+    Error::new(Kind::Closed, "h3 client closed")
 }
 
 impl Client {
@@ -66,8 +91,31 @@ impl Client {
         Self {
             config,
             options,
-            cached: Mutex::new(None),
+            cached: Mutex::default(),
+            dialing: tokio::sync::Mutex::new(()),
+            endpoints: Mutex::default(),
+            closed: watch::Sender::new(false),
         }
+    }
+
+    fn endpoints(&self) -> std::sync::MutexGuard<'_, [Option<quinn::Endpoint>; 2]> {
+        self.endpoints
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn endpoint(&self, address: SocketAddr) -> Result<quinn::Endpoint, Error> {
+        let mut endpoints = self.endpoints();
+        if *self.closed.borrow() {
+            return Err(closed());
+        }
+        let slot = &mut endpoints[usize::from(address.is_ipv6())];
+        if let Some(endpoint) = slot {
+            return Ok(endpoint.clone());
+        }
+        let endpoint = client_endpoint(address)?;
+        *slot = Some(endpoint.clone());
+        Ok(endpoint)
     }
 
     async fn address(&self) -> Result<SocketAddr, Error> {
@@ -82,41 +130,69 @@ impl Client {
         guard
             .check(address.ip())
             .await
-            .map_err(|error| Error::new(Kind::Denied, error))?;
+            .map_err(|error| Error::wrapped(Kind::Denied, error))?;
         Ok(address)
     }
 
     async fn dial(&self) -> Result<Connection, Error> {
-        let address = self.address().await?;
+        let deadline = handshake_deadline(self.options.handshake_timeout);
+        let address = within(deadline, self.address()).await?;
         let server_name = self
             .options
             .server_name
             .as_deref()
             .unwrap_or(&self.options.host);
-        connect(
-            &self.config,
-            address,
-            server_name,
-            self.options.handshake_timeout,
-        )
-        .await
+        let endpoint = self.endpoint(address)?;
+        let connecting = start(&endpoint, &self.config, address, server_name).map_err(|error| {
+            if matches!(error, quinn::ConnectError::EndpointStopping) {
+                self.endpoints()[usize::from(address.is_ipv6())] = None;
+            }
+            Error::wrapped(Kind::Failed, error)
+        })?;
+        establish(endpoint, connecting, deadline).await
+    }
+
+    fn cache(&self) -> std::sync::MutexGuard<'_, Option<Arc<Connection>>> {
+        self.cached.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn live(&self) -> Result<Option<Arc<Connection>>, Error> {
+        if *self.closed.borrow() {
+            return Err(closed());
+        }
+        Ok(self
+            .cache()
+            .as_ref()
+            .filter(|connection| !connection.is_closed())
+            .map(Arc::clone))
     }
 
     async fn connection(&self) -> Result<Arc<Connection>, Error> {
-        let mut cached = self.cached.lock().await;
-        if let Some(connection) = cached.as_ref()
-            && !connection.is_closed()
-        {
-            return Ok(Arc::clone(connection));
+        if let Some(live) = self.live()? {
+            return Ok(live);
         }
-        *cached = None;
-        let fresh = Arc::new(self.dial().await?);
+        let mut closing = self.closed.subscribe();
+        let _turn = tokio::select! {
+            turn = self.dialing.lock() => turn,
+            _ = closing.wait_for(|closed| *closed) => return Err(closed()),
+        };
+        if let Some(live) = self.live()? {
+            return Ok(live);
+        }
+        let fresh = tokio::select! {
+            dialed = self.dial() => Arc::new(dialed?),
+            _ = closing.wait_for(|closed| *closed) => return Err(closed()),
+        };
+        let mut cached = self.cache();
+        if *self.closed.borrow() {
+            return Err(closed());
+        }
         *cached = Some(Arc::clone(&fresh));
         Ok(fresh)
     }
 
-    async fn forget(&self, stale: &Arc<Connection>) {
-        let mut cached = self.cached.lock().await;
+    fn forget(&self, stale: &Arc<Connection>) {
+        let mut cached = self.cache();
         if cached
             .as_ref()
             .is_some_and(|current| Arc::ptr_eq(current, stale))
@@ -131,20 +207,22 @@ impl Client {
         body: &[Bytes],
     ) -> Result<Response, Error> {
         let connection = self.connection().await?;
-        match Arc::clone(&connection).send(copy(request), body).await {
+        match Arc::clone(&connection).send(request.clone(), body).await {
             Err(error) if error.kind() == Kind::Unprocessed => {
-                self.forget(&connection).await;
+                self.forget(&connection);
                 let fresh = self.connection().await?;
-                fresh.send(copy(request), body).await
+                fresh.send(request.clone(), body).await
             }
             outcome => outcome,
         }
     }
 
     pub async fn close(&self) {
-        let connection = self.cached.lock().await.take();
+        self.closed.send_replace(true);
+        let connection = self.cache().take();
         if let Some(connection) = connection {
             connection.close_flushed().await;
         }
+        *self.endpoints() = [None, None];
     }
 }

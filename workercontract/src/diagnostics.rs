@@ -13,7 +13,7 @@ pub struct DiagnosticsEnvelope {
     pub contract_version: u32,
     pub service: String,
     pub role: String,
-    pub observed_at_epoch_ms: u64,
+    pub observed_at_epoch_ms: i64,
     pub complete: bool,
     pub profile: ProfileDiagnostics,
     pub workers: BTreeMap<String, WorkerDiagnostics>,
@@ -25,7 +25,7 @@ pub struct ProfileDiagnostics {
     pub id: String,
     pub hash: String,
     pub file_match: bool,
-    pub file_checked_at_epoch_ms: u64,
+    pub file_checked_at_epoch_ms: i64,
     pub file_error_code: Option<ProfileFileErrorCode>,
 }
 
@@ -58,6 +58,6 @@ pub struct QueueDiagnostics {
     pub depth: Option<u64>,
     pub oldest_queued_age_ms: Option<u64>,
     pub snapshot_status: QueueSnapshotStatus,
-    pub last_success_at_epoch_ms: Option<u64>,
+    pub last_success_at_epoch_ms: Option<i64>,
     pub error_code: Option<QueueSnapshotErrorCode>,
 }

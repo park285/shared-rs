@@ -1,7 +1,9 @@
+use std::fmt;
 use std::mem::DropGuard;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -10,8 +12,9 @@ use h3::error::{Code, StreamError};
 use http_body::{Body, Frame};
 use quinn::crypto::rustls::{HandshakeData, QuicClientConfig};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
-use crate::error::{Error, Kind};
+use crate::error::{Error, Kind, Source};
 use crate::roots::Roots;
 use crate::verifier::Verifier;
 
@@ -51,16 +54,24 @@ impl QuicSettings {
 #[derive(Clone)]
 pub struct ClientConfig(quinn::ClientConfig);
 
-fn config_error(error: impl std::fmt::Display) -> Error {
-    Error::new(Kind::Config, error)
+impl fmt::Debug for ClientConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ClientConfig")
+            .finish_non_exhaustive()
+    }
 }
 
-fn failed(error: impl std::fmt::Display) -> Error {
-    Error::new(Kind::Failed, error)
+fn config_error(error: impl Into<Source>) -> Error {
+    Error::wrapped(Kind::Config, error)
+}
+
+fn failed(error: impl Into<Source>) -> Error {
+    Error::wrapped(Kind::Failed, error)
 }
 
 pub fn client_config(roots: &Roots, settings: QuicSettings) -> Result<ClientConfig, Error> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let verifier = Verifier::new(roots, Arc::clone(&provider)).map_err(config_error)?;
     let mut crypto = rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
@@ -82,11 +93,21 @@ pub struct Connection {
     quic: quinn::Connection,
     _driver: Driver,
     endpoint: quinn::Endpoint,
+    ended: Arc<AtomicBool>,
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+impl fmt::Debug for Connection {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Connection")
+            .field("remote", &self.quic.remote_address())
+            .finish_non_exhaustive()
     }
 }
 
@@ -96,11 +117,11 @@ fn connection_error(error: &quinn::ConnectionError) -> Error {
     } else {
         Kind::Failed
     };
-    Error::new(kind, error)
+    Error::wrapped(kind, error.clone())
 }
 
-fn stream_error(error: &StreamError) -> Error {
-    let unprocessed = match error {
+fn stream_error(error: StreamError) -> Error {
+    let unprocessed = match &error {
         StreamError::RemoteClosing { .. } => true,
         StreamError::RemoteTerminate { code, .. } => *code == Code::H3_REQUEST_REJECTED,
         _ => false,
@@ -110,7 +131,7 @@ fn stream_error(error: &StreamError) -> Error {
     } else {
         Kind::Failed
     };
-    Error::new(kind, error)
+    Error::wrapped(kind, error)
 }
 
 fn negotiated_h3(quic: &quinn::Connection) -> Result<(), Error> {
@@ -124,43 +145,84 @@ fn negotiated_h3(quic: &quinn::Connection) -> Result<(), Error> {
     Err(Error::new(Kind::Protocol, "h3 ALPN was not negotiated"))
 }
 
+pub fn client_endpoint(address: SocketAddr) -> Result<quinn::Endpoint, Error> {
+    let bind = if address.is_ipv4() {
+        SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
+    } else {
+        SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))
+    };
+    quinn::Endpoint::client(bind).map_err(failed)
+}
+
 pub async fn connect(
     config: &ClientConfig,
     address: SocketAddr,
     server_name: &str,
     handshake_timeout: Option<Duration>,
 ) -> Result<Connection, Error> {
-    let bind = if address.is_ipv4() {
-        SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
-    } else {
-        SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))
-    };
-    let endpoint = quinn::Endpoint::client(bind).map_err(failed)?;
-    let connecting = endpoint
-        .connect_with(config.0.clone(), address, server_name)
-        .map_err(failed)?;
-    let handshake = match handshake_timeout {
-        Some(limit) => tokio::time::timeout(limit, connecting)
+    let deadline = handshake_deadline(handshake_timeout);
+    let endpoint = client_endpoint(address)?;
+    let connecting = start(&endpoint, config, address, server_name).map_err(failed)?;
+    establish(endpoint, connecting, deadline).await
+}
+
+pub fn handshake_deadline(limit: Option<Duration>) -> Option<Instant> {
+    limit.and_then(|limit| Instant::now().checked_add(limit))
+}
+
+pub async fn within<T>(
+    deadline: Option<Instant>,
+    work: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    match deadline {
+        Some(deadline) => tokio::time::timeout_at(deadline, work)
             .await
             .map_err(|_| Error::new(Kind::TimedOut, "timeout: no recent network activity"))?,
-        None => connecting.await,
-    };
-    let quic = handshake.map_err(|error| connection_error(&error))?;
-    negotiated_h3(&quic)?;
-    let (mut driver, sender) = h3::client::new(h3_quinn::Connection::new(quic.clone()))
-        .await
-        .map_err(failed)?;
-    let task = tokio::spawn(async move {
-        let _ = std::future::poll_fn(|context| driver.poll_close(context)).await;
+        None => work.await,
+    }
+}
+
+pub fn start(
+    endpoint: &quinn::Endpoint,
+    config: &ClientConfig,
+    address: SocketAddr,
+    server_name: &str,
+) -> Result<quinn::Connecting, quinn::ConnectError> {
+    endpoint.connect_with(config.0.clone(), address, server_name)
+}
+
+pub async fn establish(
+    endpoint: quinn::Endpoint,
+    connecting: quinn::Connecting,
+    deadline: Option<Instant>,
+) -> Result<Connection, Error> {
+    let (quic, mut driver, sender) = within(deadline, async {
+        let quic = connecting.await.map_err(|error| connection_error(&error))?;
+        negotiated_h3(&quic)?;
+        let (driver, sender) = h3::client::new(h3_quinn::Connection::new(quic.clone()))
+            .await
+            .map_err(failed)?;
+        Ok((quic, driver, sender))
+    })
+    .await?;
+    let ended = Arc::new(AtomicBool::new(false));
+    let task = tokio::spawn({
+        let ended = Arc::clone(&ended);
+        async move {
+            let _ended = DropGuard::new(ended, |ended| ended.store(true, Ordering::Release));
+            let _ = std::future::poll_fn(|context| driver.poll_close(context)).await;
+        }
     });
     Ok(Connection {
         sender,
         quic,
         _driver: DropGuard::new(task, |handle| handle.abort()),
         endpoint,
+        ended,
     })
 }
 
+#[derive(Debug)]
 pub struct Response {
     pub head: http::response::Parts,
     pub body: RecvBody,
@@ -169,6 +231,12 @@ pub struct Response {
 pub struct RecvBody {
     stream: h3::client::RequestStream<h3_quinn::BidiStream<Bytes>, Bytes>,
     _connection: Arc<Connection>,
+}
+
+impl fmt::Debug for RecvBody {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("RecvBody").finish_non_exhaustive()
+    }
 }
 
 impl RecvBody {
@@ -194,7 +262,7 @@ impl Body for RecvBody {
             .map(|received| match received {
                 Ok(Some(mut data)) => Some(Ok(Frame::data(data.copy_to_bytes(data.remaining())))),
                 Ok(None) => None,
-                Err(error) => Some(Err(stream_error(&error))),
+                Err(error) => Some(Err(stream_error(error))),
             })
     }
 }
@@ -210,7 +278,7 @@ impl Connection {
     }
 
     pub fn is_closed(&self) -> bool {
-        self.quic.close_reason().is_some()
+        self.quic.close_reason().is_some() || self.ended.load(Ordering::Acquire)
     }
 
     pub fn timed_out(&self) -> bool {
@@ -226,7 +294,7 @@ impl Connection {
         body: &[Bytes],
     ) -> Result<Response, Error> {
         let mut sender = self.sender.clone();
-        let fail = |error: StreamError| stream_error(&error);
+        let fail = stream_error;
         let mut stream = sender.send_request(request).await.map_err(fail)?;
         let uploaded = async {
             for chunk in body {

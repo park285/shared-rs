@@ -5,10 +5,11 @@ use std::future::Future;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use gotext::time::unix_milli;
 use serde::Serialize;
 use tokio::time::{MissedTickBehavior, interval, timeout};
 
-use crate::{epoch_ms, millis};
+use crate::millis;
 
 pub const QUEUE_SAMPLE_INTERVAL: Duration = Duration::from_secs(15);
 pub const QUEUE_SAMPLE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -44,10 +45,10 @@ enum Observation {
     Current {
         depth: u64,
         oldest_queued_age_ms: u64,
-        last_success_at_epoch_ms: u64,
+        last_success_at_epoch_ms: i64,
     },
     Unavailable {
-        last_success_at_epoch_ms: Option<u64>,
+        last_success_at_epoch_ms: Option<i64>,
         error_code: QueueSnapshotErrorCode,
     },
 }
@@ -60,13 +61,13 @@ impl QueueSnapshot {
         Self(Observation::Current {
             depth: values.depth,
             oldest_queued_age_ms: millis(values.oldest_queued_age),
-            last_success_at_epoch_ms: epoch_ms(observed_at),
+            last_success_at_epoch_ms: unix_milli(observed_at),
         })
     }
 
     pub const fn unavailable(
         error_code: QueueSnapshotErrorCode,
-        last_success_at_epoch_ms: Option<u64>,
+        last_success_at_epoch_ms: Option<i64>,
     ) -> Self {
         Self(Observation::Unavailable {
             last_success_at_epoch_ms,
@@ -98,7 +99,7 @@ impl QueueSnapshot {
         }
     }
 
-    pub const fn last_success_at_epoch_ms(self) -> Option<u64> {
+    pub const fn last_success_at_epoch_ms(self) -> Option<i64> {
         match self.0 {
             Observation::Current {
                 last_success_at_epoch_ms,

@@ -2,13 +2,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use rusqlite::{Connection, ErrorCode, Transaction};
+use rusqlite::{Connection, Transaction};
 use tempfile::TempDir;
 use tokio::time::Instant;
 
 use super::{count, exec, open, options, query};
 use crate::Db;
-use crate::{Error, Priority, WriteError, WriteOptions};
+use crate::{Error, Migration, Priority, WriteError, WriteOptions};
 
 const ENDLESS_INSERT: &str =
     "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) INSERT INTO t SELECT i FROM n";
@@ -168,7 +168,7 @@ async fn high_priority_writes_go_first() {
 }
 
 #[tokio::test]
-async fn write_interrupts_statements_past_the_deadline() {
+async fn a_statement_interrupted_by_the_deadline_expires_the_write() {
     let dir = TempDir::new().expect("dir");
     let db = open(&options(&dir)).await;
     exec(&db, "CREATE TABLE t (v INTEGER) STRICT").await;
@@ -177,9 +177,31 @@ async fn write_interrupts_statements_past_the_deadline() {
             transaction.execute(ENDLESS_INSERT, [])
         })
         .await;
-    let interrupted = matches!(&written, Err(WriteError::Aborted(error))
-        if error.sqlite_error_code() == Some(ErrorCode::OperationInterrupted));
-    assert!(interrupted, "{written:?}");
+    assert!(matches!(written, Err(WriteError::Expired)), "{written:?}");
+    assert_eq!(count(&db, "t").await, 0);
+    db.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn a_write_that_panicked_leaves_later_commits_allowed() {
+    let dir = TempDir::new().expect("dir");
+    let db = Arc::new(open(&options(&dir)).await);
+    let panicked = tokio::spawn({
+        let db = Arc::clone(&db);
+        async move { db.write(within(Duration::from_secs(5)), panicking).await }
+    })
+    .await;
+    let migrated = db
+        .migrate(vec![Migration::new(
+            "0001_create.sql",
+            "CREATE TABLE t (v INTEGER) STRICT;",
+        )])
+        .await;
+    assert!(
+        panicked.is_err_and(|error| error.is_panic()),
+        "{migrated:?}"
+    );
+    migrated.expect("migrate after the panic");
     assert_eq!(count(&db, "t").await, 0);
     db.close().await.expect("close");
 }

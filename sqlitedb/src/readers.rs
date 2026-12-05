@@ -1,4 +1,4 @@
-use std::mem;
+use std::mem::{self, DropGuard};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -13,21 +13,26 @@ struct Idle {
     since: Instant,
 }
 
+struct Pool {
+    idle: Vec<Idle>,
+    leased: usize,
+}
+
 pub struct Readers {
     options: Options,
-    size: usize,
     permits: Arc<Semaphore>,
-    idle: Mutex<Vec<Idle>>,
+    pool: Mutex<Pool>,
 }
 
 impl Readers {
     pub fn new(options: Options, connection: Connection) -> Self {
-        let size = options.read_connections;
         Self {
+            permits: Arc::new(Semaphore::new(options.read_connections)),
             options,
-            size,
-            permits: Arc::new(Semaphore::new(size)),
-            idle: Mutex::new(vec![Idle::new(connection)]),
+            pool: Mutex::new(Pool {
+                idle: vec![Idle::new(connection)],
+                leased: 0,
+            }),
         }
     }
 
@@ -42,56 +47,71 @@ impl Readers {
         &self,
         read: impl FnOnce(&Connection) -> Result<T, E>,
     ) -> Result<T, E> {
-        let connection = self.take()?;
-        let result = read(&connection);
-        self.give_back(connection);
-        result
+        let connection = DropGuard::new(self.take()?, |connection| self.give_back(connection));
+        read(&connection)
+    }
+
+    pub fn refuse(&self) {
+        self.permits.close();
     }
 
     pub fn close(&self) -> usize {
         self.permits.close();
-        let idle = mem::take(&mut *self.lock());
+        let mut pool = self.lock();
+        let idle = mem::take(&mut pool.idle);
+        let leased = pool.leased;
+        drop(pool);
         drop(idle);
-        self.size - self.permits.available_permits()
+        leased
     }
 
     pub fn sweep(&self, max_idle: Duration) {
         let expired: Vec<Idle> = {
-            let mut idle = self.lock();
-            let (expired, kept) = mem::take(&mut *idle)
+            let mut pool = self.lock();
+            let (expired, kept) = mem::take(&mut pool.idle)
                 .into_iter()
                 .partition(|entry| entry.since.elapsed() >= max_idle);
-            *idle = kept;
+            pool.idle = kept;
             expired
         };
         drop(expired);
     }
 
     fn take(&self) -> Result<Connection, Error> {
-        let idle = self.lock().pop();
-        idle.map_or_else(
-            || connect::reader(&self.options),
-            |idle| Ok(idle.connection),
-        )
+        let idle = {
+            let mut pool = self.lock();
+            if self.permits.is_closed() {
+                return Err(Error::Closed);
+            }
+            pool.leased += 1;
+            pool.idle.pop()
+        };
+        match idle {
+            Some(idle) => Ok(idle.connection),
+            None => connect::reader(&self.options).inspect_err(|_| self.lock().leased -= 1),
+        }
     }
 
     fn give_back(&self, connection: Connection) {
-        if !connection.is_autocommit() {
+        let mut pool = self.lock();
+        if connection.is_autocommit() && !self.permits.is_closed() {
+            pool.idle.push(Idle::new(connection));
+            pool.leased -= 1;
             return;
         }
-        let mut idle = self.lock();
-        if !self.permits.is_closed() {
-            idle.push(Idle::new(connection));
-        }
+        drop(pool);
+        drop(connection);
+        self.lock().leased -= 1;
     }
 
-    fn lock(&self) -> MutexGuard<'_, Vec<Idle>> {
-        self.idle.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, Pool> {
+        self.pool.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     #[cfg(test)]
     pub fn open_count(&self) -> usize {
-        self.lock().len() + self.size - self.permits.available_permits()
+        let pool = self.lock();
+        pool.idle.len() + pool.leased
     }
 }
 

@@ -1,9 +1,10 @@
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
-use std::path::Path;
+
+use rustix::fs::{Mode, OFlags};
 
 use crate::env::Env;
-use crate::error::Error;
+use crate::error::{DotenvProblem, Error};
 
 #[cfg(test)]
 mod tests;
@@ -19,15 +20,19 @@ pub struct DotenvOptions<'a> {
 
 pub fn apply(env: &mut Env, options: DotenvOptions<'_>) -> Result<(), Error> {
     if let Some(key) = options.enable_key
-        && !env.bool(key, false)?
+        && !env.bool(key)?.unwrap_or(false)
     {
         return Ok(());
     }
     let path = match options.path_key {
-        Some(key) => env.string(key, DEFAULT_PATH)?,
+        Some(key) => env.get(key)?.unwrap_or_else(|| DEFAULT_PATH.to_owned()),
         None => DEFAULT_PATH.to_owned(),
     };
-    let Some(file) = open(Path::new(&path))? else {
+    let fail = |problem| Error::Dotenv {
+        path: path.clone(),
+        problem,
+    };
+    let Some(file) = open(&path).map_err(fail)? else {
         return Ok(());
     };
     let mut reader = BufReader::new(file);
@@ -38,48 +43,42 @@ pub fn apply(env: &mut Env, options: DotenvOptions<'_>) -> Result<(), Error> {
             .by_ref()
             .take(MAX_LINE_BYTES as u64 + 1)
             .read_until(b'\n', &mut line)
-            .map_err(|error| Error::io(format!("envutil: read dotenv file {path}"), error))?;
+            .map_err(|error| fail(DotenvProblem::Read(error)))?;
         if read == 0 {
             return Ok(());
         }
-        let body = line.strip_suffix(b"\n").unwrap_or(&line);
+        let body = line.trim_suffix(b"\n");
         if body.len() >= MAX_LINE_BYTES {
-            return Err(Error::new(format!(
-                "envutil: dotenv line is longer than {MAX_LINE_BYTES} bytes path={path}"
-            )));
+            return Err(fail(DotenvProblem::LineTooLong {
+                limit: MAX_LINE_BYTES,
+            }));
         }
-        let text = std::str::from_utf8(body).map_err(|_| {
-            Error::new(format!(
-                "envutil: dotenv file is not valid UTF-8 path={path}"
-            ))
-        })?;
-        apply_line(env, text, &path)?;
+        let text = std::str::from_utf8(body).map_err(|_| fail(DotenvProblem::NotUtf8))?;
+        apply_line(env, text).map_err(fail)?;
     }
 }
 
-fn open(path: &Path) -> Result<Option<File>, Error> {
-    let shown = path.display();
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
+fn open(path: &str) -> Result<Option<File>, DotenvProblem> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(Error::io(
-                format!("envutil: stat dotenv file failed path={shown}"),
-                error,
-            ));
-        }
-    };
-    if metadata.is_dir() {
-        return Err(Error::new(format!(
-            "envutil: dotenv path is directory path={shown}"
-        )));
+        Err(error) => return Err(DotenvProblem::Stat(error)),
     }
-    File::open(path)
-        .map(Some)
-        .map_err(|error| Error::io(format!("envutil: open dotenv file {shown}"), error))
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = rustix::fs::open(path, flags, Mode::empty())
+        .map(File::from)
+        .map_err(|error| DotenvProblem::Open(error.into()))?;
+    let opened = file.metadata().map_err(DotenvProblem::Stat)?;
+    if opened.is_dir() {
+        return Err(DotenvProblem::Directory);
+    }
+    if !opened.is_file() {
+        return Err(DotenvProblem::NotRegular);
+    }
+    Ok(Some(file))
 }
 
-fn apply_line(env: &mut Env, line: &str, path: &str) -> Result<(), Error> {
+fn apply_line(env: &mut Env, line: &str) -> Result<(), DotenvProblem> {
     let line = line.trim();
     if line.is_empty() || line.starts_with('#') {
         return Ok(());
@@ -94,9 +93,9 @@ fn apply_line(env: &mut Env, line: &str, path: &str) -> Result<(), Error> {
     }
     let value = unquote(value.trim());
     if key.contains('\0') || value.contains('\0') {
-        return Err(Error::new(format!(
-            "envutil: set env {key} from {path}: invalid argument"
-        )));
+        return Err(DotenvProblem::Nul {
+            key: key.to_owned(),
+        });
     }
     env.insert(key, value);
     Ok(())

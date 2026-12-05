@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::profile::{LoadedProfile, WorkerProfile};
-use crate::{Error, exact};
+use crate::{Error, SettingsProblem, exact};
 
 #[derive(Debug)]
 pub struct Settings<'a> {
@@ -17,19 +17,19 @@ pub struct Settings<'a> {
 
 impl Settings<'_> {
     pub fn decode<T: DeserializeOwned + Serialize>(&mut self, worker_id: &str) -> Result<T, Error> {
-        let failure = |problem: &str| {
-            Error::new(format!(
-                "workercontract: decode {worker_id} settings: {problem}"
-            ))
+        let failure = |problem| Error::Settings {
+            worker: worker_id.to_owned(),
+            problem,
         };
         let (id, worker) = self
             .workers
             .get_key_value(worker_id)
-            .ok_or_else(|| failure("worker is missing"))?;
+            .ok_or_else(|| failure(SettingsProblem::Missing))?;
         if !self.decoded.insert(id.as_str()) {
-            return Err(failure("worker was already decoded"));
+            return Err(failure(SettingsProblem::AlreadyDecoded));
         }
-        exact::decode(worker.settings(), "settings").map_err(|problem| failure(&problem))
+        exact::decode(worker.settings(), "settings")
+            .map_err(|problem| failure(SettingsProblem::Invalid(problem)))
     }
 }
 
@@ -43,17 +43,15 @@ impl LoadedProfile {
             decoded: BTreeSet::new(),
         };
         let decoded = decode(&mut settings)?;
-        let missing: Vec<&str> = self
+        let missing: Vec<String> = self
             .profile()
             .workers
             .keys()
-            .map(String::as_str)
-            .filter(|id| !settings.decoded.contains(id))
+            .filter(|id| !settings.decoded.contains(id.as_str()))
+            .cloned()
             .collect();
         if !missing.is_empty() {
-            return Err(Error::new(format!(
-                "workercontract: worker settings: decoder worker set must match profile; missing {missing:?}"
-            )));
+            return Err(Error::UndecodedSettings(missing));
         }
         Ok(decoded)
     }

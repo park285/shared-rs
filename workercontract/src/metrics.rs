@@ -34,6 +34,17 @@ pub enum MetricValue {
     Flag(bool),
     Count(u64),
     Seconds { millis: u64 },
+    Timestamp { millis: i64 },
+}
+
+fn write_seconds(formatter: &mut fmt::Formatter<'_>, millis: u64) -> fmt::Result {
+    let (seconds, fraction) = (millis / 1000, millis % 1000);
+    match fraction {
+        0 => write!(formatter, "{seconds}"),
+        _ if fraction % 100 == 0 => write!(formatter, "{seconds}.{}", fraction / 100),
+        _ if fraction % 10 == 0 => write!(formatter, "{seconds}.{:02}", fraction / 10),
+        _ => write!(formatter, "{seconds}.{fraction:03}"),
+    }
 }
 
 impl fmt::Display for MetricValue {
@@ -41,14 +52,12 @@ impl fmt::Display for MetricValue {
         match *self {
             Self::Flag(value) => write!(formatter, "{}", u8::from(value)),
             Self::Count(value) => write!(formatter, "{value}"),
-            Self::Seconds { millis } => {
-                let (seconds, fraction) = (millis / 1000, millis % 1000);
-                if fraction == 0 {
-                    write!(formatter, "{seconds}")
-                } else {
-                    let digits = format!("{fraction:03}");
-                    write!(formatter, "{seconds}.{}", digits.trim_end_matches('0'))
+            Self::Seconds { millis } => write_seconds(formatter, millis),
+            Self::Timestamp { millis } => {
+                if millis < 0 {
+                    formatter.write_str("-")?;
                 }
+                write_seconds(formatter, millis.unsigned_abs())
             }
         }
     }
@@ -254,7 +263,7 @@ fn profile_samples(families: &mut Families, envelope: &DiagnosticsEnvelope) {
     families.add(
         Family::ProfileFileLastCheck,
         process,
-        MetricValue::Seconds {
+        MetricValue::Timestamp {
             millis: envelope.profile.file_checked_at_epoch_ms,
         },
     );
@@ -368,7 +377,7 @@ fn queue_samples(families: &mut Families, labels: &Labels, diagnostics: &WorkerD
         families.add(
             Family::QueueSnapshotLastSuccess,
             labels.clone(),
-            MetricValue::Seconds { millis },
+            MetricValue::Timestamp { millis },
         );
     }
 }
@@ -431,46 +440,44 @@ fn total_samples(families: &mut Families, labels: &Labels, diagnostics: &WorkerD
 
 pub fn write_prometheus(writer: &mut impl Write, families: &[MetricFamily]) -> io::Result<()> {
     for family in families {
-        writeln!(
-            writer,
-            "# HELP {} {}",
-            family.name,
-            escape(family.help, false)
-        )?;
-        writeln!(writer, "# TYPE {} {}", family.name, family.kind.as_str())?;
+        write!(writer, "# HELP {} ", family.name)?;
+        write_escaped(writer, family.help, false)?;
+        writeln!(writer, "\n# TYPE {} {}", family.name, family.kind.as_str())?;
         for sample in &family.samples {
-            writeln!(
-                writer,
-                "{}{} {}",
-                family.name,
-                label_text(&sample.labels),
-                sample.value
-            )?;
+            writer.write_all(family.name.as_bytes())?;
+            write_labels(writer, &sample.labels)?;
+            writeln!(writer, " {}", sample.value)?;
         }
     }
     Ok(())
 }
 
-fn label_text(labels: &Labels) -> String {
-    if labels.is_empty() {
-        return String::new();
+fn write_labels(writer: &mut impl Write, labels: &Labels) -> io::Result<()> {
+    let mut separator = '{';
+    for (name, value) in labels {
+        write!(writer, "{separator}{name}=\"")?;
+        write_escaped(writer, value, true)?;
+        writer.write_all(b"\"")?;
+        separator = ',';
     }
-    let pairs: Vec<String> = labels
-        .iter()
-        .map(|(name, value)| format!("{name}=\"{}\"", escape(value, true)))
-        .collect();
-    format!("{{{}}}", pairs.join(","))
+    if labels.is_empty() {
+        Ok(())
+    } else {
+        writer.write_all(b"}")
+    }
 }
 
-fn escape(text: &str, quote: bool) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for character in text.chars() {
-        match character {
-            '\\' => escaped.push_str("\\\\"),
-            '\n' => escaped.push_str("\\n"),
-            '"' if quote => escaped.push_str("\\\""),
-            other => escaped.push(other),
-        }
+fn write_escaped(writer: &mut impl Write, text: &str, quote: bool) -> io::Result<()> {
+    let mut rest = text;
+    while let Some(index) = rest.find(|ch| ch == '\\' || ch == '\n' || (quote && ch == '"')) {
+        writer.write_all(&rest.as_bytes()[..index])?;
+        let escaped: &[u8] = match rest.as_bytes()[index] {
+            b'\\' => b"\\\\",
+            b'\n' => b"\\n",
+            _ => b"\\\"",
+        };
+        writer.write_all(escaped)?;
+        rest = &rest[index + 1..];
     }
-    escaped
+    writer.write_all(rest.as_bytes())
 }

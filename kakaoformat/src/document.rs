@@ -241,7 +241,7 @@ impl<'a> Document<'a> {
     }
 
     fn code_block(&mut self, value: &str) -> String {
-        let value = value.strip_suffix('\n').unwrap_or(value);
+        let value = value.trim_suffix('\n');
         let lines: Vec<String> = value
             .split('\n')
             .map(|line| {
@@ -362,6 +362,7 @@ impl<'a> Document<'a> {
     }
 
     fn inlines(&mut self, output: &mut String, children: &[Node]) {
+        let mut unclosed = [false; 2];
         let mut index = 0;
         let mut after_task = false;
         while index < children.len() {
@@ -375,7 +376,7 @@ impl<'a> Document<'a> {
                 Kind::Text(text) if after_task && self.text(text).is_empty() => {}
                 _ => after_task = false,
             }
-            if let Some((end, value)) = self.script(children, index) {
+            if let Some((end, value)) = self.script(children, index, &mut unclosed) {
                 output.push_str(&value);
                 index = end + 1;
                 continue;
@@ -422,25 +423,37 @@ impl<'a> Document<'a> {
         }
     }
 
-    fn script(&mut self, children: &[Node], index: usize) -> Option<(usize, String)> {
+    fn script(
+        &mut self,
+        children: &[Node],
+        index: usize,
+        unclosed: &mut [bool; 2],
+    ) -> Option<(usize, String)> {
         let Kind::Html(open) = &children[index].kind else {
             return None;
         };
-        let name = script_open_tag(open)?;
-        let closing = format!("</{name}>");
-        let end = children[index + 1..]
+        let script = Script::open(open)?;
+        let unclosed = &mut unclosed[script.slot()];
+        if *unclosed {
+            return None;
+        }
+        let closing = script.closing();
+        let Some(offset) = children[index + 1..]
             .iter()
             .position(|node| match &node.kind {
-                Kind::Html(text) => text.eq_ignore_ascii_case(&closing),
+                Kind::Html(text) => text.eq_ignore_ascii_case(closing),
                 _ => false,
-            })?
-            + index
-            + 1;
+            })
+        else {
+            *unclosed = true;
+            return None;
+        };
+        let end = index + 1 + offset;
         let mut body = String::new();
         for node in &children[index + 1..end] {
             self.inline_node(&mut body, node);
         }
-        Some((end, script_text(&body, name)))
+        Some((end, script.text(&body)))
     }
 }
 
@@ -448,7 +461,7 @@ fn html_block(value: &str) -> String {
     if value.trim_start_matches(' ').starts_with("<!--") {
         return String::new();
     }
-    value.strip_suffix('\n').unwrap_or(value).to_owned()
+    value.trim_suffix('\n').to_owned()
 }
 
 const fn separator(blank: bool) -> &'static str {
@@ -500,8 +513,8 @@ fn table_row(cells: &[String]) -> String {
 
 fn table_column_count(line: &str) -> usize {
     let line = line.trim();
-    let line = line.strip_prefix('|').unwrap_or(line);
-    let line = line.strip_suffix('|').unwrap_or(line);
+    let line = line.trim_prefix('|');
+    let line = line.trim_suffix('|');
     line.replace("\\|", "").matches('|').count() + 1
 }
 
@@ -527,31 +540,52 @@ fn break_tag(value: &str) -> bool {
     rest.is_empty() || rest == "/"
 }
 
-const fn script_open_tag(value: &str) -> Option<&'static str> {
-    if value.eq_ignore_ascii_case("<sup>") {
-        Some("sup")
-    } else if value.eq_ignore_ascii_case("<sub>") {
-        Some("sub")
-    } else {
-        None
-    }
+#[derive(Clone, Copy)]
+enum Script {
+    Sup,
+    Sub,
 }
 
-fn script_text(value: &str, name: &str) -> String {
-    let (keys, mapped, marker) = if name == "sub" {
-        ("0123456789+-=()", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎", '_')
-    } else {
-        ("0123456789+-=()in", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁱⁿ", '^')
-    };
-    let converted: Option<String> = value
-        .chars()
-        .map(|ch| {
-            keys.chars()
-                .position(|key| key == ch)
-                .and_then(|index| mapped.chars().nth(index))
-        })
-        .collect();
-    converted.unwrap_or_else(|| format!("{marker}({value})"))
+impl Script {
+    const fn open(value: &str) -> Option<Self> {
+        if value.eq_ignore_ascii_case("<sup>") {
+            Some(Self::Sup)
+        } else if value.eq_ignore_ascii_case("<sub>") {
+            Some(Self::Sub)
+        } else {
+            None
+        }
+    }
+
+    const fn slot(self) -> usize {
+        match self {
+            Self::Sup => 0,
+            Self::Sub => 1,
+        }
+    }
+
+    const fn closing(self) -> &'static str {
+        match self {
+            Self::Sup => "</sup>",
+            Self::Sub => "</sub>",
+        }
+    }
+
+    fn text(self, value: &str) -> String {
+        let (keys, mapped, marker) = match self {
+            Self::Sub => ("0123456789+-=()", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎", '_'),
+            Self::Sup => ("0123456789+-=()in", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁱⁿ", '^'),
+        };
+        let converted: Option<String> = value
+            .chars()
+            .map(|ch| {
+                keys.chars()
+                    .position(|key| key == ch)
+                    .and_then(|index| mapped.chars().nth(index))
+            })
+            .collect();
+        converted.unwrap_or_else(|| format!("{marker}({value})"))
+    }
 }
 
 fn eq_fold(left: &str, right: &str) -> bool {

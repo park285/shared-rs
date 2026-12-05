@@ -1,4 +1,10 @@
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use rustix::fs::{CWD, FileType, Mode, mknodat};
 
 use tempfile::TempDir;
 
@@ -20,7 +26,7 @@ fn loaded(content: &[u8], vars: &[(&str, &str)], enable: bool) -> Result<Env, St
         enable_key: enable.then_some(ENABLE_KEY),
         path_key: Some(PATH_KEY),
     };
-    apply(&mut env, options).map_err(|error| error.to_string())?;
+    apply(&mut env, options).map_err(|error| error.to_string().replace(&path, "PATH"))?;
     Ok(env)
 }
 
@@ -63,7 +69,10 @@ fn a_missing_file_is_skipped_and_a_directory_is_refused() {
     let missing = dir.path().join("missing.env");
     let missing = missing.to_str().expect("path");
     let directory = dir.path().to_str().expect("path");
-    let outcomes = [missing, directory].map(|path| {
+    let linked = dir.path().join("linked.env");
+    std::os::unix::fs::symlink(dir.path(), &linked).expect("symlink");
+    let linked = linked.to_str().expect("path");
+    let outcomes = [missing, directory, linked].map(|path| {
         let mut env = Env::from_vars([(PATH_KEY, path)]);
         let options = DotenvOptions {
             enable_key: None,
@@ -77,8 +86,32 @@ fn a_missing_file_is_skipped_and_a_directory_is_refused() {
             Ok(()),
             Err(format!(
                 "envutil: dotenv path is directory path={directory}"
-            ))
+            )),
+            Err(format!("envutil: dotenv path is directory path={linked}")),
         ]
+    );
+}
+
+#[test]
+fn an_unreadable_directory_fails_the_stat() {
+    let dir = TempDir::new().expect("dir");
+    let locked = dir.path().join("locked");
+    fs::create_dir(&locked).expect("mkdir");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("chmod");
+    let path = locked.join("app.env");
+    let path = path.to_str().expect("path");
+    let mut env = Env::from_vars([(PATH_KEY, path)]);
+    let options = DotenvOptions {
+        enable_key: None,
+        path_key: Some(PATH_KEY),
+    };
+    let outcome = apply(&mut env, options).map_err(|error| error.to_string());
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).expect("chmod");
+    assert_eq!(
+        outcome,
+        Err(format!(
+            "envutil: stat dotenv file failed path={path}: Permission denied (os error 13)"
+        ))
     );
 }
 
@@ -120,27 +153,45 @@ fn unusable_content_is_refused() {
     let refused = [
         loaded(b"A=1\0\n", &[], false).err(),
         loaded(&[b'A', b'=', 0xff, b'\n'], &[], false).err(),
-    ]
-    .map(|error| error.map(|message| message.split(' ').take(3).collect::<Vec<_>>().join(" ")));
+    ];
     assert_eq!(
         refused,
         [
-            Some("envutil: set env".to_owned()),
-            Some("envutil: dotenv file".to_owned()),
+            Some("envutil: set env A from PATH: invalid argument".to_owned()),
+            Some("envutil: dotenv file is not valid UTF-8 path=PATH".to_owned()),
         ]
     );
 }
 
 #[test]
-fn an_endless_file_stops_at_the_first_long_line() {
-    let mut env = Env::from_vars(vec![(PATH_KEY, "/dev/zero")]);
-    let options = DotenvOptions {
-        enable_key: None,
-        path_key: Some(PATH_KEY),
-    };
-    let error = apply(&mut env, options).map_err(|error| error.to_string());
+fn devices_and_fifos_are_refused_without_blocking() {
+    let dir = TempDir::new().expect("dir");
+    let fifo = dir.path().join("fifo.env");
+    mknodat(CWD, &fifo, FileType::Fifo, Mode::from_raw_mode(0o600), 0).expect("mkfifo");
+    let fifo = fifo.to_str().expect("path").to_owned();
+    let (sender, receiver) = mpsc::channel();
+    let paths = ["/dev/zero".to_owned(), fifo.clone()];
+    thread::spawn(move || {
+        let outcomes = paths.map(|path| {
+            let mut env = Env::from_vars([(PATH_KEY, path)]);
+            let options = DotenvOptions {
+                enable_key: None,
+                path_key: Some(PATH_KEY),
+            };
+            apply(&mut env, options).map_err(|error| error.to_string())
+        });
+        sender.send(outcomes).expect("send");
+    });
+    let outcomes = receiver
+        .recv_timeout(Duration::from_secs(5))
+        .expect("dotenv loading returned");
     assert_eq!(
-        error,
-        Err("envutil: dotenv line is longer than 65536 bytes path=/dev/zero".to_owned())
+        outcomes,
+        [
+            Err("envutil: dotenv file must be regular file path=/dev/zero".to_owned()),
+            Err(format!(
+                "envutil: dotenv file must be regular file path={fifo}"
+            )),
+        ]
     );
 }

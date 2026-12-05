@@ -30,6 +30,7 @@ pub struct Permit(Arc<Gate>);
 struct Waiting {
     gate: Arc<Gate>,
     grant: oneshot::Receiver<()>,
+    granted: bool,
 }
 
 impl Gate {
@@ -41,8 +42,10 @@ impl Gate {
             let mut waiting = Waiting {
                 gate: Arc::clone(self),
                 grant,
+                granted: false,
             };
             if (&mut waiting.grant).await.is_ok() {
+                waiting.granted = true;
                 return Permit(Arc::clone(self));
             }
         }
@@ -108,6 +111,9 @@ impl Drop for Permit {
 
 impl Drop for Waiting {
     fn drop(&mut self) {
+        if self.granted {
+            return;
+        }
         self.grant.close();
         if self.grant.try_recv().is_ok() {
             self.gate.release();

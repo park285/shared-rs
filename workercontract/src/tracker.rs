@@ -3,7 +3,7 @@ mod tests;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use crate::millis;
@@ -15,57 +15,87 @@ pub struct ExecutorSnapshot {
     pub oldest_in_flight_age_ms: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct AttemptId(u64);
-
 #[derive(Debug, Default)]
-pub struct ExecutorTracker {
+struct State {
     running: AtomicU64,
     next: AtomicU64,
     started: Mutex<HashMap<u64, Instant>>,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct ExecutorTracker(Arc<State>);
+
+#[must_use = "dropping the guard stops counting these workers"]
+#[derive(Debug)]
+pub struct Workers {
+    tracker: ExecutorTracker,
+    count: u64,
+}
+
+#[must_use = "dropping the guard ends the attempt"]
+#[derive(Debug)]
+pub struct Attempt {
+    tracker: ExecutorTracker,
+    id: u64,
+}
+
 impl ExecutorTracker {
-    pub fn start_workers(&self, count: u64) {
-        self.running.fetch_add(count, Ordering::Relaxed);
+    pub fn start_workers(&self, count: u64) -> Workers {
+        self.0.running.fetch_add(count, Ordering::Relaxed);
+        Workers {
+            tracker: self.clone(),
+            count,
+        }
     }
 
-    pub fn stop_workers(&self, count: u64) -> bool {
-        self.running
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |running| {
-                running.checked_sub(count)
-            })
-            .is_ok()
-    }
-
-    pub fn begin_attempt(&self, now: Instant) -> AttemptId {
-        let id = self.next.fetch_add(1, Ordering::Relaxed);
-        self.started
+    pub fn begin_attempt(&self, now: Instant) -> Attempt {
+        let id = self.0.next.fetch_add(1, Ordering::Relaxed);
+        self.0
+            .started
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(id, now);
-        AttemptId(id)
-    }
-
-    pub fn end_attempt(&self, id: AttemptId) -> bool {
-        self.started
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&id.0)
-            .is_some()
+        Attempt {
+            tracker: self.clone(),
+            id,
+        }
     }
 
     pub fn snapshot(&self, now: Instant) -> ExecutorSnapshot {
-        let started = self.started.lock().unwrap_or_else(PoisonError::into_inner);
+        let started = self
+            .0
+            .started
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let oldest = started
             .values()
             .map(|&at| now.saturating_duration_since(at))
             .max()
             .unwrap_or_default();
         ExecutorSnapshot {
-            running_workers: self.running.load(Ordering::Relaxed),
+            running_workers: self.0.running.load(Ordering::Relaxed),
             in_flight: started.len() as u64,
             oldest_in_flight_age_ms: millis(oldest),
         }
+    }
+}
+
+impl Drop for Workers {
+    fn drop(&mut self) {
+        self.tracker
+            .0
+            .running
+            .fetch_sub(self.count, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        self.tracker
+            .0
+            .started
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.id);
     }
 }

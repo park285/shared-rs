@@ -1,7 +1,7 @@
 use std::borrow::Cow;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
-use ring::digest::{Digest, SHA256, digest};
+use aws_lc_rs::digest::{Digest, SHA256, digest};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::Error;
@@ -69,10 +69,10 @@ pub fn validate(migrations: &[Migration]) -> Result<(), Error> {
         )));
     }
     migrations
-        .windows(2)
-        .find(|pair| pair[0].name >= pair[1].name)
-        .map_or(Ok(()), |pair| {
-            Err(Error::Migrations(order_problem(&pair[0], &pair[1])))
+        .array_windows()
+        .find(|[first, second]| first.name >= second.name)
+        .map_or(Ok(()), |[first, second]| {
+            Err(Error::Migrations(order_problem(first, second)))
         })
 }
 
@@ -106,7 +106,7 @@ fn apply_in_transaction(
     let applied = read_ledger(&transaction)?;
     check_ledger(&applied, migrations)?;
     if applied.len() < migrations.len() {
-        let applied_at = epoch_ms(SystemTime::now());
+        let applied_at = gotext::time::unix_milli(SystemTime::now());
         for (version, migration) in (1_i64..).zip(migrations).skip(applied.len()) {
             record(&transaction, version, migration, applied_at)?;
         }
@@ -213,10 +213,4 @@ fn restore_foreign_keys(connection: &Connection) -> Result<(), Error> {
             "foreign_keys={enforced} after migration"
         )))
     }
-}
-
-fn epoch_ms(time: SystemTime) -> i64 {
-    time.duration_since(UNIX_EPOCH).map_or(0, |elapsed| {
-        i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
-    })
 }

@@ -194,3 +194,27 @@ async fn close_skips_maintenance_queued_behind_writes() {
     assert_eq!((refused, count(&reopened, "t").await), (3, 1));
     reopened.close().await.expect("close reopened");
 }
+
+#[tokio::test]
+async fn a_writer_reopened_after_idle_does_not_recreate_a_deleted_database() {
+    let dir = TempDir::new().expect("dir");
+    let options = options(&dir);
+    let db = open(&options).await;
+    exec(&db, TABLE).await;
+    db.inner.writer.sweep(Duration::ZERO);
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = options.path.clone().into_os_string();
+        file.push(suffix);
+        let _ = std::fs::remove_file(file);
+    }
+    let written = db
+        .write(WriteOptions::default(), |transaction| {
+            transaction.execute_batch("INSERT INTO t (v) VALUES (1)")
+        })
+        .await;
+    assert!(
+        matches!(written, Err(WriteError::NotStarted(_))) && !options.path.exists(),
+        "{written:?}"
+    );
+    let _ = db.close().await;
+}

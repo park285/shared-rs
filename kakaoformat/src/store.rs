@@ -80,7 +80,7 @@ impl Store {
 }
 
 fn indent_after_first(value: &str, prefix: &str) -> String {
-    let body = value.strip_suffix('\n').unwrap_or(value);
+    let body = value.trim_suffix('\n');
     let mut output = String::with_capacity(value.len());
     for (line, text) in body.split('\n').enumerate() {
         if line > 0 {

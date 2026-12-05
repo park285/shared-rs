@@ -6,7 +6,7 @@ use super::runs::{OpenerSet, Run, cut_at_closer};
 use super::tables::{container_prefix, line_from, list_marker};
 use super::{BACKTICK_ENTITY, Edit, URL_ESCAPED, options};
 use crate::escapes::markdown_escaped;
-use crate::links::literal_url_match_end;
+use crate::links::{literal_url_stop_from, literal_url_tail};
 
 pub(super) fn tabbed_footnote_block(source: &str, start: usize) -> Option<Edit> {
     let line = line_from(source, start);
@@ -71,9 +71,11 @@ pub(super) fn url_escapes(
     fence: bool,
 ) -> impl Iterator<Item = Edit> {
     let trailing = span.end - 1;
+    let mut escaped_next = markdown_escaped(source, span.start);
     span.filter_map(move |index| {
         let byte = source[index];
-        let escaped = markdown_escaped(source, index);
+        let escaped = escaped_next;
+        escaped_next = byte == b'\\' && !escaped;
         if byte == b'`' {
             return (!escaped).then_some(if fence {
                 Edit::Escape(index)
@@ -268,17 +270,20 @@ impl<'a> Analysis<'a> {
 
     pub(super) fn literal_urls(&self, container: &Container, runs: &[Run]) -> Vec<Range<usize>> {
         let source = self.source;
+        let limit = container.range.end;
         let mut spans = Vec::new();
         let mut openers = None;
+        let mut unbroken = 0..0;
         let mut from = container.range.start;
-        while let Some(found) = source[from..container.range.end].find("http") {
+        while let Some(found) = source[from..limit].find("http") {
             let start = from + found;
-            let Some(end) = self.url_match_end(source.as_bytes(), start, container.range.end)
+            let Some(end) = self.url_match_end(&source.as_bytes()[..limit], start, &mut unbroken)
             else {
                 from = start + 1;
                 continue;
             };
-            let openers = openers.get_or_insert_with(|| OpenerSet::new(source, runs, &self.links));
+            let openers = openers
+                .get_or_insert_with(|| OpenerSet::new(source, runs, self.links_in(container)));
             let end = cut_at_closer(source, start..end, &openers.active(start));
             spans.push(start..end);
             from = end;
@@ -286,17 +291,28 @@ impl<'a> Analysis<'a> {
         spans
     }
 
-    fn url_match_end(&self, bytes: &[u8], start: usize, limit: usize) -> Option<usize> {
-        let end = literal_url_match_end(&bytes[..limit], start)?;
-        let scheme = if bytes[start..].starts_with(b"https://") {
-            8
-        } else {
-            7
-        };
-        self.raw[start..start + scheme]
-            .iter()
-            .all(|&raw| raw)
-            .then_some(end)
+    fn links_in(&self, container: &Container) -> &[Range<usize>] {
+        let first = self
+            .links
+            .partition_point(|link| link.start < container.range.start);
+        let last = self
+            .links
+            .partition_point(|link| link.start < container.range.end);
+        &self.links[first..last]
+    }
+
+    fn url_match_end(
+        &self,
+        bytes: &[u8],
+        start: usize,
+        unbroken: &mut Range<usize>,
+    ) -> Option<usize> {
+        let tail = literal_url_tail(bytes, start)?;
+        if tail < unbroken.start || tail > unbroken.end {
+            *unbroken = tail..literal_url_stop_from(bytes, tail);
+        }
+        let end = unbroken.end;
+        (end > tail && self.raw[start..tail].iter().all(|&raw| raw)).then_some(end)
     }
 }
 

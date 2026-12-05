@@ -172,9 +172,22 @@ fn table_output_is_capped() {
     assert!(lines <= MAX_TABLE_OUTPUT_LINES + 10, "{lines} lines");
 }
 
+fn assert_renders_in_bounded_time<const N: usize>(shapes: [(String, &str); N]) {
+    for (input, prefix) in shapes {
+        let started = Instant::now();
+        let output = render(&input);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{prefix:?} {:?}",
+            started.elapsed()
+        );
+        assert!(output.starts_with(prefix), "{:?}", &output[..60]);
+    }
+}
+
 #[test]
 fn large_inputs_render_in_bounded_time() {
-    let shapes = [
+    assert_renders_in_bounded_time([
         (
             "*굵게* 그리고 _기울임_ 텍스트 ".repeat(20_000),
             "굵게 그리고 기울임 텍스트",
@@ -197,17 +210,31 @@ fn large_inputs_render_in_bounded_time() {
             "http://a ~~a ~~a",
         ),
         ("~~a ".repeat(100_000), "~~a ~~a ~~a"),
-    ];
-    for (input, prefix) in shapes {
-        let started = Instant::now();
-        let output = render(&input);
-        assert!(
-            started.elapsed() < Duration::from_secs(3),
-            "{prefix:?} {:?}",
-            started.elapsed()
-        );
-        assert!(output.starts_with(prefix), "{:?}", &output[..60]);
-    }
+    ]);
+}
+
+#[test]
+fn adversarial_inputs_render_in_bounded_time() {
+    assert_renders_in_bounded_time([
+        (
+            format!("_x http://a/a{}a", "_".repeat(50_000)),
+            "_x http://a/a___",
+        ),
+        (format!("http://a/{}", "\\".repeat(50_000)), "http://a/\\\\"),
+        (
+            format!("{} http://u", "[l](http://x) _a ".repeat(10_000)),
+            "l( http://x ) _a",
+        ),
+        ("x <sup>".repeat(20_000), "x <sup>x <sup>"),
+        (
+            format!("*x http://a*{}", "http://a*".repeat(10_000)),
+            "x http://ahttp://a",
+        ),
+        (
+            ('\u{e000}'..='\u{f8fd}').collect::<String>().repeat(4),
+            "\u{e000}\u{e001}\u{e002}",
+        ),
+    ]);
 }
 
 #[test]

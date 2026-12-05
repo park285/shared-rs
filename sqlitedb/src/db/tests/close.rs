@@ -144,3 +144,63 @@ async fn a_dropped_close_still_finishes() {
         reopened.err()
     );
 }
+
+#[tokio::test]
+async fn close_counts_only_reader_connections_still_in_use() {
+    let dir = TempDir::new().expect("dir");
+    let db = open(&options(&dir)).await;
+    let readers = &db.inner.readers;
+    let permit = readers.admit().await.expect("admit");
+    let read = readers.run(|connection| {
+        Ok::<i64, Error>(connection.query_row("SELECT 1", [], |row| row.get(0))?)
+    });
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        readers.run(|_| -> Result<(), Error> { panic!("reader panicked") })
+    }));
+    let in_use = readers.close();
+    drop(permit);
+    assert_eq!((read.ok(), panicked.is_err(), in_use), (Some(1), true, 0));
+    db.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn an_admitted_read_does_not_open_a_connection_after_close() {
+    let dir = TempDir::new().expect("dir");
+    let db = open(&options(&dir)).await;
+    let readers = &db.inner.readers;
+    let permit = readers.admit().await.expect("admit");
+    readers.close();
+    let read = readers.run(|_| Ok::<(), Error>(()));
+    drop(permit);
+    assert!(
+        matches!(read, Err(Error::Closed)) && readers.open_count() == 0,
+        "{read:?}"
+    );
+    db.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn work_arriving_while_close_waits_is_refused() {
+    let dir = TempDir::new().expect("dir");
+    let db = Arc::new(open(&options(&dir)).await);
+    let (started, holder) = hold_writer(&db, Duration::from_millis(300));
+    started.await.expect("started");
+    let closing = db.close();
+    tokio::pin!(closing);
+    let waiting = tokio::time::timeout(Duration::from_millis(20), &mut closing)
+        .await
+        .is_err();
+    let read = db.read(|_| Ok::<_, Error>(())).await;
+    let written = db
+        .write(WriteOptions::default(), |_| Ok::<_, &str>(()))
+        .await;
+    holder.await.expect("holder");
+    let closed = closing.await;
+    assert!(
+        waiting
+            && matches!(read, Err(Error::Closed))
+            && matches!(written, Err(WriteError::NotStarted(Error::Closed)))
+            && closed.is_ok(),
+        "{read:?} {closed:?}"
+    );
+}

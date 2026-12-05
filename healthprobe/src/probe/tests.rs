@@ -4,7 +4,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use envutil::Env;
 use http::{HeaderValue, StatusCode};
-use iris_h3::{RequestBody, Server, ServerOptions};
+use iris_h3::{Drained, RequestBody, Server, ServerOptions};
 use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -12,7 +12,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use super::{BODY_LIMIT, Settings, fetch};
+use super::{BODY_LIMIT, Settings, fetch, parse};
 
 fn plain() -> Settings {
     Settings::from_env(&Env::default()).expect("settings")
@@ -148,6 +148,53 @@ async fn bodies_are_capped_at_64_kib() {
 }
 
 #[tokio::test]
+async fn a_large_error_body_still_reports_the_status() {
+    let limit = usize::try_from(BODY_LIMIT).expect("limit");
+    let reply = response("500 Internal Server Error", &vec![b'a'; limit + 1]);
+    let (base, _server) = serve_once(reply).await;
+    let error = fetch(&base, None, &plain(), soon())
+        .await
+        .expect_err("non-2xx")
+        .to_string();
+    assert_eq!(error, format!("{base} status: 500"));
+}
+
+#[test]
+fn targets_drop_userinfo_and_accept_any_scheme_case() {
+    let parsed = [
+        "https://user:secret@probe.test:8443/ready?x=1",
+        "HTTP://probe.test/ready",
+    ]
+    .map(|raw| {
+        parse(raw)
+            .map(|target| (target.https, target.uri.to_string()))
+            .ok()
+    });
+    assert_eq!(
+        parsed,
+        [
+            Some((true, "https://probe.test:8443/ready?x=1".to_owned())),
+            Some((false, "http://probe.test/ready".to_owned())),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_refused_connection_keeps_its_io_error_as_the_source() {
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("listen");
+    let address = listener.local_addr().expect("address");
+    drop(listener);
+    let error = fetch(&format!("http://{address}/ready"), None, &plain(), soon())
+        .await
+        .expect_err("refused");
+    let io = std::error::Error::source(&error)
+        .and_then(std::error::Error::source)
+        .and_then(|source| source.downcast_ref::<std::io::Error>())
+        .map(std::io::Error::kind);
+    assert_eq!(io, Some(std::io::ErrorKind::ConnectionRefused));
+}
+
+#[tokio::test]
 async fn invalid_urls_are_rejected_before_any_request() {
     for raw in [
         "localhost:30001/ready",
@@ -217,7 +264,7 @@ async fn https_needs_a_ca_file_and_no_client_identity() {
 struct H3 {
     address: SocketAddr,
     stop: oneshot::Sender<()>,
-    serving: JoinHandle<()>,
+    serving: JoinHandle<Drained>,
     certificate: std::path::PathBuf,
     _directory: tempfile::TempDir,
 }
@@ -254,14 +301,16 @@ fn serve_h3(name: &str) -> H3 {
         cert_file: cert_file.clone(),
         key_file,
         reload_interval: iris_h3::DEFAULT_RELOAD_INTERVAL,
+        header_read_timeout: Duration::from_secs(10),
         body_read_timeout: None,
-        drain_timeout: Duration::from_secs(1),
+        max_connections: None,
     })
     .expect("bind");
     let address = server.local_addr().expect("address");
     let (stop, stopped) = oneshot::channel();
     let serving = tokio::spawn(server.serve(ready, async move {
         let _ = stopped.await;
+        Instant::now() + Duration::from_secs(1)
     }));
     H3 {
         address,
@@ -294,7 +343,7 @@ async fn https_trusts_the_certificate_named_by_the_ca_file_under_a_server_name()
         .to_string();
     assert_eq!(error, format!("{target} status: 401"));
     let _ = server.stop.send(());
-    server.serving.await.expect("serve");
+    assert_eq!(server.serving.await.expect("serve"), Drained::Complete);
 }
 
 #[test]

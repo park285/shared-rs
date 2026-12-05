@@ -89,3 +89,12 @@ pub async fn read_all(mut body: RecvBody) -> Vec<u8> {
     }
     bytes
 }
+
+pub fn only(
+    group: &'static dyn rustls::crypto::SupportedKxGroup,
+) -> rustls::crypto::CryptoProvider {
+    rustls::crypto::CryptoProvider {
+        kx_groups: vec![group],
+        ..rustls::crypto::aws_lc_rs::default_provider()
+    }
+}

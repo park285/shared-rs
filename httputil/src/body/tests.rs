@@ -68,8 +68,8 @@ async fn bodies_up_to_the_limit_are_read_whole() {
         [
             Ok(Bytes::from_static(b"abcd")),
             Ok(Bytes::new()),
-            Err("httputil: response body exceeds limit: max_bytes=3".to_owned()),
-            Err("httputil: response body exceeds limit: max_bytes=0".to_owned()),
+            Err("httputil: body exceeds limit: max_bytes=3".to_owned()),
+            Err("httputil: body exceeds limit: max_bytes=0".to_owned()),
         ]
     );
 }
@@ -82,7 +82,7 @@ async fn a_declared_length_over_the_limit_is_refused_before_reading() {
     assert_eq!(
         (outcome(read), body.polls),
         (
-            Err("httputil: response body exceeds limit: max_bytes=5".to_owned()),
+            Err("httputil: body exceeds limit: max_bytes=5".to_owned()),
             0
         )
     );
@@ -103,4 +103,24 @@ async fn trailers_are_skipped_and_body_errors_are_kept() {
         ),
     );
     assert_eq!(read, (Some(Bytes::from_static(b"ok")), true));
+}
+
+#[tokio::test]
+async fn a_single_chunk_is_returned_without_copying() {
+    let chunk = Bytes::from(vec![7u8; 4096]);
+    let body = Frames::new([
+        Ok(Frame::data(Bytes::new())),
+        Ok(Frame::data(chunk.clone())),
+        Ok(Frame::trailers(http::HeaderMap::new())),
+    ]);
+    let read = read_limited(body, 4096).await.expect("read");
+    assert_eq!((read.as_ptr(), read.len()), (chunk.as_ptr(), chunk.len()));
+}
+
+#[tokio::test]
+async fn a_huge_declared_length_under_an_unbounded_limit_is_not_preallocated() {
+    let mut body = Frames::data(&["abc", "def"]);
+    body.declared = Some(u64::MAX / 2);
+    let read = read_limited(body, u64::MAX).await.expect("read");
+    assert_eq!(read, Bytes::from_static(b"abcdef"));
 }

@@ -20,7 +20,7 @@ fn copy() -> (TempDir, std::path::PathBuf, ProfileFileChecker) {
     (dir, path, checker)
 }
 
-fn failed(code: ProfileFileErrorCode, millis: u64) -> ProfileFileStatus {
+fn failed(code: ProfileFileErrorCode, millis: i64) -> ProfileFileStatus {
     ProfileFileStatus {
         matches: false,
         checked_at_epoch_ms: millis,

@@ -20,7 +20,6 @@ confidence-threshold = 0.8
 multiple-versions = "deny"
 wildcards = "allow"
 skip = [
-    { crate = "getrandom@0.2.17", reason = "ring and the quinn/rustls QUIC stack remain on getrandom 0.2 while tempfile uses getrandom 0.4" },
     { crate = "syn@2.0.119", reason = "x509-parser derives remain on syn 2 while the latest macro stack uses syn 3; remove when those chains converge" },
 ]
 

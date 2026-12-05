@@ -43,20 +43,27 @@ fn merge(ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
 }
 
 pub fn literal_url_match_end(input: &[u8], start: usize) -> Option<usize> {
-    let rest = &input[start..];
-    let tail = if rest.starts_with(b"https://") {
-        start + "https://".len()
-    } else if rest.starts_with(b"http://") {
-        start + "http://".len()
-    } else {
-        return None;
-    };
-    let end = tail
-        + input[tail..]
-            .iter()
-            .take_while(|&&byte| !literal_url_stop(byte))
-            .count();
+    let tail = literal_url_tail(input, start)?;
+    let end = literal_url_stop_from(input, tail);
     (end > tail).then_some(end)
+}
+
+pub fn literal_url_tail(input: &[u8], start: usize) -> Option<usize> {
+    let rest = &input[start..];
+    if rest.starts_with(b"https://") {
+        Some(start + "https://".len())
+    } else if rest.starts_with(b"http://") {
+        Some(start + "http://".len())
+    } else {
+        None
+    }
+}
+
+pub fn literal_url_stop_from(input: &[u8], from: usize) -> usize {
+    from + input[from..]
+        .iter()
+        .take_while(|&&byte| !literal_url_stop(byte))
+        .count()
 }
 
 const fn literal_url_stop(byte: u8) -> bool {

@@ -93,16 +93,16 @@ pub(super) fn continuation_edits(
     let interrupts = |begin: usize| {
         row_interrupt(line_from(source, begin)) || setext_underline(line_from(source, begin))
     };
-    let prefix = if container.nested {
-        container_prefix(source, container.line_starts[0])
-    } else {
-        String::new()
-    };
     let first = container
         .line_starts
         .first()
         .copied()
         .unwrap_or(container.range.start);
+    let prefix = if container.nested {
+        container_prefix(source, first)
+    } else {
+        String::new()
+    };
     let end = container.range.end.min(source.len());
     let body_end = source[..end].trim_end_matches('\n').len().max(first);
     let last_begin = source[first..body_end]
@@ -231,8 +231,8 @@ fn header_cells(line: &str) -> (usize, bool) {
 
 fn row_cells(line: &str) -> usize {
     let line = line.trim_matches([' ', '\t', '\r']);
-    let line = line.strip_prefix('|').unwrap_or(line);
-    let line = line.strip_suffix('|').unwrap_or(line);
+    let line = line.trim_prefix('|');
+    let line = line.trim_suffix('|');
     if line.is_empty() {
         return 0;
     }
@@ -266,8 +266,8 @@ fn delimiter_columns(line: &str) -> Option<usize> {
     let valid = !columns.is_empty()
         && columns.iter().all(|column| {
             let column = column.trim();
-            let column = column.strip_prefix(':').unwrap_or(column);
-            let column = column.strip_suffix(':').unwrap_or(column);
+            let column = column.trim_prefix(':');
+            let column = column.trim_suffix(':');
             !column.is_empty() && column.bytes().all(|byte| byte == b'-')
         });
     valid.then_some(columns.len())

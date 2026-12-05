@@ -27,3 +27,42 @@ fn collapsed_collections_are_refused() {
         ]
     );
 }
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+struct Rule {
+    rank: i64,
+    limit: Option<Limit>,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+struct Limit {
+    per_minute: i64,
+}
+
+#[test]
+fn reordered_set_items_are_matched_by_shape() {
+    let reordered = json!([
+        {"rank": 2, "limit": {"per_minute": 5}},
+        {"rank": 1, "limit": null},
+    ]);
+    let misspelled = json!([
+        {"rank": 2, "limit": {"per_minute": 5, "burst": 1}},
+        {"rank": 1, "limit": null},
+    ]);
+    let accepted = decode::<BTreeSet<Rule>>(&reordered, "settings.rules");
+    let refused = decode::<BTreeSet<Rule>>(&misspelled, "settings.rules");
+    assert_eq!(
+        accepted,
+        Ok(BTreeSet::from([
+            Rule {
+                rank: 1,
+                limit: None
+            },
+            Rule {
+                rank: 2,
+                limit: Some(Limit { per_minute: 5 })
+            },
+        ]))
+    );
+    assert!(refused.is_err(), "{refused:?}");
+}
