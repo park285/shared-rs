@@ -30,7 +30,13 @@ def oversized_files(workspace: Path) -> list[str]:
     return failures
 
 
-def feature_passes(workspace: Path) -> list[tuple[str, tuple[str, ...]]]:
+def feature_passes(workspace: Path, packages: list[str] | None = None) -> list[tuple[str, tuple[str, ...]]]:
+    if packages:
+        members = sorted(set(packages))
+        all_feat_selection = tuple(arg for name in members for arg in ("--package", name)) + ("--all-features",)
+        return [(f"default-features {name}", ("--package", name)) for name in members] + [
+            ("all-features", all_feat_selection),
+        ]
     metadata = subprocess.run(
         ["cargo", "metadata", "--locked", "--format-version", "1", "--no-deps"],
         cwd=workspace, stdout=subprocess.PIPE, text=True, check=True,
@@ -72,9 +78,11 @@ def run_pass(workspace: Path, name: str, selection: tuple[str, ...]) -> list[str
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("workspace", type=Path, help="Cargo workspace root")
-    workspace = parser.parse_args().workspace.resolve()
+    parser.add_argument("--package", action="append", default=[], help="limit clippy checks to selected workspace packages")
+    parsed = parser.parse_args()
+    workspace = parsed.workspace.resolve()
     failures = oversized_files(workspace) + [
-        failure for name, args in feature_passes(workspace) for failure in run_pass(workspace, name, args)
+        failure for name, args in feature_passes(workspace, parsed.package or None) for failure in run_pass(workspace, name, args)
     ]
     for failure in failures:
         print(failure, file=sys.stderr)
