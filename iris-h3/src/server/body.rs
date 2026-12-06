@@ -5,19 +5,26 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::{Buf, Bytes};
+use h3::error::Code;
 use http_body::{Body, Frame};
 use tokio::time::Sleep;
-
-use h3::error::Code;
 
 use crate::error::{Error, Kind};
 
 type Stream = h3::server::RequestStream<super::quic::Receiving, Bytes>;
+type FramePoll = Poll<Option<Result<Frame<Bytes>, Error>>>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Data,
+    Trailers,
+    Done,
+}
 
 pub struct RequestBody {
     stream: Stream,
     deadline: Option<Pin<Box<Sleep>>>,
-    done: bool,
+    stage: Stage,
 }
 
 impl fmt::Debug for RequestBody {
@@ -28,7 +35,7 @@ impl fmt::Debug for RequestBody {
                 "deadline",
                 &self.deadline.as_ref().map(|sleep| sleep.deadline()),
             )
-            .field("done", &self.done)
+            .field("done", &self.is_end_stream())
             .finish_non_exhaustive()
     }
 }
@@ -38,7 +45,7 @@ impl RequestBody {
         Self {
             stream,
             deadline: read_timeout.map(|limit| Box::pin(tokio::time::sleep(limit))),
-            done: false,
+            stage: Stage::Data,
         }
     }
 
@@ -49,14 +56,60 @@ impl RequestBody {
     }
 
     fn finish(&mut self) {
-        self.done = true;
+        self.stage = Stage::Done;
         self.deadline = None;
+    }
+
+    fn poll_data_stage(&mut self, context: &mut Context<'_>) -> FramePoll {
+        match self.stream.poll_recv_data(context) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Ok(Some(mut data))) => {
+                let chunk = data.copy_to_bytes(data.remaining());
+                Poll::Ready(Some(Ok(Frame::data(chunk))))
+            }
+            Poll::Ready(Ok(None)) => {
+                self.stage = Stage::Trailers;
+                self.poll_trailers_stage(context)
+            }
+            Poll::Ready(Err(error)) => {
+                self.stream.stop_sending(Code::H3_REQUEST_CANCELLED);
+                self.finish();
+                Poll::Ready(Some(Err(Error::caused(
+                    Kind::Failed,
+                    "h3 request body",
+                    error,
+                ))))
+            }
+        }
+    }
+
+    fn poll_trailers_stage(&mut self, context: &mut Context<'_>) -> FramePoll {
+        match self.stream.poll_recv_trailers(context) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Ok(Some(trailers))) => {
+                self.finish();
+                Poll::Ready(Some(Ok(Frame::trailers(trailers))))
+            }
+            Poll::Ready(Ok(None)) => {
+                self.finish();
+                Poll::Ready(None)
+            }
+            Poll::Ready(Err(error)) => {
+                self.stream.stop_sending(Code::H3_REQUEST_CANCELLED);
+                self.finish();
+                Poll::Ready(Some(Err(Error::caused(
+                    Kind::Failed,
+                    "h3 request body",
+                    error,
+                ))))
+            }
+        }
     }
 }
 
 impl Drop for RequestBody {
     fn drop(&mut self) {
-        if !self.done {
+        if self.stage != Stage::Done {
             self.stream.stop_sending(Code::H3_NO_ERROR);
         }
     }
@@ -71,7 +124,7 @@ impl Body for RequestBody {
         context: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, Error>>> {
         let this = self.get_mut();
-        if this.done {
+        if this.stage == Stage::Done {
             return Poll::Ready(None);
         }
         if this.expired(context) {
@@ -80,29 +133,14 @@ impl Body for RequestBody {
             let error = Error::new(Kind::TimedOut, "request body read timed out");
             return Poll::Ready(Some(Err(error)));
         }
-        match this.stream.poll_recv_data(context) {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(Ok(Some(mut data))) => {
-                let chunk = data.copy_to_bytes(data.remaining());
-                Poll::Ready(Some(Ok(Frame::data(chunk))))
-            }
-            Poll::Ready(Ok(None)) => {
-                this.finish();
-                Poll::Ready(None)
-            }
-            Poll::Ready(Err(error)) => {
-                this.stream.stop_sending(Code::H3_REQUEST_CANCELLED);
-                this.finish();
-                Poll::Ready(Some(Err(Error::caused(
-                    Kind::Failed,
-                    "h3 request body",
-                    error,
-                ))))
-            }
+        match this.stage {
+            Stage::Data => this.poll_data_stage(context),
+            Stage::Trailers => this.poll_trailers_stage(context),
+            Stage::Done => Poll::Ready(None),
         }
     }
 
     fn is_end_stream(&self) -> bool {
-        self.done
+        self.stage == Stage::Done
     }
 }

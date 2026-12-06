@@ -1,6 +1,5 @@
-use std::fmt;
 use std::mem;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
@@ -8,7 +7,7 @@ use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior};
 use tokio::time::Instant;
 
 use crate::gate::Priority;
-use crate::{Error, Options, connect};
+use crate::{DbPath, Error, Options, connect};
 
 const NO_BUSY_WAIT_SQL: &str = include_str!("../queries/no_busy_wait.sql");
 const WAL_CHECKPOINT_SQL: &str = include_str!("../queries/wal_checkpoint.sql");
@@ -24,35 +23,18 @@ pub struct WriteOptions {
     pub deadline: Option<Instant>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum WriteError<E> {
-    NotStarted(Error),
-    Aborted(E),
+    #[error("sqlitedb: write not started")]
+    NotStarted(#[source] Error),
+    #[error("sqlitedb: write rolled back")]
+    Aborted(#[source] E),
+    #[error("sqlitedb: write rolled back: deadline passed before commit")]
     Expired,
-    RolledBack(Error),
-    CommitUnknown(rusqlite::Error),
-}
-
-impl<E> fmt::Display for WriteError<E> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::NotStarted(_) => "sqlitedb: write not started",
-            Self::Aborted(_) | Self::RolledBack(_) => "sqlitedb: write rolled back",
-            Self::Expired => "sqlitedb: write rolled back: deadline passed before commit",
-            Self::CommitUnknown(_) => "sqlitedb: commit failed, outcome unknown",
-        })
-    }
-}
-
-impl<E: std::error::Error + 'static> std::error::Error for WriteError<E> {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::NotStarted(error) | Self::RolledBack(error) => Some(error),
-            Self::Aborted(error) => Some(error),
-            Self::Expired => None,
-            Self::CommitUnknown(error) => Some(error),
-        }
-    }
+    #[error("sqlitedb: write rolled back")]
+    RolledBack(#[source] Error),
+    #[error("sqlitedb: commit failed, outcome unknown")]
+    CommitUnknown(#[source] rusqlite::Error),
 }
 
 enum Slot {
@@ -65,16 +47,18 @@ enum Slot {
 }
 
 pub struct Writer {
+    path: DbPath,
     options: Options,
     bound: Arc<Bound>,
     slot: Mutex<Slot>,
 }
 
 impl Writer {
-    pub fn new(options: Options, mut connection: Connection) -> Result<Self, Error> {
+    pub fn new(path: DbPath, options: Options, mut connection: Connection) -> Result<Self, Error> {
         let bound = Arc::default();
         Bound::install(&bound, &mut connection)?;
         Ok(Self {
+            path,
             options,
             bound,
             slot: Mutex::new(Slot::idle(connection)),
@@ -148,7 +132,7 @@ impl Writer {
         let previous = mem::replace(&mut *self.lock(), Slot::Closed);
         let connection = match previous {
             Slot::Idle { connection, .. } => connection,
-            Slot::Empty if owner => connect::writer(&self.options, false)?,
+            Slot::Empty if owner => connect::writer(&self.path, &self.options, false)?,
             Slot::Empty | Slot::Closed => return Ok(()),
         };
         let checkpointed = if owner {
@@ -173,7 +157,7 @@ impl Writer {
         if let Slot::Idle { connection, .. } = previous {
             return Ok(connection);
         }
-        let mut connection = connect::writer(&self.options, false)?;
+        let mut connection = connect::writer(&self.path, &self.options, false)?;
         Bound::install(&self.bound, &mut connection)?;
         Ok(connection)
     }
@@ -204,11 +188,25 @@ impl Slot {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Bound {
+    epoch: Instant,
     applying: AtomicBool,
+    has_deadline: AtomicBool,
+    deadline_nanos: AtomicU64,
     interrupted: AtomicBool,
-    deadline: Mutex<Option<Instant>>,
+}
+
+impl Default for Bound {
+    fn default() -> Self {
+        Self {
+            epoch: Instant::now(),
+            applying: AtomicBool::new(false),
+            has_deadline: AtomicBool::new(false),
+            deadline_nanos: AtomicU64::new(0),
+            interrupted: AtomicBool::new(false),
+        }
+    }
 }
 
 impl Bound {
@@ -223,13 +221,35 @@ impl Bound {
             .map_err(Error::sqlite("bound statements"))
     }
 
+    fn arm_deadline(&self, deadline: Option<Instant>) {
+        if let Some(deadline) = deadline {
+            let nanos = u64::try_from(deadline.saturating_duration_since(self.epoch).as_nanos())
+                .unwrap_or(u64::MAX);
+            self.deadline_nanos.store(nanos, Ordering::Release);
+            self.has_deadline.store(true, Ordering::Release);
+        } else {
+            self.has_deadline.store(false, Ordering::Release);
+        }
+        self.interrupted.store(false, Ordering::Release);
+        self.applying.store(true, Ordering::Release);
+    }
+
+    fn clear(&self) {
+        self.applying.store(false, Ordering::Release);
+        self.has_deadline.store(false, Ordering::Release);
+    }
+
     fn interrupt(&self) -> bool {
-        let passed = self.applying.load(Ordering::Acquire)
-            && self
-                .deadline
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .is_some_and(|deadline| Instant::now() >= deadline);
+        if !self.applying.load(Ordering::Acquire) || !self.has_deadline.load(Ordering::Acquire) {
+            return false;
+        }
+        let elapsed = u64::try_from(
+            Instant::now()
+                .saturating_duration_since(self.epoch)
+                .as_nanos(),
+        )
+        .unwrap_or(u64::MAX);
+        let passed = elapsed >= self.deadline_nanos.load(Ordering::Acquire);
         if passed {
             self.interrupted.store(true, Ordering::Release);
         }
@@ -260,18 +280,12 @@ impl<'a> Budget<'a> {
                 .busy_timeout(remaining.min(self.busy_timeout))
                 .map_err(Error::sqlite("bound the busy wait"))?;
         }
-        *self
-            .bound
-            .deadline
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = self.deadline;
-        self.bound.interrupted.store(false, Ordering::Release);
-        self.bound.applying.store(true, Ordering::Release);
+        self.bound.arm_deadline(self.deadline);
         Ok(())
     }
 
     fn settle(&self, connection: &Connection) -> Result<(), Error> {
-        self.bound.applying.store(false, Ordering::Release);
+        self.bound.clear();
         if self.deadline.is_none() {
             return Ok(());
         }
@@ -307,7 +321,7 @@ impl<'a> Budget<'a> {
 
 impl Drop for Budget<'_> {
     fn drop(&mut self) {
-        self.bound.applying.store(false, Ordering::Release);
+        self.bound.clear();
     }
 }
 

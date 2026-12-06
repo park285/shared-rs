@@ -1,46 +1,9 @@
-use std::path::PathBuf;
 use std::time::Duration;
+
+use tokio::sync::Semaphore;
 
 use super::Options;
 use crate::Error;
-
-fn valid() -> Options {
-    Options {
-        path: PathBuf::from("/srv/state/state.db"),
-        read_connections: 4,
-        connection_max_idle: Duration::from_secs(30),
-        busy_timeout: Duration::from_secs(5),
-        journal_size_limit: 64 << 20,
-        checkpoint_interval: Duration::from_secs(300),
-    }
-}
-
-#[test]
-fn paths_must_be_clean_and_absolute() {
-    let verdicts = [
-        "/srv/state.db",
-        "/",
-        "srv/state.db",
-        "",
-        "/srv/../state.db",
-        "/srv/./state.db",
-        "/srv//state.db",
-        "/srv/state.db/",
-        "./state.db",
-    ]
-    .map(|path| {
-        Options {
-            path: PathBuf::from(path),
-            ..valid()
-        }
-        .validate()
-        .is_ok()
-    });
-    assert_eq!(
-        verdicts,
-        [true, true, false, false, false, false, false, false, false]
-    );
-}
 
 #[test]
 fn busy_timeout_must_fit_sqlite() {
@@ -53,7 +16,7 @@ fn busy_timeout_must_fit_sqlite() {
     .map(|busy_timeout| {
         Options {
             busy_timeout,
-            ..valid()
+            ..Options::default()
         }
         .validate()
         .is_ok()
@@ -62,9 +25,32 @@ fn busy_timeout_must_fit_sqlite() {
 }
 
 #[test]
+fn read_connections_must_stay_within_semaphore_permits() {
+    let zero = Options {
+        read_connections: 0,
+        ..Options::default()
+    };
+    let max_ok = Options {
+        read_connections: Semaphore::MAX_PERMITS,
+        ..Options::default()
+    };
+    let over_max = Options {
+        read_connections: Semaphore::MAX_PERMITS + 1,
+        ..Options::default()
+    };
+    assert_eq!(
+        [
+            zero.validate().is_ok(),
+            max_ok.validate().is_ok(),
+            over_max.validate().is_ok()
+        ],
+        [false, true, false]
+    );
+}
+
+#[test]
 fn every_problem_is_reported() {
     let options = Options {
-        path: PathBuf::from("state.db"),
         read_connections: 0,
         connection_max_idle: Duration::ZERO,
         busy_timeout: Duration::ZERO,
@@ -75,13 +61,5 @@ fn every_problem_is_reported() {
         Err(Error::Options(problems)) => problems.len(),
         _ => 0,
     };
-    assert_eq!(problems, 6);
-}
-
-#[test]
-fn sibling_files_extend_the_database_name() {
-    assert_eq!(
-        valid().sibling(".lock"),
-        PathBuf::from("/srv/state/state.db.lock")
-    );
+    assert_eq!(problems, 5);
 }

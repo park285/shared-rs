@@ -1,119 +1,60 @@
-use std::ffi::OsString;
-use std::fs::{self, OpenOptions};
+use std::ffi::OsStr;
+use std::fs::{self, File};
 use std::io::{self, Read};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use time::UtcOffset;
+use jiff::tz::TimeZone;
+use rustix::fs::{Mode, OFlags, open};
 
-use super::perm::O_NONBLOCK;
-
-const MAX_ZONE_FILE_BYTES: usize = 10 << 20;
-
-const ZONE_DIRS: [&str; 4] = [
-    "/usr/share/zoneinfo/",
-    "/usr/share/lib/zoneinfo/",
-    "/usr/lib/locale/TZ/",
-    "/etc/zoneinfo/",
-];
 const LOCALTIME: &str = "/etc/localtime";
 const ZONEINFO_MARK: &str = "zoneinfo/";
-const UTC_NAMES: [&str; 18] = [
-    "UTC",
-    "UCT",
-    "GMT",
-    "GMT0",
-    "GMT+0",
-    "GMT-0",
-    "Greenwich",
-    "Universal",
-    "Zulu",
-    "Etc/UTC",
-    "Etc/UCT",
-    "Etc/GMT",
-    "Etc/GMT0",
-    "Etc/GMT+0",
-    "Etc/GMT-0",
-    "Etc/Greenwich",
-    "Etc/Universal",
-    "Etc/Zulu",
-];
-const SEOUL_NAMES: [&str; 2] = ["Asia/Seoul", "ROK"];
-const SEOUL: UtcOffset = match UtcOffset::from_hms(9, 0, 0) {
-    Ok(offset) => offset,
-    Err(_) => panic!("Seoul offset is a valid UTC offset"),
-};
+const MAX_ZONE_FILE_BYTES: usize = 10 << 20;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("time zone {0} is unknown")]
 pub struct ZoneError(pub String);
 
-impl std::fmt::Display for ZoneError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "time zone {} is unknown or has no fixed UTC offset",
-            self.0
-        )
-    }
+pub fn local_zone(tz: Option<&OsStr>) -> Result<TimeZone, ZoneError> {
+    resolve_with_localtime(tz, Path::new(LOCALTIME))
 }
 
-impl std::error::Error for ZoneError {}
-
-pub fn local_offset(tz: Option<OsString>) -> Result<UtcOffset, ZoneError> {
-    resolve(tz, Path::new(LOCALTIME), &ZONE_DIRS)
-}
-
-pub fn resolve(
-    tz: Option<OsString>,
-    localtime: &Path,
-    zone_dirs: &[&str],
-) -> Result<UtcOffset, ZoneError> {
+pub fn resolve_with_localtime(tz: Option<&OsStr>, localtime: &Path) -> Result<TimeZone, ZoneError> {
     let Some(tz) = tz else {
-        return localtime_offset(localtime);
+        return Ok(localtime_zone(localtime));
     };
-    let tz = tz.to_string_lossy();
-    let name = tz.trim_prefix(':');
-    if name.is_empty() {
-        return Ok(UtcOffset::UTC);
+    if tz.is_empty() {
+        return Ok(TimeZone::UTC);
     }
-    if let Some(offset) = known(name) {
-        return Ok(offset);
+    let bytes = tz.as_encoded_bytes();
+    let trimmed = bytes.strip_prefix(b":").unwrap_or(bytes);
+    if trimmed.is_empty() {
+        return Ok(TimeZone::UTC);
     }
-    let candidates: Vec<PathBuf> = if name.starts_with('/') {
-        vec![PathBuf::from(name)]
-    } else {
-        zone_dirs
-            .iter()
-            .map(|dir| Path::new(dir).join(name))
-            .collect()
-    };
-    candidates
-        .iter()
-        .filter_map(|path| read_zone(path).ok())
-        .find(|data| data.starts_with(b"TZif"))
-        .and_then(|data| footer_offset(&data))
-        .ok_or_else(|| ZoneError(name.to_owned()))
+    TimeZone::try_system_with_tz_env(Some(trimmed))
+        .map_err(|_| ZoneError(tz.to_string_lossy().into_owned()))
 }
 
-fn localtime_offset(localtime: &Path) -> Result<UtcOffset, ZoneError> {
-    let linked = fs::read_link(localtime).ok().and_then(|target| {
-        let target = target.to_string_lossy().into_owned();
-        let (_, name) = target.rsplit_once(ZONEINFO_MARK)?;
-        known(name)
-    });
-    if let Some(offset) = linked {
-        return Ok(offset);
+fn localtime_zone(localtime: &Path) -> TimeZone {
+    if let Some(zone) = symlink_zone(localtime) {
+        return zone;
     }
-    read_zone(localtime).map_or(Ok(UtcOffset::UTC), |data| {
-        footer_offset(&data).ok_or_else(|| ZoneError(localtime.display().to_string()))
-    })
+    let Ok(bytes) = read_regular_zone(localtime) else {
+        return TimeZone::UTC;
+    };
+    TimeZone::tzif("", &bytes).unwrap_or(TimeZone::UTC)
 }
 
-fn read_zone(path: &Path) -> io::Result<Vec<u8>> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(O_NONBLOCK)
-        .open(path)?;
+fn symlink_zone(localtime: &Path) -> Option<TimeZone> {
+    let target = fs::read_link(localtime).ok()?;
+    let text = target.to_string_lossy();
+    let (_, name) = text.rsplit_once(ZONEINFO_MARK)?;
+    TimeZone::get(name).ok()
+}
+
+fn read_regular_zone(path: &Path) -> io::Result<Vec<u8>> {
+    let fd =
+        open(path, OFlags::RDONLY | OFlags::NONBLOCK, Mode::empty()).map_err(io::Error::from)?;
+    let file = File::from(fd);
     if !file.metadata()?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -127,64 +68,4 @@ fn read_zone(path: &Path) -> io::Result<Vec<u8>> {
         return Err(io::Error::from(io::ErrorKind::FileTooLarge));
     }
     Ok(data)
-}
-
-fn known(name: &str) -> Option<UtcOffset> {
-    if UTC_NAMES.contains(&name) {
-        Some(UtcOffset::UTC)
-    } else if SEOUL_NAMES.contains(&name) {
-        Some(SEOUL)
-    } else {
-        None
-    }
-}
-
-pub fn footer_offset(data: &[u8]) -> Option<UtcOffset> {
-    if !data.starts_with(b"TZif") || data.get(4).is_none_or(|version| *version < b'2') {
-        return None;
-    }
-    let body = data.strip_suffix(b"\n")?;
-    let start = body.iter().rposition(|byte| *byte == b'\n')? + 1;
-    let footer = std::str::from_utf8(&body[start..]).ok()?;
-    posix_offset(footer)
-}
-
-fn posix_offset(rule: &str) -> Option<UtcOffset> {
-    let rest = if let Some(quoted) = rule.strip_prefix('<') {
-        quoted.split_once('>')?.1
-    } else {
-        let letters = rule.bytes().take_while(u8::is_ascii_alphabetic).count();
-        if letters < 3 {
-            return None;
-        }
-        &rule[letters..]
-    };
-    let digits = rest
-        .bytes()
-        .take_while(|byte| byte.is_ascii_digit() || matches!(byte, b'+' | b'-' | b':'))
-        .count();
-    if digits == 0 || digits != rest.len() {
-        return None;
-    }
-    let (west, clock) = match rest.as_bytes()[0] {
-        b'-' => (false, &rest[1..]),
-        b'+' => (true, &rest[1..]),
-        _ => (true, rest),
-    };
-    let mut parts = clock.split(':');
-    let hours = clock_field(parts.next()?)?;
-    let minutes = parts.next().map_or(Some(0), clock_field)?;
-    let seconds = parts.next().map_or(Some(0), clock_field)?;
-    if parts.next().is_some() || hours > 24 || minutes > 59 || seconds > 59 {
-        return None;
-    }
-    let total = hours * 3600 + minutes * 60 + seconds;
-    UtcOffset::from_whole_seconds(if west { -total } else { total }).ok()
-}
-
-fn clock_field(text: &str) -> Option<i32> {
-    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    text.parse().ok()
 }

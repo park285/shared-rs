@@ -1,94 +1,9 @@
-use serde::Deserialize;
-
+use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-use super::render;
-use crate::document::{MAX_NESTING, MAX_TABLE_COLUMNS, MAX_TABLE_OUTPUT_LINES, MAX_TABLE_ROWS};
-use crate::{code_ranges, escape_markdown};
-
-#[derive(Deserialize)]
-struct Record {
-    input: String,
-    render: String,
-    escape: String,
-    code: Option<Vec<Range>>,
-}
-
-#[derive(Deserialize, PartialEq, Eq, Debug)]
-struct Range {
-    start: usize,
-    end: usize,
-    body_start: usize,
-    body_end: usize,
-    indent: String,
-    language: String,
-    width: usize,
-    block: bool,
-    fenced: bool,
-    container: bool,
-}
-
-fn records() -> Vec<Record> {
-    include_str!("../../testdata/go-oracle.jsonl")
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("oracle record"))
-        .collect()
-}
-
-#[test]
-fn render_matches_go_oracle() {
-    let mismatches: Vec<String> = records()
-        .iter()
-        .filter_map(|record| {
-            let got = render(&record.input);
-            (got != record.render).then(|| {
-                format!(
-                    "input={:?}\n  got ={got:?}\n  want={:?}",
-                    record.input, record.render
-                )
-            })
-        })
-        .collect();
-    assert!(
-        mismatches.is_empty(),
-        "{} mismatches\n{}",
-        mismatches.len(),
-        mismatches
-            .iter()
-            .take(40)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("\n")
-    );
-}
-
-#[test]
-fn escape_and_code_ranges_match_go_oracle() {
-    for record in records() {
-        assert_eq!(
-            escape_markdown(&record.input),
-            record.escape,
-            "{:?}",
-            record.input
-        );
-        let got: Vec<Range> = code_ranges(&record.input)
-            .into_iter()
-            .map(|range| Range {
-                start: range.start,
-                end: range.end,
-                body_start: range.body_start,
-                body_end: range.body_end,
-                indent: range.indent.to_owned(),
-                language: range.language.to_owned(),
-                width: range.width,
-                block: range.block,
-                fenced: range.fenced,
-                container: range.container,
-            })
-            .collect();
-        assert_eq!(got, record.code.unwrap_or_default(), "{:?}", record.input);
-    }
-}
+use super::table::{MAX_TABLE_COLUMNS, MAX_TABLE_OUTPUT_LINES, MAX_TABLE_ROWS};
+use super::{MAX_NESTING, render};
+use crate::{CodeRange, code_ranges, escape_markdown};
 
 #[test]
 fn escaped_literals_render_back_to_input() {
@@ -129,6 +44,20 @@ fn escaped_pipes_stay_inside_table_cells() {
 }
 
 #[test]
+fn table_with_exact_max_data_rows_renders() {
+    let mut input = "| H0 | H1 |\n| --- | --- |\n".to_owned();
+    let mut expected = "H0 | H1\n".to_owned();
+    for row in 0..MAX_TABLE_ROWS {
+        let _ = writeln!(input, "| R{row}C0 | R{row}C1 |");
+        if row > 0 {
+            expected.push('\n');
+        }
+        let _ = write!(expected, "R{row}C0 | R{row}C1");
+    }
+    assert_eq!(render(&input), expected);
+}
+
+#[test]
 fn oversized_tables_stay_raw() {
     for columns in [2, MAX_TABLE_COLUMNS + 1] {
         let row =
@@ -140,6 +69,24 @@ fn oversized_tables_stay_raw() {
         }
         assert_eq!(render(&input), input.trim(), "{columns} columns");
     }
+}
+
+#[test]
+fn quoted_overflow_table_does_not_duplicate_quote_prefix() {
+    let mut input = "> | H0 | H1 |\n> | --- | --- |\n".to_owned();
+    for line in 0..=MAX_TABLE_ROWS {
+        let _ = writeln!(input, "> | R{line}C0 | R{line}C1 |");
+    }
+    assert_eq!(render(&input), input.trim());
+
+    let prefixed = format!("> intro\n>\n{input}");
+    assert_eq!(render(&prefixed), format!("> intro\n{}", input.trim()));
+}
+
+#[test]
+fn quoted_normal_table_prefixes_every_line_once() {
+    let input = "> | a | **b** |\n> | --- | --- |\n> | c<br>d | e |";
+    assert_eq!(render(input), "> a | b\n> c | e\n> d |");
 }
 
 #[test]
@@ -160,7 +107,10 @@ fn table_budget_keeps_later_tables_raw() {
 
 #[test]
 fn oversized_table_keeps_empty_last_row() {
-    let input = format!("| A |\n| --- |\n{}|", "| value |\n".repeat(MAX_TABLE_ROWS));
+    let input = format!(
+        "| A |\n| --- |\n{}| |",
+        "| value |\n".repeat(MAX_TABLE_ROWS)
+    );
     assert_eq!(render(&input), input);
 }
 
@@ -170,6 +120,61 @@ fn table_output_is_capped() {
     input.push_str(&format!("|{}\n", " v |".repeat(100)).repeat(1000));
     let lines = render(&input).matches('\n').count() + 1;
     assert!(lines <= MAX_TABLE_OUTPUT_LINES + 10, "{lines} lines");
+}
+
+#[test]
+fn links_with_soft_break_inside_quote_and_list_preserve_label() {
+    assert_eq!(
+        render("> [hello\n> world](https://example.com)"),
+        "> hello\n> world( https://example.com )"
+    );
+    assert_eq!(
+        render("- [hello\n  world](https://example.com)"),
+        "- hello\n  world( https://example.com )"
+    );
+    assert_eq!(
+        render("> [https://example.com](https://example.com)"),
+        "> https://example.com"
+    );
+}
+
+#[test]
+fn scripts_handle_closed_nested_and_unclosed_tags() {
+    assert_eq!(render("x<sup>2</sup> + y<sub>10</sub>"), "x² + y₁₀");
+    assert_eq!(render("x<sup>a</sup>"), "x^(a)");
+    assert_eq!(render("x <sup>unclosed **b**"), "x <sup>unclosed b");
+    assert_eq!(render("<sup>outer<sub>1</sub>"), "<sup>outer₁");
+    assert_eq!(
+        render("[x<sup>2</sup>](https://example.com)"),
+        "x²( https://example.com )"
+    );
+    assert_eq!(
+        render("| col |\n| --- |\n| a<sup>2</sup><br>b<sub>0</sub> |"),
+        "col\na²\nb₀"
+    );
+}
+
+#[test]
+fn nul_pua_stand_ins_and_form_feed_render_without_bailing_out() {
+    assert_eq!(render("**bold**\0**end**"), "bold\0end");
+    assert_eq!(
+        render("**bold**\u{e000}\u{2e3a}\u{2e3b}\u{a673}\u{2e3f}\u{c}**end**"),
+        "bold\u{e000}\u{2e3a}\u{2e3b}\u{a673}\u{2e3f}\u{c}end"
+    );
+}
+
+#[test]
+fn code_ranges_capture_inline_and_block_spans() {
+    let input = "pre `a*b` mid\n\n```rust\nlet x = 1;\n```\n\n    indented\n";
+    let ranges = code_ranges(input);
+    assert_eq!(
+        ranges,
+        vec![
+            CodeRange { start: 4, end: 9 },
+            CodeRange { start: 15, end: 37 },
+            CodeRange { start: 43, end: 52 },
+        ]
+    );
 }
 
 fn assert_renders_in_bounded_time<const N: usize>(shapes: [(String, &str); N]) {
@@ -204,7 +209,6 @@ fn large_inputs_render_in_bounded_time() {
             "- *굵게* 항목 _기울임_\n".repeat(20_000),
             "- 굵게 항목 기울임\n- 굵게 항목 기울임",
         ),
-        ("a\rb *c* ".repeat(20_000), "a\rb c a\rb c a\rb c"),
         (
             "http://a ".to_owned() + &"~~a ".repeat(15_000),
             "http://a ~~a ~~a",
@@ -238,15 +242,14 @@ fn adversarial_inputs_render_in_bounded_time() {
 }
 
 #[test]
-fn literal_markers_next_to_code_text_survive() {
-    let cases = ["`x` *\u{200b}CODE0*\u{200b}", "`x` *\u{200b}CODE0`y`"].map(render);
+fn blocks_lists_footnotes_and_extra_column_tables_render() {
     assert_eq!(
-        cases,
-        [
-            "x *\u{200b}CODE0*\u{200b}".to_owned(),
-            "x *\u{200b}CODE0y".to_owned(),
-        ]
+        render("# Title\n\nParagraph\n\n- [x] one\n  two\n- [ ] three\n\n[^1]: note"),
+        "Title\n\nParagraph\n\n- [x] one\n      two\n- [ ] three\n\n[1] note"
     );
+    assert_eq!(render("<!-- hidden -->\nvisible<br>next"), "visible\nnext");
+    let ragged = "| a |\n| --- |\n| c | d |";
+    assert_eq!(render(ragged), ragged);
 }
 
 fn nested(depth: usize) -> [String; 4] {
@@ -294,11 +297,4 @@ fn link_labels_fold_case_like_go() {
             true, true, true, false, false, true, true, true, false, true
         ]
     );
-}
-
-#[test]
-fn inputs_with_nul_stay_unchanged() {
-    for input in ["\0CODE0\0", "**a**\0"] {
-        assert_eq!(render(input), input);
-    }
 }

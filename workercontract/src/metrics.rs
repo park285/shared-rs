@@ -1,3 +1,4 @@
+mod stream;
 #[cfg(test)]
 mod tests;
 
@@ -5,13 +6,12 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Write};
-use std::time::SystemTime;
 
-use crate::CONTRACT_VERSION;
 use crate::diagnostics::{DiagnosticsEnvelope, WorkerDiagnostics};
 use crate::profile::WorkerProfile;
 use crate::registry::{RUNTIME, Registry};
 use crate::sampler::QueueSnapshotStatus;
+use crate::{CONTRACT_VERSION, SampleTime};
 
 pub type Labels = BTreeMap<&'static str, String>;
 
@@ -38,29 +38,48 @@ pub enum MetricValue {
     Timestamp { millis: i64 },
 }
 
-fn write_seconds(formatter: &mut fmt::Formatter<'_>, millis: u64) -> fmt::Result {
-    let (seconds, fraction) = (millis / 1000, millis % 1000);
-    match fraction {
-        0 => write!(formatter, "{seconds}"),
-        _ if fraction % 100 == 0 => write!(formatter, "{seconds}.{}", fraction / 100),
-        _ if fraction % 10 == 0 => write!(formatter, "{seconds}.{:02}", fraction / 10),
-        _ => write!(formatter, "{seconds}.{fraction:03}"),
+fn write_seconds(out: &mut impl fmt::Write, millis: u64) -> fmt::Result {
+    let mut buf = itoa::Buffer::new();
+    out.write_str(buf.format(millis / 1000))?;
+    let fraction = millis % 1000;
+    if fraction == 0 {
+        return Ok(());
+    }
+    out.write_char('.')?;
+    let (digits, trimmed) = match (fraction % 100, fraction % 10) {
+        (0, _) => (1, fraction / 100),
+        (_, 0) => (2, fraction / 10),
+        _ => (3, fraction),
+    };
+    if digits == 3 && trimmed < 100 {
+        out.write_char('0')?;
+    }
+    if digits >= 2 && trimmed < 10 {
+        out.write_char('0')?;
+    }
+    out.write_str(buf.format(trimmed))
+}
+
+fn write_timestamp(out: &mut impl fmt::Write, millis: i64) -> fmt::Result {
+    if millis < 0 {
+        out.write_char('-')?;
+    }
+    write_seconds(out, millis.unsigned_abs())
+}
+
+pub fn write_value(out: &mut impl fmt::Write, value: MetricValue) -> fmt::Result {
+    let mut buf = itoa::Buffer::new();
+    match value {
+        MetricValue::Flag(flag) => out.write_str(if flag { "1" } else { "0" }),
+        MetricValue::Count(count) => out.write_str(buf.format(count)),
+        MetricValue::Seconds { millis } => write_seconds(out, millis),
+        MetricValue::Timestamp { millis } => write_timestamp(out, millis),
     }
 }
 
 impl fmt::Display for MetricValue {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match *self {
-            Self::Flag(value) => write!(formatter, "{}", u8::from(value)),
-            Self::Count(value) => write!(formatter, "{value}"),
-            Self::Seconds { millis } => write_seconds(formatter, millis),
-            Self::Timestamp { millis } => {
-                if millis < 0 {
-                    formatter.write_str("-")?;
-                }
-                write_seconds(formatter, millis.unsigned_abs())
-            }
-        }
+        write_value(formatter, *self)
     }
 }
 
@@ -79,7 +98,7 @@ pub struct MetricFamily {
 }
 
 #[derive(Clone, Copy)]
-enum Family {
+pub enum Family {
     ProfileInfo,
     ProfileFileMatch,
     ProfileFileLastCheck,
@@ -102,9 +121,29 @@ enum Family {
     Discarded,
 }
 
-struct Descriptor(&'static str, &'static str, MetricType);
+pub const WORKER_FAMILIES: [Family; 17] = [
+    Family::PolicyInfo,
+    Family::Enabled,
+    Family::ConfiguredWorkers,
+    Family::RunningWorkers,
+    Family::AttemptTimeout,
+    Family::MaxQueueAge,
+    Family::QueueBounded,
+    Family::QueueCapacity,
+    Family::QueueDepth,
+    Family::InFlight,
+    Family::OldestQueuedAge,
+    Family::OldestInFlightAge,
+    Family::QueueSnapshotSuccess,
+    Family::QueueSnapshotLastSuccess,
+    Family::Admissions,
+    Family::Attempts,
+    Family::Discarded,
+];
 
-const DESCRIPTORS: [Descriptor; 20] = [
+pub struct Descriptor(pub &'static str, pub &'static str, pub MetricType);
+
+pub const DESCRIPTORS: [Descriptor; 20] = [
     Descriptor(
         "iris_stack_worker_profile_info",
         "Loaded stack worker profile identity.",
@@ -229,7 +268,7 @@ impl Families {
 }
 
 impl Registry {
-    pub fn metrics(&self, observed_at: SystemTime) -> Vec<MetricFamily> {
+    pub fn metrics(&self, observed_at: SampleTime) -> Vec<MetricFamily> {
         let envelope = self.diagnostics(observed_at);
         let mut families = Families::new();
         profile_samples(&mut families, &envelope);
@@ -240,6 +279,14 @@ impl Registry {
             }
         }
         families.0.into()
+    }
+
+    pub fn write_prometheus(
+        &self,
+        out: &mut impl fmt::Write,
+        observed_at: SampleTime,
+    ) -> fmt::Result {
+        stream::write_registry_prometheus(self, out, observed_at)
     }
 }
 
@@ -328,7 +375,7 @@ fn policy_samples(families: &mut Families, labels: &Labels, worker: &WorkerProfi
             Family::AttemptTimeout,
             labels.clone(),
             MetricValue::Seconds {
-                millis: crate::millis(timeout),
+                millis: timeout.as_millis(),
             },
         );
     }
@@ -337,7 +384,7 @@ fn policy_samples(families: &mut Families, labels: &Labels, worker: &WorkerProfi
             Family::MaxQueueAge,
             labels.clone(),
             MetricValue::Seconds {
-                millis: crate::millis(max_age),
+                millis: max_age.as_millis(),
             },
         );
     }

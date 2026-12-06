@@ -3,11 +3,11 @@ mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
+use jsonv::Syntax;
 use serde::de::DeserializeOwned;
 
 use crate::profile::{LoadedProfile, WorkerProfile};
-use crate::{Error, SettingsProblem, exact};
+use crate::{Error, SettingsProblem};
 
 #[derive(Debug)]
 pub struct Settings<'a> {
@@ -16,7 +16,7 @@ pub struct Settings<'a> {
 }
 
 impl Settings<'_> {
-    pub fn decode<T: DeserializeOwned + Serialize>(&mut self, worker_id: &str) -> Result<T, Error> {
+    pub fn decode<T: DeserializeOwned>(&mut self, worker_id: &str) -> Result<T, Error> {
         let failure = |problem| Error::Settings {
             worker: worker_id.to_owned(),
             problem,
@@ -28,8 +28,10 @@ impl Settings<'_> {
         if !self.decoded.insert(id.as_str()) {
             return Err(failure(SettingsProblem::AlreadyDecoded));
         }
-        exact::decode(worker.settings(), "settings")
-            .map_err(|problem| failure(SettingsProblem::Invalid(problem)))
+        worker
+            .raw_settings()
+            .decode(Syntax::STRICT_EXACT)
+            .map_err(|error| failure(SettingsProblem::Invalid(format!("settings: {error}"))))
     }
 }
 

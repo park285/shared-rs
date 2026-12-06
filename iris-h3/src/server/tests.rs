@@ -1,29 +1,30 @@
 mod abandoned;
 mod admission;
+mod drain_relay;
 mod remote;
 mod response_head;
+mod streaming;
 
 use std::future::poll_fn;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use http::HeaderValue;
 use http::header::CONTENT_LENGTH;
+use http_body_util::{Empty, Full};
 use quinn::crypto::rustls::QuicClientConfig;
 
 use bytes::Bytes;
 use http::StatusCode;
 use http_body::Body;
-use tokio::net::UdpSocket;
 use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinHandle;
 
 use super::{Drained, RequestBody, Server, ServerOptions};
 use crate::testing::{Files, Pair, client, client_for, files, only, pair, pair_for, read_all};
-use crate::{Error, Kind, parse_roots};
+use crate::{Error, Kind, parse_trust_anchors};
 
 struct Running {
     address: SocketAddr,
@@ -46,23 +47,25 @@ fn options(directory: &std::path::Path) -> ServerOptions {
     }
 }
 
-fn start<F, R>(identity: &Pair, handler: F) -> Running
+fn start<F, R, B>(identity: &Pair, handler: F) -> Running
 where
     F: Fn(http::Request<RequestBody>) -> R + Send + Sync + 'static,
-    R: Future<Output = http::Response<Bytes>> + Send + 'static,
+    R: Future<Output = http::Response<B>> + Send + 'static,
+    B: Body<Data = Bytes> + Send + Unpin + 'static,
 {
     start_draining(identity, handler, Duration::from_secs(1))
 }
 
-fn start_draining<F, R>(identity: &Pair, handler: F, drain_timeout: Duration) -> Running
+fn start_draining<F, R, B>(identity: &Pair, handler: F, drain_timeout: Duration) -> Running
 where
     F: Fn(http::Request<RequestBody>) -> R + Send + Sync + 'static,
-    R: Future<Output = http::Response<Bytes>> + Send + 'static,
+    R: Future<Output = http::Response<B>> + Send + 'static,
+    B: Body<Data = Bytes> + Send + Unpin + 'static,
 {
     start_with(identity, handler, drain_timeout, |_| {})
 }
 
-fn start_with<F, R>(
+fn start_with<F, R, B>(
     identity: &Pair,
     handler: F,
     drain_timeout: Duration,
@@ -70,7 +73,8 @@ fn start_with<F, R>(
 ) -> Running
 where
     F: Fn(http::Request<RequestBody>) -> R + Send + Sync + 'static,
-    R: Future<Output = http::Response<Bytes>> + Send + 'static,
+    R: Future<Output = http::Response<B>> + Send + 'static,
+    B: Body<Data = Bytes> + Send + Unpin + 'static,
 {
     let directory = tempfile::tempdir().expect("tempdir");
     files(directory.path()).write(&identity.certificate, &identity.key);
@@ -103,13 +107,13 @@ async fn collect(body: RequestBody) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 
-fn reply(status: StatusCode, body: impl Into<Bytes>) -> http::Response<Bytes> {
-    let mut response = http::Response::new(body.into());
+fn reply(status: StatusCode, body: impl Into<Bytes>) -> http::Response<Full<Bytes>> {
+    let mut response = http::Response::new(Full::new(body.into()));
     *response.status_mut() = status;
     response
 }
 
-async fn echo(request: http::Request<RequestBody>) -> http::Response<Bytes> {
+async fn echo(request: http::Request<RequestBody>) -> http::Response<Full<Bytes>> {
     let (parts, body) = request.into_parts();
     match collect(body).await {
         Ok(bytes) => reply(
@@ -123,7 +127,16 @@ async fn echo(request: http::Request<RequestBody>) -> http::Response<Bytes> {
     }
 }
 
-fn post(address: SocketAddr, path: &str) -> http::Request<()> {
+fn post(address: SocketAddr, path: &str) -> http::Request<Empty<Bytes>> {
+    let mut request = http::Request::new(Empty::new());
+    *request.method_mut() = http::Method::POST;
+    *request.uri_mut() = format!("https://localhost:{}{path}", address.port())
+        .parse()
+        .expect("uri");
+    request
+}
+
+fn post_head(address: SocketAddr, path: &str) -> http::Request<()> {
     let mut request = http::Request::new(());
     *request.method_mut() = http::Method::POST;
     *request.uri_mut() = format!("https://localhost:{}{path}", address.port())
@@ -137,11 +150,8 @@ async fn requests_and_responses_round_trip() {
     let identity = pair();
     let running = start(&identity, echo);
     let client = client(&identity.authority, running.address);
-    let body = [Bytes::from_static(b"hel"), Bytes::from_static(b"lo")];
-    let response = client
-        .send(&post(running.address, "/echo"), &body)
-        .await
-        .expect("response");
+    let request = post(running.address, "/echo").map(|_| Full::new(Bytes::from_static(b"hello")));
+    let response = client.send(request).await.expect("response");
     assert_eq!(response.head.status, StatusCode::OK);
     assert_eq!(
         response.head.headers.get(CONTENT_LENGTH),
@@ -152,7 +162,7 @@ async fn requests_and_responses_round_trip() {
     running.serving.await.expect("serve");
 }
 
-async fn bodiless(request: http::Request<RequestBody>) -> http::Response<Bytes> {
+async fn bodiless(request: http::Request<RequestBody>) -> http::Response<Full<Bytes>> {
     match request.uri().path() {
         "/no-content" => reply(StatusCode::NO_CONTENT, "dropped"),
         "/not-modified" => reply(StatusCode::NOT_MODIFIED, "dropped"),
@@ -173,7 +183,7 @@ async fn responses_that_forbid_a_body_send_none() {
         post(running.address, "/no-content"),
         post(running.address, "/not-modified"),
     ] {
-        let response = client.send(&request, &[]).await.expect("response");
+        let response = client.send(request).await.expect("response");
         let length = response.head.headers.get(CONTENT_LENGTH).cloned();
         bodies.push((response.head.status, length, read_all(response.body).await));
     }
@@ -236,7 +246,7 @@ async fn a_leaf_listed_as_its_own_root_is_trusted_for_an_ip_name() {
     let running = start(&identity, echo);
     let client = client_for(&identity.certificate, running.address, "127.0.0.1");
     let response = client
-        .send(&post(running.address, "/listed"), &[])
+        .send(post(running.address, "/listed"))
         .await
         .expect("response");
     assert_eq!(response.head.status, StatusCode::OK);
@@ -286,11 +296,11 @@ async fn raw_quic(
     provider: rustls::crypto::CryptoProvider,
     transport: quinn::TransportConfig,
 ) -> quinn::Connection {
-    let roots = parse_roots(identity.authority.as_bytes()).expect("roots");
+    let anchors = parse_trust_anchors(identity.authority.as_bytes()).expect("anchors");
     let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(&[&rustls::version::TLS13])
         .expect("TLS 1.3")
-        .with_root_certificates(Arc::clone(&roots.store))
+        .with_root_certificates(Arc::clone(anchors.store()))
         .with_no_client_auth();
     tls.alpn_protocols = vec![b"h3".to_vec()];
     let mut config = quinn::ClientConfig::new(Arc::new(
@@ -308,7 +318,7 @@ async fn raw_quic(
 
 async fn stalled_upload(identity: &Pair, address: SocketAddr) -> (StatusCode, Duration) {
     let (mut sender, _quic, driving) = raw_client(identity, address).await;
-    let mut request = post(address, "/stall");
+    let mut request = post_head(address, "/stall");
     request
         .headers_mut()
         .insert(CONTENT_LENGTH, HeaderValue::from_static("10"));
@@ -352,10 +362,7 @@ async fn shutdown_finishes_in_flight_requests_and_refuses_new_ones() {
     let address = running.address;
     let first = client(&identity.authority, address);
     let in_flight = tokio::spawn(async move {
-        let response = first
-            .send(&post(address, "/slow"), &[])
-            .await
-            .expect("response");
+        let response = first.send(post(address, "/slow")).await.expect("response");
         (response.head.status, read_all(response.body).await)
     });
     entered.notified().await;
@@ -365,7 +372,7 @@ async fn shutdown_finishes_in_flight_requests_and_refuses_new_ones() {
     let (status, body) = in_flight.await.expect("in flight");
     let refused_at = Instant::now();
     let late = client(&identity.authority, address)
-        .send(&post(address, "/late"), &[])
+        .send(post(address, "/late"))
         .await;
     assert!(late.is_err());
     assert!(
@@ -386,10 +393,7 @@ async fn closing_a_client_ends_the_connection_a_response_still_holds() {
     let running = start(&identity, echo);
     let address = running.address;
     let held = client(&identity.authority, address);
-    let response = held
-        .send(&post(address, "/held"), &[])
-        .await
-        .expect("response");
+    let response = held.send(post(address, "/held")).await.expect("response");
     held.close().await;
     let started = Instant::now();
     let _ = running.stop.send(());
@@ -405,10 +409,7 @@ async fn shutdown_does_not_wait_for_an_idle_client_to_close() {
     let running = start_draining(&identity, echo, Duration::from_secs(10));
     let address = running.address;
     let idle = client(&identity.authority, address);
-    let response = idle
-        .send(&post(address, "/idle"), &[])
-        .await
-        .expect("response");
+    let response = idle.send(post(address, "/idle")).await.expect("response");
     assert_eq!(read_all(response.body).await, b"POST /idle 0");
     let started = Instant::now();
     let _ = running.stop.send(());
@@ -426,7 +427,7 @@ async fn new_connections_use_a_reloaded_certificate() {
     let address = running.address;
     let ping = |authority: String| async move {
         client(&authority, address)
-            .send(&post(address, "/ping"), &[])
+            .send(post(address, "/ping"))
             .await
             .map(|response| response.head.status)
     };
@@ -445,7 +446,7 @@ async fn new_connections_use_a_reloaded_certificate() {
     running.serving.await.expect("serve");
 }
 
-async fn early(_request: http::Request<RequestBody>) -> http::Response<Bytes> {
+async fn early(_request: http::Request<RequestBody>) -> http::Response<Full<Bytes>> {
     reply(StatusCode::OK, "early")
 }
 
@@ -454,14 +455,10 @@ async fn a_complete_response_survives_the_server_ending_the_request_early() {
     let identity = pair();
     let running = start(&identity, early);
     let client = client(&identity.authority, running.address);
-    let body: Vec<Bytes> = (0..256)
-        .map(|_| Bytes::from(vec![b'x'; 16 * 1024]))
-        .collect();
+    let payload = Bytes::from(vec![b'x'; 256 * 16 * 1024]);
     for _ in 0..20 {
-        let response = client
-            .send(&post(running.address, "/early"), &body)
-            .await
-            .expect("response");
+        let request = post(running.address, "/early").map(|_| Full::new(payload.clone()));
+        let response = client.send(request).await.expect("response");
         assert_eq!(response.head.status, StatusCode::OK);
         assert_eq!(read_all(response.body).await, b"early");
     }
@@ -469,7 +466,7 @@ async fn a_complete_response_survives_the_server_ending_the_request_early() {
     running.serving.await.expect("serve");
 }
 
-async fn held_after_timeout(request: http::Request<RequestBody>) -> http::Response<Bytes> {
+async fn held_after_timeout(request: http::Request<RequestBody>) -> http::Response<Full<Bytes>> {
     let mut body = pin!(request.into_body());
     let mut timed_out = false;
     while let Some(frame) = poll_fn(|context| body.as_mut().poll_frame(context)).await {
@@ -494,7 +491,7 @@ async fn a_timed_out_request_body_is_stopped_while_the_handler_runs() {
     let identity = pair();
     let running = start(&identity, held_after_timeout);
     let (mut sender, _quic, driving) = raw_client(&identity, running.address).await;
-    let mut request = post(running.address, "/held");
+    let mut request = post_head(running.address, "/held");
     request
         .headers_mut()
         .insert(CONTENT_LENGTH, HeaderValue::from_static("10"));
@@ -524,7 +521,7 @@ async fn a_drain_deadline_forces_open_requests_closed_and_counts_them() {
             let entered = Arc::clone(&on_enter);
             async move {
                 entered.notify_one();
-                std::future::pending::<http::Response<Bytes>>().await
+                std::future::pending::<http::Response<Full<Bytes>>>().await
             }
         },
         Duration::from_millis(300),
@@ -533,7 +530,7 @@ async fn a_drain_deadline_forces_open_requests_closed_and_counts_them() {
     let stuck = client(&identity.authority, address);
     let waiting = tokio::spawn(async move {
         stuck
-            .send(&post(address, "/stuck"), &[])
+            .send(post(address, "/stuck"))
             .await
             .err()
             .map(|error| error.kind())
@@ -568,7 +565,7 @@ async fn a_reset_request_body_reaches_the_handler_as_a_failure() {
         }
     });
     let (mut sender, _quic, driving) = raw_client(&identity, running.address).await;
-    let mut request = post(running.address, "/reset");
+    let mut request = post_head(running.address, "/reset");
     request
         .headers_mut()
         .insert(CONTENT_LENGTH, HeaderValue::from_static("10"));
@@ -586,142 +583,9 @@ async fn a_reset_request_body_reaches_the_handler_as_a_failure() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 
-#[tokio::test]
-async fn a_drain_deadline_counts_responses_still_waiting_for_acknowledgement() {
-    let identity = pair();
-    let entered = Arc::new(Notify::new());
-    let released = Arc::new(Notify::new());
-    let on_enter = Arc::clone(&entered);
-    let on_release = Arc::clone(&released);
-    let running = start_draining(
-        &identity,
-        move |_request| {
-            let entered = Arc::clone(&on_enter);
-            let released = Arc::clone(&on_release);
-            async move {
-                entered.notify_one();
-                released.notified().await;
-                reply(StatusCode::OK, vec![b'x'; 64 * 1024])
-            }
-        },
-        Duration::from_millis(300),
-    );
-    let relay = relay(running.address, Duration::from_secs(5)).await;
-    let address = relay.address;
-    let client = client(&identity.authority, address);
-    let fetching =
-        tokio::spawn(async move { client.send(&post(address, "/large"), &[]).await.is_ok() });
-    entered.notified().await;
-    relay.slow.store(true, Ordering::SeqCst);
-    released.notify_one();
-    let _ = running.stop.send(());
-    let drained = running.serving.await.expect("serve");
-    fetching.abort();
-    assert_eq!(
-        drained,
-        Drained::Forced {
-            requests: 0,
-            deliveries: 1
-        }
-    );
-}
-
-struct Relay {
-    address: SocketAddr,
-    slow: Arc<AtomicBool>,
-    task: JoinHandle<()>,
-}
-
-impl Drop for Relay {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
-async fn relay(server: SocketAddr, delay: Duration) -> Relay {
-    let front = Arc::new(
-        UdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
-            .await
-            .expect("front"),
-    );
-    let back = Arc::new(
-        UdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
-            .await
-            .expect("back"),
-    );
-    back.connect(server).await.expect("connect relay");
-    let address = front.local_addr().expect("relay address");
-    let slow = Arc::new(AtomicBool::new(false));
-    let delayed = Arc::clone(&slow);
-    let task = tokio::spawn(async move {
-        let (mut inbound, mut outbound) = ([0_u8; 2048], [0_u8; 2048]);
-        let mut peer = None;
-        loop {
-            tokio::select! {
-                received = front.recv_from(&mut inbound) => {
-                    let Ok((length, from)) = received else { return };
-                    peer = Some(from);
-                    let packet = inbound[..length].to_vec();
-                    let back = Arc::clone(&back);
-                    let wait = if delayed.load(Ordering::SeqCst) { delay } else { Duration::ZERO };
-                    tokio::spawn(async move {
-                        tokio::time::sleep(wait).await;
-                        let _ = back.send(&packet).await;
-                    });
-                }
-                received = back.recv(&mut outbound) => {
-                    let Ok(length) = received else { return };
-                    if let Some(peer) = peer {
-                        let _ = front.send_to(&outbound[..length], peer).await;
-                    }
-                }
-            }
-        }
-    });
-    Relay {
-        address,
-        slow,
-        task,
-    }
-}
-
-#[tokio::test]
-async fn a_finished_response_is_acknowledged_before_shutdown_closes_the_connection() {
-    const SIZE: usize = 512 * 1024;
-    let identity = pair();
-    let entered = Arc::new(Notify::new());
-    let on_enter = Arc::clone(&entered);
-    let running = start_draining(
-        &identity,
-        move |_request| {
-            let entered = Arc::clone(&on_enter);
-            async move {
-                entered.notify_one();
-                reply(StatusCode::OK, vec![b'x'; SIZE])
-            }
-        },
-        Duration::from_secs(10),
-    );
-    let relay = relay(running.address, Duration::from_millis(300)).await;
-    let address = relay.address;
-    let client = client(&identity.authority, address);
-    let fetching = tokio::spawn(async move {
-        let response = client.send(&post(address, "/large"), &[]).await?;
-        let mut body = response.body;
-        let mut length = 0;
-        while let Some(chunk) = body.next().await? {
-            length += chunk.len();
-        }
-        Ok::<_, Error>(length)
-    });
-    entered.notified().await;
-    relay.slow.store(true, Ordering::SeqCst);
-    let _ = running.stop.send(());
-    assert_eq!(fetching.await.expect("fetch").expect("complete body"), SIZE);
-    assert_eq!(running.serving.await.expect("serve"), Drained::Complete);
-}
-
-async fn abandons_a_pending_read(request: http::Request<RequestBody>) -> http::Response<Bytes> {
+async fn abandons_a_pending_read(
+    request: http::Request<RequestBody>,
+) -> http::Response<Full<Bytes>> {
     let mut body = Box::pin(request.into_body());
     let pending =
         poll_fn(|context| std::task::Poll::Ready(body.as_mut().poll_frame(context).is_pending()))
@@ -742,7 +606,7 @@ async fn dropping_a_body_with_a_pending_read_still_answers() {
     let identity = pair();
     let running = start(&identity, abandons_a_pending_read);
     let (mut sender, _quic, driving) = raw_client(&identity, running.address).await;
-    let mut request = post(running.address, "/abandon");
+    let mut request = post_head(running.address, "/abandon");
     request
         .headers_mut()
         .insert(CONTENT_LENGTH, HeaderValue::from_static("10"));
@@ -763,7 +627,7 @@ async fn an_untrusted_server_fails_with_the_quic_error_as_its_source() {
     let stranger = pair();
     let running = start(&identity, echo);
     let error = client(&stranger.authority, running.address)
-        .send(&post(running.address, "/untrusted"), &[])
+        .send(post(running.address, "/untrusted"))
         .await
         .expect_err("untrusted handshake");
     let source = std::error::Error::source(&error).expect("source");
@@ -786,7 +650,7 @@ async fn post_quantum_only_and_classical_only_clients_complete_requests() {
         let (mut sender, quic, driving) =
             raw_client_using(&identity, running.address, only(group)).await;
         let mut stream = sender
-            .send_request(post(running.address, "/kx"))
+            .send_request(post_head(running.address, "/kx"))
             .await
             .expect("request");
         stream.finish().await.expect("finish");

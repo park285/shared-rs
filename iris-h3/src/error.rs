@@ -1,5 +1,3 @@
-use std::fmt;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Config,
@@ -13,17 +11,35 @@ pub enum Kind {
     Closed,
 }
 
+impl Kind {
+    const fn default_message(self) -> &'static str {
+        match self {
+            Self::Config => "invalid h3 configuration",
+            Self::Resolve => "resolve h3 address",
+            Self::Unusable => "unusable h3 address",
+            Self::Denied => "h3 dial denied",
+            Self::TimedOut => "h3 timed out",
+            Self::Protocol => "h3 protocol violation",
+            Self::Unprocessed => "h3 request not processed",
+            Self::Failed => "h3 request failed",
+            Self::Closed => "h3 client closed",
+        }
+    }
+}
+
 pub type Source = Box<dyn std::error::Error + Send + Sync>;
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("{}", self.message())]
 pub struct Error {
     kind: Kind,
     context: Option<String>,
+    #[source]
     source: Option<Source>,
 }
 
 impl Error {
-    pub(crate) fn new(kind: Kind, message: impl fmt::Display) -> Self {
+    pub(crate) fn new(kind: Kind, message: impl std::fmt::Display) -> Self {
         Self {
             kind,
             context: Some(message.to_string()),
@@ -50,28 +66,10 @@ impl Error {
     pub const fn kind(&self) -> Kind {
         self.kind
     }
-}
 
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.context.as_deref().unwrap_or(match self.kind {
-            Kind::Config => "invalid h3 configuration",
-            Kind::Resolve => "resolve h3 address",
-            Kind::Unusable => "unusable h3 address",
-            Kind::Denied => "h3 dial denied",
-            Kind::TimedOut => "h3 timed out",
-            Kind::Protocol => "h3 protocol violation",
-            Kind::Unprocessed => "h3 request not processed",
-            Kind::Failed => "h3 request failed",
-            Kind::Closed => "h3 client closed",
-        }))
-    }
-}
-
-impl std::error::Error for Error {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.source
+    fn message(&self) -> &str {
+        self.context
             .as_deref()
-            .map(|source| source as &(dyn std::error::Error + 'static))
+            .unwrap_or_else(|| self.kind.default_message())
     }
 }

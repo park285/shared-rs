@@ -1,8 +1,12 @@
 use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use tempfile::TempDir;
 
 use super::{Labels, MetricFamily, MetricSample, MetricType, MetricValue, write_prometheus};
-use crate::registry::tests::{OBSERVED, fixture_registry};
-use crate::tests::{VALID_HASH, at};
+use crate::registry::tests::{OBSERVED, fixture_registry, memory, running};
+use crate::tests::{VALID_HASH, at, sample_at, write_file};
+use crate::{Identity, ProfileFileChecker, RegistryBuilder, load_profile_file};
 
 const WORKER_LABELS: [&str; 6] = [
     "queue_backend",
@@ -34,7 +38,7 @@ fn label_names(sample: &MetricSample) -> BTreeSet<&str> {
 
 #[test]
 fn families_use_the_exact_names_and_types_in_order() {
-    let families = fixture_registry().metrics(at(OBSERVED));
+    let families = fixture_registry().metrics(sample_at(OBSERVED));
     let names: Vec<&str> = families
         .iter()
         .map(|family| family.name.trim_start_matches("iris_stack_worker_"))
@@ -84,7 +88,7 @@ fn names_with_prefix(suffixes: &[&str]) -> Vec<String> {
 
 #[test]
 fn profile_and_worker_series_use_the_exact_labels() {
-    let families = fixture_registry().metrics(at(OBSERVED));
+    let families = fixture_registry().metrics(sample_at(OBSERVED));
     let profile = &family(&families, "profile_info").samples[0];
     let policy = &family(&families, "policy_info").samples[0];
     let admission = &family(&families, "admissions_total").samples[0];
@@ -126,7 +130,7 @@ fn profile_and_worker_series_use_the_exact_labels() {
 
 #[test]
 fn policy_series_exist_only_for_fixed_or_bounded_policies() {
-    let families = fixture_registry().metrics(at(OBSERVED));
+    let families = fixture_registry().metrics(sample_at(OBSERVED));
     assert_eq!(
         [
             workers_in(family(&families, "attempt_timeout_seconds")),
@@ -145,7 +149,7 @@ fn policy_series_exist_only_for_fixed_or_bounded_policies() {
 
 #[test]
 fn observation_series_follow_availability() {
-    let families = fixture_registry().metrics(at(OBSERVED));
+    let families = fixture_registry().metrics(sample_at(OBSERVED));
     assert_eq!(
         [
             workers_in(family(&families, "queue_depth")),
@@ -231,4 +235,45 @@ fn exposition_escapes_help_and_label_values() {
         String::from_utf8(text).unwrap(),
         "# HELP requests_total line1\\nline2 C:\\\\path\n# TYPE requests_total counter\nrequests_total{path=\"a\\\\b\\\"c\\nd\",status=\"ok\"} 12\nrequests_total 1\n"
     );
+}
+
+#[test]
+fn streaming_write_prometheus_matches_family_output_byte_for_byte() {
+    let registry = fixture_registry();
+    let observed = sample_at(OBSERVED);
+    let families = registry.metrics(observed);
+    let mut expected = Vec::new();
+    write_prometheus(&mut expected, &families).unwrap();
+    let mut streamed = String::new();
+    registry.write_prometheus(&mut streamed, observed).unwrap();
+    assert_eq!(streamed, String::from_utf8(expected).unwrap());
+}
+
+#[test]
+fn streaming_write_prometheus_handles_pre_epoch_and_none_max_age() {
+    let dir = TempDir::new().unwrap();
+    let json = r#"{"contract_version":1,"service":"svc-a","role":"r-1","profile_id":"p.1","workers":{"solo":{"executor":{"enabled":true,"configured_workers":1,"attempt_timeout":{"mode":"fixed","milliseconds":500}},"queue":{"capacity":{"mode":"unbounded","items":null},"max_age":{"mode":"none","milliseconds":null}},"settings":{}}}}"#;
+    let path = write_file(&dir, "p.json", json);
+    let loaded = load_profile_file(
+        path,
+        Identity {
+            service: "svc-a",
+            role: "r-1",
+            worker_ids: &["solo"],
+        },
+    )
+    .unwrap();
+    let checker = Arc::new(ProfileFileChecker::new(&loaded, at(-1_500)));
+    let mut builder = RegistryBuilder::new(loaded, checker);
+    builder
+        .register(memory("solo", Some(running(1, 0, 0))))
+        .unwrap();
+    let registry = builder.seal().unwrap();
+    let observed = sample_at(OBSERVED);
+    let mut expected = Vec::new();
+    write_prometheus(&mut expected, &registry.metrics(observed)).unwrap();
+    let mut streamed = String::new();
+    registry.write_prometheus(&mut streamed, observed).unwrap();
+    assert_eq!(streamed, String::from_utf8(expected).unwrap());
+    assert!(streamed.contains("iris_stack_worker_profile_file_last_check_timestamp_seconds{runtime=\"rust\",stack_role=\"r-1\",stack_service=\"svc-a\"} -1.5\n"));
 }

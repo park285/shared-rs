@@ -4,57 +4,30 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
+use rustix::fs::{Mode, OFlags, open};
+
 pub const FILE_MODE: u32 = 0o640;
 pub const DIR_MODE: u32 = 0o750;
 const SPECIAL_BITS: u32 = 0o7777;
 const SET_GID: u32 = 0o2000;
 const DIR_KEPT_BITS: u32 = 0o3000;
-const O_PATH: i32 = 0o10_000_000;
-pub const O_NONBLOCK: i32 = 0o4_000;
-#[cfg(target_arch = "x86_64")]
-const O_NOFOLLOW: i32 = 0o400_000;
-#[cfg(target_arch = "aarch64")]
-const O_NOFOLLOW: i32 = 0o100_000;
-const _: () = assert!(
-    cfg!(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    )),
-    "O_PATH, O_NONBLOCK and O_NOFOLLOW values are the x86_64 and aarch64 Linux ones"
-);
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum PermError {
+    #[error("log path is a symlink")]
     Symlink,
+    #[error("log dir path is not directory")]
     NotDirectory,
+    #[error("log path is directory")]
     Directory,
+    #[error("log path is not a regular file")]
     NotRegular,
+    #[error("log path changed during permission update")]
     Changed,
+    #[error("log path mode {got:o}, want {want:o}")]
     Mode { got: u32, want: u32 },
-    Io(&'static str, io::Error),
-}
-
-impl std::fmt::Display for PermError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Symlink => f.write_str("log path is a symlink"),
-            Self::NotDirectory => f.write_str("log dir path is not directory"),
-            Self::Directory => f.write_str("log path is directory"),
-            Self::NotRegular => f.write_str("log path is not a regular file"),
-            Self::Changed => f.write_str("log path changed during permission update"),
-            Self::Mode { got, want } => write!(f, "log path mode {got:o}, want {want:o}"),
-            Self::Io(action, _) => f.write_str(action),
-        }
-    }
-}
-
-impl std::error::Error for PermError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Io(_, error) => Some(error),
-            _ => None,
-        }
-    }
+    #[error("{0}")]
+    Io(&'static str, #[source] io::Error),
 }
 
 impl From<PermError> for io::Error {
@@ -71,7 +44,7 @@ impl From<PermError> for io::Error {
     }
 }
 
-fn io(action: &'static str) -> impl FnOnce(io::Error) -> PermError {
+const fn io(action: &'static str) -> impl FnOnce(io::Error) -> PermError {
     move |error| PermError::Io(action, error)
 }
 
@@ -155,11 +128,10 @@ pub fn same_file(left: &Metadata, right: &Metadata) -> bool {
 }
 
 pub fn set_mode(path: &Path, observed: &Metadata, want: u32) -> Result<(), PermError> {
-    let handle = OpenOptions::new()
-        .read(true)
-        .custom_flags(O_PATH | O_NOFOLLOW)
-        .open(path)
+    let fd = open(path, OFlags::PATH | OFlags::NOFOLLOW, Mode::empty())
+        .map_err(io::Error::from)
         .map_err(io("open log path for chmod"))?;
+    let handle = File::from(fd);
     let opened = handle.metadata().map_err(io("stat opened log path"))?;
     if !same_file(observed, &opened) {
         return Err(PermError::Changed);
@@ -182,11 +154,11 @@ pub fn set_mode(path: &Path, observed: &Metadata, want: u32) -> Result<(), PermE
 }
 
 fn chmod_through_open(path: &Path, observed: &Metadata, want: u32) -> Result<(), PermError> {
-    let mut opened = open_guarded(path, OpenOptions::new().read(true));
+    let mut opened = open_guarded(path, OFlags::RDONLY);
     if observed.is_file()
         && matches!(&opened, Err(error) if error.kind() == io::ErrorKind::PermissionDenied)
     {
-        opened = open_guarded(path, OpenOptions::new().append(true));
+        opened = open_guarded(path, OFlags::WRONLY | OFlags::APPEND);
     }
     let file = opened.map_err(io("open log path for chmod"))?;
     let meta = file.metadata().map_err(io("stat opened log path"))?;
@@ -199,8 +171,14 @@ fn chmod_through_open(path: &Path, observed: &Metadata, want: u32) -> Result<(),
     require_mode(&updated, want)
 }
 
-fn open_guarded(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
-    options.custom_flags(O_NONBLOCK | O_NOFOLLOW).open(path)
+fn open_guarded(path: &Path, access: OFlags) -> io::Result<File> {
+    open(
+        path,
+        access | OFlags::NONBLOCK | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )
+    .map(File::from)
+    .map_err(io::Error::from)
 }
 
 fn require_mode(updated: &Metadata, want: u32) -> Result<(), PermError> {

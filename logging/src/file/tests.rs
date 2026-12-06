@@ -3,6 +3,8 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, SystemTime};
 
+use bytes::Bytes;
+
 use super::super::maintenance::Trigger;
 use super::super::{Counters, lock};
 use super::{FileLane, FileQueue, Settings};
@@ -21,13 +23,13 @@ fn lines_sent_while_closing_land_after_the_queued_lines() {
             max_bytes: 1 << 20,
             trigger: Arc::new(Trigger::default()),
             counters: Arc::new(Counters::default()),
-            clock,
+            clock: Arc::new(clock as fn() -> SystemTime),
         }))
         .expect("file writer"),
     );
     let stalled = lock(&queue.lane.active);
     for index in 0..64 {
-        queue.send(format!("queued {index}\n").into_bytes());
+        queue.send(Bytes::from(format!("queued {index}\n")));
     }
     let closing = thread::spawn({
         let queue = Arc::clone(&queue);
@@ -38,7 +40,7 @@ fn lines_sent_while_closing_land_after_the_queued_lines() {
     }
     let late = thread::spawn({
         let queue = Arc::clone(&queue);
-        move || queue.send(b"late\n".to_vec())
+        move || queue.send(Bytes::from_static(b"late\n"))
     });
     thread::sleep(Duration::from_millis(50));
     drop(stalled);

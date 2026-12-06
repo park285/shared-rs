@@ -5,11 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use gotext::time::unix_milli;
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 
 use crate::profile::{LoadedProfile, ProfileFileErrorCode};
-use crate::{profile, sha256_hex};
+use crate::{profile, sha256_hex, unix_milli};
 
 pub const PROFILE_FILE_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 

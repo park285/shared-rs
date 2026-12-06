@@ -8,7 +8,7 @@ use http::HeaderValue;
 use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::{Barrier, Notify, oneshot};
 
-use super::{USAGE, execute, report};
+use super::{CliCommand, ExitCode, USAGE, execute, report};
 
 const KEY_ENV: &str = "HEALTHCHECK_TEST_API_KEY";
 
@@ -23,12 +23,12 @@ where
     F: Fn(String, Option<HeaderValue>) -> Fut + Sync,
     Fut: Future<Output = Result<Bytes, String>> + Send + 'static,
 {
-    let lookup = Env::from_vars(env.iter().copied());
+    let lookup = Env::from_pairs(env.iter().copied());
     let outcome = execute(&strings(args), &lookup, fetch).await;
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     let code = report(outcome, &mut stdout, &mut stderr);
     (
-        code,
+        code.as_u8(),
         String::from_utf8(stdout).expect("stdout"),
         String::from_utf8(stderr).expect("stderr"),
     )
@@ -209,7 +209,10 @@ async fn body_mode_writes_the_response_and_reports_write_failures() {
     let outcome = execute(&strings(&args), &Env::default(), answer("body")).await;
     let mut stderr = Vec::new();
     let code = report(outcome, &mut Failing, &mut stderr);
-    assert_eq!((code, stderr.as_slice()), (1, &b"write failed\n"[..]));
+    assert_eq!(
+        (code, stderr.as_slice()),
+        (ExitCode::Failed, &b"write failed\n"[..])
+    );
 }
 
 struct Failing;
@@ -242,4 +245,39 @@ async fn failed_checks_name_the_target_without_its_userinfo() {
         .await;
         assert_eq!((code, stdout.as_str(), stderr.as_str()), (1, "", line));
     }
+}
+
+#[test]
+fn cli_command_parse_distinguishes_syntax_errors_and_modes() {
+    let check = CliCommand::parse(&strings(&["healthcheck", "http://a/1", "http://b/2"]))
+        .expect("check command");
+    assert_eq!(
+        check,
+        CliCommand::Check {
+            targets: strings(&["http://a/1", "http://b/2"]),
+            api_key_env: None,
+        }
+    );
+    let body = CliCommand::parse(&strings(&[
+        "healthcheck",
+        "--body-api-key-env",
+        " API_KEY ",
+        "https://svc/health",
+    ]))
+    .expect("body command");
+    assert_eq!(
+        body,
+        CliCommand::Body {
+            target: "https://svc/health".to_owned(),
+            api_key_env: Some("API_KEY".to_owned()),
+        }
+    );
+    let err = CliCommand::parse(&strings(&[
+        "healthcheck",
+        "--api-key-env",
+        "  ",
+        "http://a",
+    ]))
+    .expect_err("empty env");
+    assert_eq!(err.exit_code(), ExitCode::Usage);
 }

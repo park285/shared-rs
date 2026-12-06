@@ -3,12 +3,13 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http::StatusCode;
+use http_body_util::Full;
 
 use super::{post, reply, start_with};
 use crate::server::{RemoteAddr, RequestBody};
 use crate::testing::{client, pair, read_all};
 
-async fn peer(request: http::Request<RequestBody>) -> http::Response<Bytes> {
+async fn peer(request: http::Request<RequestBody>) -> http::Response<Full<Bytes>> {
     let shown = request
         .extensions()
         .get::<RemoteAddr>()
@@ -26,10 +27,7 @@ async fn handlers_see_the_remote_address_with_ipv4_unmapped() {
         });
         let target = SocketAddr::from((Ipv4Addr::LOCALHOST, running.address.port()));
         let client = client(&identity.authority, target);
-        let response = client
-            .send(&post(target, "/peer"), &[])
-            .await
-            .expect("response");
+        let response = client.send(post(target, "/peer")).await.expect("response");
         let text = String::from_utf8(read_all(response.body).await).expect("utf-8");
         let remote: SocketAddr = text.parse().expect(&text);
         shown.push((

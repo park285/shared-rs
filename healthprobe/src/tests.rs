@@ -9,7 +9,7 @@ use quinn::crypto::rustls::QuicServerConfig;
 use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair};
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 
-use super::{run_main, run_with};
+use super::{ExitCode, run_main, run_with};
 
 fn strings(args: &[&str]) -> Vec<String> {
     args.iter().map(|arg| (*arg).to_owned()).collect()
@@ -20,7 +20,7 @@ fn run_main_checks_live_targets_and_reports_usage() {
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     assert_eq!(
         run_main(&strings(&["healthcheck"]), &mut stdout, &mut stderr),
-        2
+        ExitCode::Usage
     );
     assert!(String::from_utf8_lossy(&stderr).starts_with("usage: healthcheck "));
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("listen");
@@ -48,7 +48,7 @@ fn run_main_checks_live_targets_and_reports_usage() {
     );
     assert_eq!(
         (code, stdout.as_slice(), String::from_utf8_lossy(&stderr)),
-        (0, &b""[..], "".into())
+        (ExitCode::Success, &b""[..], "".into())
     );
     server.join().expect("server");
 }
@@ -134,7 +134,7 @@ fn a_check_stopped_by_another_failure_still_closes_its_connection() {
     let (address, cert_file, quic) = silent_quic_server(name, directory.path());
     let (failing, http) = failing_later(Duration::from_millis(300));
     let https = format!("https://127.0.0.1:{}/ready", address.port());
-    let env = Env::from_vars([
+    let env = Env::from_pairs([
         (
             "HEALTHCHECK_CA_CERT_FILE",
             cert_file.to_string_lossy().into_owned(),
@@ -148,7 +148,12 @@ fn a_check_stopped_by_another_failure_still_closes_its_connection() {
         &mut stdout,
         &mut stderr,
     );
-    assert_eq!(code, 1, "{}", String::from_utf8_lossy(&stderr));
+    assert_eq!(
+        code,
+        ExitCode::Failed,
+        "{}",
+        String::from_utf8_lossy(&stderr)
+    );
     http.join().expect("http server");
     let closed = quic.join().expect("quic server");
     assert!(
@@ -163,7 +168,7 @@ fn a_check_cut_off_by_the_deadline_still_closes_its_connection() {
     let directory = tempfile::tempdir().expect("tempdir");
     let (address, cert_file, quic) = silent_quic_server(name, directory.path());
     let https = format!("https://127.0.0.1:{}/ready", address.port());
-    let env = Env::from_vars([
+    let env = Env::from_pairs([
         (
             "HEALTHCHECK_CA_CERT_FILE",
             cert_file.to_string_lossy().into_owned(),
@@ -178,7 +183,7 @@ fn a_check_cut_off_by_the_deadline_still_closes_its_connection() {
         &mut stderr,
     );
     let stderr = String::from_utf8_lossy(&stderr);
-    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(code, ExitCode::Failed, "{stderr}");
     assert!(stderr.contains("deadline exceeded"), "{stderr}");
     let closed = quic.join().expect("quic server");
     assert!(

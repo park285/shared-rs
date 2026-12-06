@@ -3,7 +3,9 @@ use std::fmt;
 use std::io::{self, Write};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
+
+use jiff::tz::TimeZone;
 
 use super::super::perm::PermError;
 use super::super::stdout::QUEUE_DEPTH;
@@ -47,8 +49,8 @@ fn rooted_file_names_stay_under_the_log_dir() {
     nested.file = "/./nested/../bot.log".to_owned();
     let (_subscriber, guard) = Builder::new(&nested)
         .stdout(Sink::default())
-        .clock(clock)
-        .offset(time::UtcOffset::UTC)
+        .clock(clock as fn() -> SystemTime)
+        .time_zone(TimeZone::UTC)
         .build()
         .expect("logger builds");
     assert_eq!(guard.path(), Some(dir.path().join("bot.log").as_path()));
@@ -66,8 +68,8 @@ fn zero_rotation_limits_are_rejected_before_touching_the_disk() {
         }
         let built = Builder::new(&invalid)
             .stdout(Sink::default())
-            .clock(clock)
-            .offset(time::UtcOffset::UTC)
+            .clock(clock as fn() -> SystemTime)
+            .time_zone(TimeZone::UTC)
             .build();
         assert!(matches!(built, Err(Error::InvalidConfig { .. })));
     }
@@ -81,8 +83,8 @@ fn blank_file_names_name_the_log_dir_and_are_rejected() {
     blank.file = String::new();
     let built = Builder::new(&blank)
         .stdout(Sink::default())
-        .clock(clock)
-        .offset(time::UtcOffset::UTC)
+        .clock(clock as fn() -> SystemTime)
+        .time_zone(TimeZone::UTC)
         .build();
     let Err(error) = built else {
         panic!("a blank file name must not build");
@@ -311,8 +313,8 @@ fn full_stdout_queue_drops_lines_and_reports_the_loss() {
     };
     let (subscriber, guard) = Builder::new(&config(dir.path()))
         .stdout(target)
-        .clock(clock)
-        .offset(time::UtcOffset::UTC)
+        .clock(clock as fn() -> SystemTime)
+        .time_zone(TimeZone::UTC)
         .build()
         .expect("logger builds");
     let sent = QUEUE_DEPTH + 40;
@@ -351,8 +353,8 @@ fn closing_waits_at_most_the_close_timeout_for_a_stuck_stdout() {
     };
     let (subscriber, guard) = Builder::new(&config(dir.path()))
         .stdout(target)
-        .clock(clock)
-        .offset(time::UtcOffset::UTC)
+        .clock(clock as fn() -> SystemTime)
+        .time_zone(TimeZone::UTC)
         .build()
         .expect("logger builds");
     tracing::subscriber::with_default(subscriber, || {
@@ -394,8 +396,8 @@ fn stdout_failures_count_as_drops() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (subscriber, guard) = Builder::new(&config(dir.path()))
         .stdout(Broken)
-        .clock(clock)
-        .offset(time::UtcOffset::UTC)
+        .clock(clock as fn() -> SystemTime)
+        .time_zone(TimeZone::UTC)
         .build()
         .expect("logger builds");
     tracing::subscriber::with_default(subscriber, || tracing::info!("lost"));
@@ -437,4 +439,35 @@ fn oversized_stdout_copies_become_truncated_summaries() {
         file[2].ends_with("\"msg\":\"stdout lane write failed\",\"dropped\":0,\"truncated\":1}\n")
     );
     assert_eq!(super::super::stats(), Stats::default());
+}
+
+#[derive(Debug)]
+struct FixedClock(SystemTime);
+
+impl super::super::Clock for FixedClock {
+    fn now(&self) -> SystemTime {
+        self.0
+    }
+}
+
+#[test]
+fn custom_clock_trait_and_trace_level_emit_valid_json() {
+    let sink = Sink::default();
+    let mut cfg = config(std::path::Path::new("unused"));
+    cfg.dir = None;
+    let fixed = std::time::UNIX_EPOCH + Duration::from_hours(482_484);
+    let ny = TimeZone::get("America/New_York").expect("zone");
+    let (subscriber, _guard) = Builder::new(&cfg)
+        .stdout(sink.clone())
+        .clock(FixedClock(fixed))
+        .time_zone(ny)
+        .build()
+        .expect("logger builds");
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::info!("clock_check");
+    });
+    let lines = sink.lines();
+    assert_eq!(lines.len(), 1);
+    jsonv::validate(lines[0].trim_end_matches('\n')).expect("valid JSON");
+    assert!(lines[0].contains("-05:00\""), "{}", lines[0]);
 }

@@ -1,6 +1,6 @@
 [package]
 name = "iris-shared-logging"
-version = "0.1.2"
+version = "0.2.0"
 description = "Structured JSON tracing, privacy redaction, and rotating log helpers for iris-stack"
 edition.workspace = true
 rust-version.workspace = true
@@ -16,19 +16,23 @@ name = "logging"
 path = "src/lib.rs"
 
 [dependencies]
+bytes.workspace = true
 flate2.workspace = true
-gotext.workspace = true
+itoa.workspace = true
+jiff.workspace = true
 regex.workspace = true
-time.workspace = true
+rustix.workspace = true
+ryu.workspace = true
+thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
 aws-lc-rs.workspace = true
+jsonv.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
-time = { workspace = true, features = ["macros"] }
 
 [lints]
 workspace = true

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use http::StatusCode;
 use tokio::sync::Notify;
 
-use super::{echo, post, raw_client, raw_quic, reply, start_draining, start_with};
+use super::{echo, post, post_head, raw_client, raw_quic, reply, start_draining, start_with};
 use crate::Kind;
 use crate::server::Drained;
 use crate::testing::{client, pair};
@@ -39,7 +39,7 @@ async fn requests_after_goaway_are_rejected_without_holding_shutdown() {
     );
     let (mut sender, quic, driving) = raw_client(&identity, running.address).await;
     let mut held = sender
-        .send_request(post(running.address, "/held"))
+        .send_request(post_head(running.address, "/held"))
         .await
         .expect("request");
     held.finish().await.expect("finish request");
@@ -88,9 +88,13 @@ async fn a_stream_that_never_sends_headers_does_not_hold_shutdown() {
     driving.abort();
 }
 
-async fn first_success(client: &crate::Client, request: &http::Request<()>) -> StatusCode {
+async fn first_success(
+    client: &crate::Client,
+    address: std::net::SocketAddr,
+    path: &str,
+) -> StatusCode {
     loop {
-        if let Ok(response) = client.send(request, &[]).await {
+        if let Ok(response) = client.send(post(address, path)).await {
             return response.head.status;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -105,17 +109,22 @@ async fn connections_beyond_the_limit_are_refused_until_one_closes() {
         options.max_connections = limit;
     });
     let first = client(&identity.authority, running.address);
-    let request = post(running.address, "/first");
-    let answered = first.send(&request, &[]).await.expect("first connection");
+    let answered = first
+        .send(post(running.address, "/first"))
+        .await
+        .expect("first connection");
     assert_eq!(answered.head.status, StatusCode::OK);
     let second = client(&identity.authority, running.address);
-    let refused = second.send(&request, &[]).await.err();
+    let refused = second.send(post(running.address, "/first")).await.err();
     assert_eq!(refused.map(|error| error.kind()), Some(Kind::Failed));
     first.close().await;
     let third = client(&identity.authority, running.address);
-    let reopened = tokio::time::timeout(Duration::from_secs(2), first_success(&third, &request))
-        .await
-        .expect("a slot frees after the first client closes");
+    let reopened = tokio::time::timeout(
+        Duration::from_secs(2),
+        first_success(&third, running.address, "/first"),
+    )
+    .await
+    .expect("a slot frees after the first client closes");
     assert_eq!(reopened, StatusCode::OK);
     let _ = running.stop.send(());
     running.serving.await.expect("serve");
@@ -137,16 +146,18 @@ async fn a_connection_stuck_in_h3_setup_frees_its_slot_at_the_handshake_deadline
     )
     .await;
     let started = Instant::now();
-    let request = post(running.address, "/after");
     let refused = client(&identity.authority, running.address)
-        .send(&request, &[])
+        .send(post(running.address, "/after"))
         .await
         .err();
     assert_eq!(refused.map(|error| error.kind()), Some(Kind::Failed));
     let later = client(&identity.authority, running.address);
-    let reopened = tokio::time::timeout(Duration::from_secs(15), first_success(&later, &request))
-        .await
-        .expect("the stalled setup releases its slot");
+    let reopened = tokio::time::timeout(
+        Duration::from_secs(15),
+        first_success(&later, running.address, "/after"),
+    )
+    .await
+    .expect("the stalled setup releases its slot");
     assert_eq!(reopened, StatusCode::OK);
     let elapsed = started.elapsed();
     assert!(elapsed >= Duration::from_secs(9), "{elapsed:?}");

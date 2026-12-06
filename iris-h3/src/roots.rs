@@ -38,40 +38,50 @@ fn caused(reason: &str, error: impl Into<Source>) -> Error {
     )
 }
 
-#[derive(Debug)]
-pub struct Roots {
-    pub(crate) store: Arc<RootCertStore>,
-    pub(crate) certificates: Vec<CertificateDer<'static>>,
+#[derive(Clone, Debug)]
+pub enum TrustAnchors {
+    WebPki(Arc<RootCertStore>),
+    PinnedLeaves {
+        roots: Arc<RootCertStore>,
+        leaves: Vec<CertificateDer<'static>>,
+    },
 }
 
-impl Roots {
+impl TrustAnchors {
+    pub const fn webpki(roots: Arc<RootCertStore>) -> Self {
+        Self::WebPki(roots)
+    }
+
     pub fn from_der(certificates: Vec<CertificateDer<'static>>) -> Result<Self, Error> {
         if certificates.is_empty() {
             return Err(Error::new(Kind::Config, "no CA certificate"));
         }
         let store = store(&certificates)
             .map_err(|error| Error::caused(Kind::Config, "invalid CA certificate", error))?;
-        Ok(Self {
-            store: Arc::new(store),
-            certificates,
+        Ok(Self::PinnedLeaves {
+            roots: Arc::new(store),
+            leaves: certificates,
         })
     }
 
+    pub const fn store(&self) -> &Arc<RootCertStore> {
+        match self {
+            Self::WebPki(roots) | Self::PinnedLeaves { roots, .. } => roots,
+        }
+    }
+
     pub fn len(&self) -> usize {
-        self.store.len()
+        self.store().len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.store.is_empty()
+        self.store().is_empty()
     }
 }
 
-impl From<Arc<RootCertStore>> for Roots {
+impl From<Arc<RootCertStore>> for TrustAnchors {
     fn from(store: Arc<RootCertStore>) -> Self {
-        Self {
-            store,
-            certificates: Vec::new(),
-        }
+        Self::WebPki(store)
     }
 }
 
@@ -115,13 +125,13 @@ fn frame(pem_bytes: &[u8]) -> Result<Framed, Error> {
     Ok(Framed { text, blocks })
 }
 
-pub fn load_roots(path: &Path) -> Result<Roots, Error> {
+pub fn load_trust_anchors(path: &Path) -> Result<TrustAnchors, Error> {
     let pem = crate::pemfile::read(path)
         .map_err(|error| Error::caused(Kind::Config, "read H3 CA cert file", error))?;
-    parse_roots(&pem)
+    parse_trust_anchors(&pem)
 }
 
-pub fn parse_roots(pem_bytes: &[u8]) -> Result<Roots, Error> {
+pub fn parse_trust_anchors(pem_bytes: &[u8]) -> Result<TrustAnchors, Error> {
     let framed = frame(pem_bytes)?;
     let mut certificates = Vec::with_capacity(framed.blocks);
     for section in <(SectionKind, Vec<u8>)>::pem_slice_iter(&framed.text) {
@@ -138,8 +148,8 @@ pub fn parse_roots(pem_bytes: &[u8]) -> Result<Roots, Error> {
     if store.is_empty() {
         return Err(invalid("no PEM certificate"));
     }
-    Ok(Roots {
-        store: Arc::new(store),
-        certificates,
+    Ok(TrustAnchors::PinnedLeaves {
+        roots: Arc::new(store),
+        leaves: certificates,
     })
 }

@@ -12,8 +12,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use h3::error::Code;
 use http::header::CONTENT_LENGTH;
 use http::{HeaderValue, Method, StatusCode};
+use http_body::{Body, Frame};
+use http_body_util::BodyExt;
 use quinn::crypto::rustls::QuicServerConfig;
 use tokio::sync::watch;
 use tokio::task::{JoinError, JoinSet};
@@ -145,10 +148,15 @@ impl Server {
             .map_err(|error| Error::caused(Kind::Failed, "h3 server address", error))
     }
 
-    pub async fn serve<F, R>(self, handler: F, shutdown: impl Future<Output = Instant>) -> Drained
+    pub async fn serve<F, R, B>(
+        self,
+        handler: F,
+        shutdown: impl Future<Output = Instant>,
+    ) -> Drained
     where
         F: Fn(http::Request<RequestBody>) -> R + Send + Sync + 'static,
-        R: Future<Output = http::Response<Bytes>> + Send + 'static,
+        R: Future<Output = http::Response<B>> + Send + 'static,
+        B: Body<Data = Bytes> + Send + Unpin + 'static,
     {
         let certificates = Arc::clone(&self.certificates);
         let (first, interval) = (self.first_reload, self.reload_interval);
@@ -244,6 +252,7 @@ impl<F> Clone for Serving<F> {
 
 type Resolver = h3::server::RequestResolver<quic::Connection, Bytes>;
 type H3Connection = h3::server::Connection<quic::Connection, Bytes>;
+type ResponseSender = h3::server::RequestStream<quic::Sending, Bytes>;
 
 async fn handshake(
     incoming: quinn::Incoming,
@@ -329,10 +338,11 @@ impl Session {
     }
 }
 
-impl<F, R> Serving<F>
+impl<F, R, B> Serving<F>
 where
     F: Fn(http::Request<RequestBody>) -> R + Send + Sync + 'static,
-    R: Future<Output = http::Response<Bytes>> + Send + 'static,
+    R: Future<Output = http::Response<B>> + Send + 'static,
+    B: Body<Data = Bytes> + Send + Unpin + 'static,
 {
     fn admit(
         &self,
@@ -392,45 +402,86 @@ where
         let Ok(Ok((head, stream))) = resolving.await else {
             return;
         };
-        let (mut sender, receiver) = stream.split();
+        let (sender, receiver) = stream.split();
         let head_only = head.method() == Method::HEAD;
         let body = RequestBody::new(receiver, self.body_read_timeout);
         let mut request = head.map(|()| body);
         request.extensions_mut().insert(remote);
         let response = (self.handler)(request).await;
-        let (parts, payload) = framed(response, head_only);
-        if sender
-            .send_response(http::Response::from_parts(parts, ()))
-            .await
-            .is_err()
-        {
-            return;
-        }
-        if !payload.is_empty() && sender.send_data(payload).await.is_err() {
-            return;
-        }
-        let _ = sender.finish().await;
+        respond(sender, head_only, response).await;
         drop(admitted);
     }
 }
 
-const fn remote_addr(address: SocketAddr) -> RemoteAddr {
-    RemoteAddr(SocketAddr::new(address.ip().to_canonical(), address.port()))
+async fn next_response_frame<B>(body: &mut B) -> Option<Result<Frame<Bytes>, ()>>
+where
+    B: Body<Data = Bytes> + Unpin,
+{
+    BodyExt::frame(body)
+        .await
+        .map(|result| result.map_err(|_| ()))
 }
 
-fn framed(response: http::Response<Bytes>, head_only: bool) -> (http::response::Parts, Bytes) {
-    let (mut parts, payload) = response.into_parts();
-    if !carries_body(parts.status) {
-        return (parts, Bytes::new());
+async fn send_frame(sender: &mut ResponseSender, frame: Frame<Bytes>) -> bool {
+    match frame.into_data() {
+        Ok(chunk) => chunk.is_empty() || sender.send_data(chunk).await.is_ok(),
+        Err(frame) => match frame.into_trailers() {
+            Ok(trailers) => trailers.is_empty() || sender.send_trailers(trailers).await.is_ok(),
+            Err(_) => true,
+        },
     }
-    parts
-        .headers
-        .entry(CONTENT_LENGTH)
-        .or_insert_with(|| HeaderValue::from(payload.len()));
-    if head_only {
-        return (parts, Bytes::new());
+}
+
+async fn stream_body<B>(sender: &mut ResponseSender, mut body: B) -> bool
+where
+    B: Body<Data = Bytes> + Send + Unpin + 'static,
+{
+    while let Some(frame) = next_response_frame(&mut body).await {
+        let Ok(frame) = frame else {
+            sender.stop_stream(Code::H3_INTERNAL_ERROR);
+            return false;
+        };
+        if !send_frame(sender, frame).await {
+            return false;
+        }
     }
-    (parts, payload)
+    true
+}
+
+fn set_content_length<B: Body>(parts: &mut http::response::Parts, body: &B) {
+    if !parts.headers.contains_key(CONTENT_LENGTH)
+        && let Some(length) = body.size_hint().exact()
+    {
+        parts
+            .headers
+            .insert(CONTENT_LENGTH, HeaderValue::from(length));
+    }
+}
+
+async fn respond<B>(mut sender: ResponseSender, head_only: bool, response: http::Response<B>)
+where
+    B: Body<Data = Bytes> + Send + Unpin + 'static,
+{
+    let (mut parts, body) = response.into_parts();
+    let has_body = carries_body(parts.status);
+    if has_body {
+        set_content_length(&mut parts, &body);
+    }
+    if sender
+        .send_response(http::Response::from_parts(parts, ()))
+        .await
+        .is_err()
+    {
+        return;
+    }
+    if has_body && !head_only && !stream_body(&mut sender, body).await {
+        return;
+    }
+    let _ = sender.finish().await;
+}
+
+const fn remote_addr(address: SocketAddr) -> RemoteAddr {
+    RemoteAddr(SocketAddr::new(address.ip().to_canonical(), address.port()))
 }
 
 fn carries_body(status: StatusCode) -> bool {

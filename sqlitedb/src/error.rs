@@ -1,49 +1,63 @@
-use std::fmt;
+use std::fmt::Write as _;
 use std::io;
 use std::path::PathBuf;
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("sqlitedb: options: {}", .0.join("; "))]
     Options(Vec<String>),
+    #[error("sqlitedb: invalid database path: {}", .0.display())]
+    InvalidPath(PathBuf),
+    #[error("sqlitedb: {action}")]
     Io {
         action: &'static str,
+        #[source]
         source: io::Error,
     },
+    #[error("sqlitedb: database directory is not a directory: {}", .0.display())]
     NotDirectory(PathBuf),
-    SharedDirectory {
-        path: PathBuf,
-        mode: u32,
-    },
+    #[error("sqlitedb: database directory is accessible to group or others: {} has mode {mode:o}", path.display())]
+    SharedDirectory { path: PathBuf, mode: u32 },
+    #[error("sqlitedb: database is open in another process")]
     InUse,
+    #[error("sqlitedb: settings not applied: {0}")]
     Settings(String),
+    #[error("sqlitedb: {action}")]
     Sqlite {
         action: &'static str,
+        #[source]
         source: rusqlite::Error,
     },
+    #[error("sqlitedb: {0}")]
     Migrations(String),
+    #[error("sqlitedb: {action} {name}")]
     MigrationFailed {
         action: &'static str,
         name: String,
+        #[source]
         source: rusqlite::Error,
     },
-    MigrationDrift {
-        version: i64,
-        name: String,
-    },
-    UnknownMigration {
-        applied: usize,
-        known: usize,
-    },
-    ForeignKeyViolation {
-        table: String,
-        parent: String,
-    },
-    CheckpointIncomplete {
-        readers: usize,
-    },
+    #[error(
+        "sqlitedb: applied migration differs from the embedded migration: version {version} {name}"
+    )]
+    MigrationDrift { version: i64, name: String },
+    #[error(
+        "sqlitedb: database has migrations this binary does not know: {applied} applied, {known} known"
+    )]
+    UnknownMigration { applied: usize, known: usize },
+    #[error("sqlitedb: migration left rows that violate foreign keys: {table} references {parent}")]
+    ForeignKeyViolation { table: String, parent: String },
+    #[error(
+        "sqlitedb: wal checkpoint did not complete: {readers} readers of this process are still open"
+    )]
+    CheckpointIncomplete { readers: usize },
+    #[error("sqlitedb: write deadline passed")]
     Deadline,
+    #[error("sqlitedb: database is closed")]
     Closed,
+    #[error("sqlitedb: runtime shut down first")]
     Shutdown,
+    #[error("{}", format_joined(.0))]
     Joined(Vec<Self>),
 }
 
@@ -63,21 +77,6 @@ impl Error {
         }
         errors.pop().map_or(Ok(()), Err)
     }
-
-    fn write_joined(errors: &[Self], formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (index, error) in errors.iter().enumerate() {
-            if index > 0 {
-                formatter.write_str("; ")?;
-            }
-            write!(formatter, "{error}")?;
-            let mut source = std::error::Error::source(error);
-            while let Some(cause) = source {
-                write!(formatter, ": {cause}")?;
-                source = std::error::Error::source(cause);
-            }
-        }
-        Ok(())
-    }
 }
 
 impl From<rusqlite::Error> for Error {
@@ -89,63 +88,20 @@ impl From<rusqlite::Error> for Error {
     }
 }
 
-impl fmt::Display for Error {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Options(problems) => {
-                write!(formatter, "sqlitedb: options: {}", problems.join("; "))
-            }
-            Self::Io { action, .. } | Self::Sqlite { action, .. } => {
-                write!(formatter, "sqlitedb: {action}")
-            }
-            Self::NotDirectory(path) => write!(
-                formatter,
-                "sqlitedb: database directory is not a directory: {}",
-                path.display()
-            ),
-            Self::SharedDirectory { path, mode } => write!(
-                formatter,
-                "sqlitedb: database directory is accessible to group or others: {} has mode {mode:o}",
-                path.display()
-            ),
-            Self::InUse => formatter.write_str("sqlitedb: database is open in another process"),
-            Self::Settings(found) => write!(formatter, "sqlitedb: settings not applied: {found}"),
-            Self::Migrations(problem) => write!(formatter, "sqlitedb: {problem}"),
-            Self::MigrationFailed { action, name, .. } => {
-                write!(formatter, "sqlitedb: {action} {name}")
-            }
-            Self::MigrationDrift { version, name } => write!(
-                formatter,
-                "sqlitedb: applied migration differs from the embedded migration: version {version} {name}"
-            ),
-            Self::UnknownMigration { applied, known } => write!(
-                formatter,
-                "sqlitedb: database has migrations this binary does not know: {applied} applied, {known} known"
-            ),
-            Self::ForeignKeyViolation { table, parent } => write!(
-                formatter,
-                "sqlitedb: migration left rows that violate foreign keys: {table} references {parent}"
-            ),
-            Self::CheckpointIncomplete { readers } => write!(
-                formatter,
-                "sqlitedb: wal checkpoint did not complete: {readers} readers of this process are still open"
-            ),
-            Self::Deadline => formatter.write_str("sqlitedb: write deadline passed"),
-            Self::Closed => formatter.write_str("sqlitedb: database is closed"),
-            Self::Shutdown => formatter.write_str("sqlitedb: runtime shut down first"),
-            Self::Joined(errors) => Self::write_joined(errors, formatter),
+fn format_joined(errors: &[Error]) -> String {
+    let mut out = String::new();
+    for (index, error) in errors.iter().enumerate() {
+        if index > 0 {
+            out.push_str("; ");
+        }
+        let _ = write!(out, "{error}");
+        let mut source = std::error::Error::source(error);
+        while let Some(cause) = source {
+            let _ = write!(out, ": {cause}");
+            source = std::error::Error::source(cause);
         }
     }
-}
-
-impl std::error::Error for Error {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Io { source, .. } => Some(source),
-            Self::Sqlite { source, .. } | Self::MigrationFailed { source, .. } => Some(source),
-            _ => None,
-        }
-    }
+    out
 }
 
 #[cfg(test)]

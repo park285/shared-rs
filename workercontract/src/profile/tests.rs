@@ -11,7 +11,7 @@ use super::{PROFILE_FILE_ENV, PROFILE_SOURCE_FILE_ENV, load_profile_file, load_p
 use crate::tests::{
     CHATBOT, VALID_HASH, load_workers, valid_profile_path, valid_profile_text, worker, write_file,
 };
-use crate::{DurationPolicy, MAX_PROFILE_BYTES};
+use crate::{MAX_PROFILE_BYTES, PositiveDuration, QueueMaxAge};
 
 fn load_text(text: &str) -> Result<crate::LoadedProfile, crate::Error> {
     let dir = TempDir::new().unwrap();
@@ -23,6 +23,17 @@ fn rejects(from: &str, to: &str) {
     let mutated = valid.replacen(from, to, 1);
     assert_ne!(mutated, valid, "fixture lacks {from}");
     assert!(load_text(&mutated).is_err(), "{to} accepted");
+}
+
+#[test]
+fn positive_duration_rejects_zero() {
+    assert!(PositiveDuration::new(Duration::ZERO).is_none());
+    assert!(PositiveDuration::from_millis(0).is_none());
+    assert!(PositiveDuration::try_from(Duration::ZERO).is_err());
+    let nanos = PositiveDuration::new(Duration::from_nanos(1)).unwrap();
+    assert_eq!(nanos.as_duration(), Duration::from_nanos(1));
+    let millis = PositiveDuration::from_millis(1).unwrap();
+    assert_eq!(millis.as_millis(), 1);
 }
 
 #[test]
@@ -172,12 +183,12 @@ fn identity_and_roster_must_match() {
     let loaded = load_workers(&[("solo", none_age)]).unwrap();
     assert_eq!(
         loaded.profile().workers["solo"].queue.max_age,
-        DurationPolicy::None
+        QueueMaxAge::None
     );
 }
 
 fn lookup(file: Option<&str>, source: Option<&str>) -> Env {
-    Env::from_vars(
+    Env::from_pairs(
         [(PROFILE_FILE_ENV, file), (PROFILE_SOURCE_FILE_ENV, source)]
             .into_iter()
             .filter_map(|(name, value)| value.map(|value| (name, value))),

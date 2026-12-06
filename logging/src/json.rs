@@ -1,38 +1,16 @@
 use std::fmt::Write as _;
 use std::time::SystemTime;
 
-use time::{OffsetDateTime, UtcOffset};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
-#[derive(Clone, Copy)]
-pub enum Dialect {
-    LogRecord,
-    Stdout,
-}
-
-impl Dialect {
-    const fn short(self, letter: char) -> Option<&'static str> {
-        match (self, letter) {
-            (_, '"') => Some("\\\""),
-            (_, '\\') => Some("\\\\"),
-            (_, '\n') => Some("\\n"),
-            (_, '\r') => Some("\\r"),
-            (_, '\t') => Some("\\t"),
-            (Self::Stdout, '\u{8}') => Some("\\b"),
-            (Self::Stdout, '\u{c}') => Some("\\f"),
-            (Self::LogRecord, '\u{2028}') => Some("\\u2028"),
-            (Self::LogRecord, '\u{2029}') => Some("\\u2029"),
-            _ => None,
-        }
-    }
-}
-
-pub fn string(out: &mut Vec<u8>, text: &str, dialect: Dialect) {
+pub fn string(out: &mut Vec<u8>, text: &str) {
     out.push(b'"');
     let mut start = 0;
     for (index, letter) in text.char_indices() {
-        let short = dialect.short(letter);
+        let short = short_escape(letter);
         if short.is_none() && letter >= ' ' {
             continue;
         }
@@ -51,50 +29,63 @@ pub fn string(out: &mut Vec<u8>, text: &str, dialect: Dialect) {
     out.push(b'"');
 }
 
-pub fn float(out: &mut Vec<u8>, value: f64) {
-    if let Some(text) = gotext::float::format_json(value) {
-        out.extend_from_slice(text.as_bytes());
-        return;
+const fn short_escape(letter: char) -> Option<&'static str> {
+    match letter {
+        '"' => Some("\\\""),
+        '\\' => Some("\\\\"),
+        '\u{8}' => Some("\\b"),
+        '\u{c}' => Some("\\f"),
+        '\n' => Some("\\n"),
+        '\r' => Some("\\r"),
+        '\t' => Some("\\t"),
+        _ => None,
     }
-    let shown = if value.is_nan() {
-        "NaN"
-    } else if value.is_sign_positive() {
-        "+Inf"
-    } else {
-        "-Inf"
-    };
-    let error = format!("!ERROR:json: unsupported value: {shown}");
-    string(out, &error, Dialect::LogRecord);
 }
 
-pub fn timestamp(at: SystemTime, offset: UtcOffset) -> String {
-    let at = OffsetDateTime::from(at).to_offset(offset);
+pub fn integer<I: itoa::Integer>(out: &mut Vec<u8>, value: I) {
+    let mut buf = itoa::Buffer::new();
+    out.extend_from_slice(buf.format(value).as_bytes());
+}
+
+pub fn float(out: &mut Vec<u8>, value: f64) {
+    if value.is_finite() {
+        let mut buf = ryu::Buffer::new();
+        out.extend_from_slice(buf.format_finite(value).as_bytes());
+    } else {
+        out.extend_from_slice(b"null");
+    }
+}
+
+pub fn timestamp(at: SystemTime, zone: &TimeZone) -> String {
+    let ts = Timestamp::try_from(at).unwrap_or(Timestamp::UNIX_EPOCH);
+    let dt = zone.to_datetime(ts);
+    let offset = zone.to_offset(ts);
     let mut text = String::with_capacity(35);
     write!(
         text,
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
-        at.year(),
-        u8::from(at.month()),
-        at.day(),
-        at.hour(),
-        at.minute(),
-        at.second()
+        dt.year(),
+        dt.month(),
+        dt.day(),
+        dt.hour(),
+        dt.minute(),
+        dt.second()
     )
     .expect("write to string");
-    let nanos = at.nanosecond();
+    let nanos = dt.subsec_nanosecond();
     if nanos != 0 {
         let digits = format!("{nanos:09}");
         text.push('.');
         text.push_str(digits.trim_end_matches('0'));
     }
-    let seconds = at.offset().whole_seconds();
+    let seconds = offset.seconds();
     if seconds == 0 {
         text.push('Z');
     } else {
-        let zone = seconds / 60;
-        let sign = if zone < 0 { '-' } else { '+' };
-        let zone = zone.unsigned_abs();
-        write!(text, "{sign}{:02}:{:02}", zone / 60, zone % 60).expect("write to string");
+        let zone_mins = seconds / 60;
+        let sign = if zone_mins < 0 { '-' } else { '+' };
+        let abs = zone_mins.unsigned_abs();
+        write!(text, "{sign}{:02}:{:02}", abs / 60, abs % 60).expect("write to string");
     }
     text
 }

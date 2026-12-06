@@ -3,17 +3,18 @@ use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{self, SyncSender};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
-use time::OffsetDateTime;
+use bytes::Bytes;
+use jiff::Timestamp;
 
 use super::backup::Names;
 use super::maintenance::Trigger;
 use super::perm::{self, FILE_MODE};
-use super::{ARCHIVE_DIR, COMPRESS_SUFFIX, Counters, dir_of, lock};
+use super::{ARCHIVE_DIR, COMPRESS_SUFFIX, Clock, Counters, dir_of, lock};
 
 #[cfg(test)]
 mod tests;
@@ -21,7 +22,7 @@ mod tests;
 const NAME_ATTEMPTS: u32 = 1000;
 pub const FILE_QUEUE_DEPTH: usize = 256;
 
-type Sender = SyncSender<Vec<u8>>;
+type Sender = SyncSender<Bytes>;
 
 #[derive(Debug)]
 pub struct FileQueue {
@@ -33,7 +34,7 @@ pub struct FileQueue {
 impl FileQueue {
     pub fn start(lane: FileLane) -> io::Result<Self> {
         let lane = Arc::new(lane);
-        let (sender, receiver) = mpsc::sync_channel::<Vec<u8>>(FILE_QUEUE_DEPTH);
+        let (sender, receiver) = mpsc::sync_channel::<Bytes>(FILE_QUEUE_DEPTH);
         let owned = Arc::clone(&lane);
         let writer = thread::Builder::new()
             .name("log-file".to_owned())
@@ -54,15 +55,25 @@ impl FileQueue {
         self.lane.path()
     }
 
-    pub fn send(&self, line: Vec<u8>) {
+    pub fn send(&self, line: Bytes) {
         let sender = lock(&self.sender).clone();
-        let unsent = match sender {
-            Some(sender) => sender.send(line).err().map(|refused| refused.0),
-            None => Some(line),
-        };
-        if let Some(line) = unsent {
+        let Some(sender) = sender else {
             drop(lock(&self.writer));
             self.lane.write(&line);
+            return;
+        };
+        match sender.try_send(line) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                self.lane
+                    .counters
+                    .file_dropped
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            Err(TrySendError::Disconnected(line)) => {
+                drop(lock(&self.writer));
+                self.lane.write(&line);
+            }
         }
     }
 
@@ -83,7 +94,7 @@ pub struct FileLane {
     active: Mutex<Active>,
     trigger: Arc<Trigger>,
     counters: Arc<Counters>,
-    clock: fn() -> SystemTime,
+    clock: Arc<dyn Clock>,
 }
 
 #[derive(Debug, Default)]
@@ -98,7 +109,7 @@ pub struct Settings {
     pub max_bytes: u64,
     pub trigger: Arc<Trigger>,
     pub counters: Arc<Counters>,
-    pub clock: fn() -> SystemTime,
+    pub clock: Arc<dyn Clock>,
 }
 
 impl FileLane {
@@ -207,13 +218,13 @@ impl FileLane {
 
     fn free_backup(&self) -> io::Result<PathBuf> {
         let dir = dir_of(&self.path);
-        let mut at = OffsetDateTime::from((self.clock)());
+        let mut at = Timestamp::try_from(self.clock.now()).unwrap_or(Timestamp::UNIX_EPOCH);
         for _ in 0..NAME_ATTEMPTS {
             let name = self.names.backup(at);
             if !taken(dir, &name) {
                 return Ok(dir.join(name));
             }
-            at += Duration::from_millis(1);
+            at = at.checked_add(Duration::from_millis(1)).unwrap_or(at);
         }
         Err(io::Error::new(
             io::ErrorKind::AlreadyExists,

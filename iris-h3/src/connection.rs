@@ -10,12 +10,13 @@ use std::time::Duration;
 use bytes::{Buf, Bytes};
 use h3::error::{Code, StreamError};
 use http_body::{Body, Frame};
+use http_body_util::BodyExt;
 use quinn::crypto::rustls::{HandshakeData, QuicClientConfig};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::error::{Error, Kind, Source};
-use crate::roots::Roots;
+use crate::roots::TrustAnchors;
 use crate::verifier::Verifier;
 
 const ALPN_H3: &[u8] = b"h3";
@@ -71,15 +72,27 @@ fn failed(error: impl Into<Source>) -> Error {
     Error::wrapped(Kind::Failed, error)
 }
 
-pub fn client_config(roots: &Roots, settings: QuicSettings) -> Result<ClientConfig, Error> {
+pub fn client_config(
+    anchors: &TrustAnchors,
+    settings: QuicSettings,
+) -> Result<ClientConfig, Error> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let verifier = Verifier::new(roots, Arc::clone(&provider)).map_err(config_error)?;
-    let mut crypto = rustls::ClientConfig::builder_with_provider(provider)
+    let builder = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
         .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(config_error)?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_no_client_auth();
+        .map_err(config_error)?;
+    let mut crypto = match anchors {
+        TrustAnchors::WebPki(roots) => builder
+            .with_root_certificates(Arc::clone(roots))
+            .with_no_client_auth(),
+        TrustAnchors::PinnedLeaves { roots, leaves } => {
+            let verifier =
+                Verifier::new(Arc::clone(roots), leaves.clone(), provider).map_err(config_error)?;
+            builder
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(verifier))
+                .with_no_client_auth()
+        }
+    };
     crypto.alpn_protocols = vec![ALPN_H3.to_vec()];
     let quic = QuicClientConfig::try_from(crypto).map_err(config_error)?;
     let mut config = quinn::ClientConfig::new(Arc::new(quic));
@@ -88,6 +101,8 @@ pub fn client_config(roots: &Roots, settings: QuicSettings) -> Result<ClientConf
 }
 
 type Driver = DropGuard<JoinHandle<()>, fn(JoinHandle<()>)>;
+type ClientSendStream = h3::client::RequestStream<h3_quinn::SendStream<Bytes>, Bytes>;
+type ClientRecvStream = h3::client::RequestStream<h3_quinn::RecvStream, Bytes>;
 
 pub struct Connection {
     sender: h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>,
@@ -219,8 +234,29 @@ pub struct Response {
     pub body: RecvBody,
 }
 
+enum RecvStage {
+    Data,
+    Trailers,
+    Done,
+}
+
+type UploadHandle = JoinHandle<Result<(), Error>>;
+type FramePoll = Poll<Option<Result<Frame<Bytes>, Error>>>;
+
+struct AbortOnDrop(Option<UploadHandle>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
 pub struct RecvBody {
-    stream: h3::client::RequestStream<h3_quinn::BidiStream<Bytes>, Bytes>,
+    stream: ClientRecvStream,
+    stage: RecvStage,
+    _upload: Option<AbortOnDrop>,
     _connection: Arc<Connection>,
 }
 
@@ -231,11 +267,65 @@ impl fmt::Debug for RecvBody {
 }
 
 impl RecvBody {
+    const fn new(
+        stream: ClientRecvStream,
+        upload: Option<AbortOnDrop>,
+        connection: Arc<Connection>,
+    ) -> Self {
+        Self {
+            stream,
+            stage: RecvStage::Data,
+            _upload: upload,
+            _connection: connection,
+        }
+    }
+
     pub async fn next(&mut self) -> Result<Option<Bytes>, Error> {
-        let frame = std::future::poll_fn(|context| Pin::new(&mut *self).poll_frame(context)).await;
-        frame
-            .transpose()
-            .map(|frame| frame.and_then(|frame| frame.into_data().ok()))
+        loop {
+            let Some(frame) =
+                std::future::poll_fn(|context| Pin::new(&mut *self).poll_frame(context)).await
+            else {
+                return Ok(None);
+            };
+            if let Ok(data) = frame?.into_data() {
+                return Ok(Some(data));
+            }
+        }
+    }
+
+    fn poll_data_stage(&mut self, context: &mut Context<'_>) -> FramePoll {
+        match self.stream.poll_recv_data(context) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Ok(Some(mut data))) => {
+                Poll::Ready(Some(Ok(Frame::data(data.copy_to_bytes(data.remaining())))))
+            }
+            Poll::Ready(Ok(None)) => {
+                self.stage = RecvStage::Trailers;
+                self.poll_trailers_stage(context)
+            }
+            Poll::Ready(Err(error)) => {
+                self.stage = RecvStage::Done;
+                Poll::Ready(Some(Err(stream_error(error))))
+            }
+        }
+    }
+
+    fn poll_trailers_stage(&mut self, context: &mut Context<'_>) -> FramePoll {
+        match self.stream.poll_recv_trailers(context) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Ok(Some(trailers))) => {
+                self.stage = RecvStage::Done;
+                Poll::Ready(Some(Ok(Frame::trailers(trailers))))
+            }
+            Poll::Ready(Ok(None)) => {
+                self.stage = RecvStage::Done;
+                Poll::Ready(None)
+            }
+            Poll::Ready(Err(error)) => {
+                self.stage = RecvStage::Done;
+                Poll::Ready(Some(Err(stream_error(error))))
+            }
+        }
     }
 }
 
@@ -247,14 +337,144 @@ impl Body for RecvBody {
         self: Pin<&mut Self>,
         context: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, Error>>> {
-        self.get_mut()
-            .stream
-            .poll_recv_data(context)
-            .map(|received| match received {
-                Ok(Some(mut data)) => Some(Ok(Frame::data(data.copy_to_bytes(data.remaining())))),
-                Ok(None) => None,
-                Err(error) => Some(Err(stream_error(error))),
-            })
+        let this = self.get_mut();
+        match this.stage {
+            RecvStage::Data => this.poll_data_stage(context),
+            RecvStage::Trailers => this.poll_trailers_stage(context),
+            RecvStage::Done => Poll::Ready(None),
+        }
+    }
+}
+
+pub enum SendOutcome<B> {
+    Unprocessed { error: Error, body: Option<B> },
+    Failed(Error),
+}
+
+impl<B> SendOutcome<B> {
+    pub(crate) fn into_error(self) -> Error {
+        match self {
+            Self::Unprocessed { error, .. } | Self::Failed(error) => error,
+        }
+    }
+
+    fn from_error(error: Error, body: Option<B>) -> Self {
+        if error.kind() == Kind::Unprocessed {
+            Self::Unprocessed { error, body }
+        } else {
+            Self::Failed(error)
+        }
+    }
+}
+
+async fn send_request_frame(
+    send_stream: &mut ClientSendStream,
+    frame: Frame<Bytes>,
+) -> Result<(), StreamError> {
+    match frame.into_data() {
+        Ok(chunk) if !chunk.is_empty() => send_stream.send_data(chunk).await,
+        Ok(_) => Ok(()),
+        Err(frame) => match frame.into_trailers() {
+            Ok(trailers) if !trailers.is_empty() => send_stream.send_trailers(trailers).await,
+            _ => Ok(()),
+        },
+    }
+}
+
+async fn next_request_frame<B>(body: &mut Pin<&mut B>) -> Option<Result<Frame<Bytes>, Error>>
+where
+    B: Body<Data = Bytes>,
+    B::Error: Into<Source>,
+{
+    BodyExt::frame(body).await.map(|result| {
+        result.map_err(|error| Error::caused(Kind::Failed, "read h3 request body", error))
+    })
+}
+
+async fn upload_body<B>(mut send_stream: ClientSendStream, body: B) -> Result<(), Error>
+where
+    B: Body<Data = Bytes>,
+    B::Error: Into<Source>,
+{
+    let mut body = std::pin::pin!(body);
+    while let Some(frame) = next_request_frame(&mut body).await {
+        let frame = match frame {
+            Ok(frame) => frame,
+            Err(error) => {
+                send_stream.stop_stream(Code::H3_REQUEST_CANCELLED);
+                return Err(error);
+            }
+        };
+        if let Err(error) = send_request_frame(&mut send_stream, frame).await {
+            return match error {
+                StreamError::RemoteTerminate { .. } => Ok(()),
+                other => Err(stream_error(other)),
+            };
+        }
+    }
+    match send_stream.finish().await {
+        Ok(()) | Err(StreamError::RemoteTerminate { .. }) => Ok(()),
+        Err(error) => Err(stream_error(error)),
+    }
+}
+
+async fn recv_response_head(
+    recv_stream: &mut ClientRecvStream,
+) -> Result<http::response::Parts, Error> {
+    loop {
+        let response = recv_stream.recv_response().await.map_err(stream_error)?;
+        if !response.status().is_informational() {
+            return Ok(response.into_parts().0);
+        }
+    }
+}
+
+async fn join_upload(upload: &mut AbortOnDrop) -> Result<(), Error> {
+    let Some(handle) = upload.0.as_mut() else {
+        return Ok(());
+    };
+    let result = handle.await;
+    upload.0 = None;
+    match result {
+        Ok(outcome) => outcome,
+        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+        Err(_) => Err(Error::new(Kind::Failed, "h3 request upload cancelled")),
+    }
+}
+
+struct ExchangedHead {
+    head: http::response::Parts,
+    recv_stream: ClientRecvStream,
+    upload: Option<AbortOnDrop>,
+}
+
+async fn drive_exchange<B>(
+    send_stream: ClientSendStream,
+    mut recv_stream: ClientRecvStream,
+    body: B,
+) -> Result<ExchangedHead, Error>
+where
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<Source>,
+{
+    let mut upload = AbortOnDrop(Some(tokio::spawn(upload_body(send_stream, body))));
+    let mut upload_done = false;
+    loop {
+        tokio::select! {
+            head = recv_response_head(&mut recv_stream) => {
+                let head = head?;
+                let pending = (!upload_done).then(|| AbortOnDrop(upload.0.take()));
+                return Ok(ExchangedHead {
+                    head,
+                    recv_stream,
+                    upload: pending,
+                });
+            }
+            joined = join_upload(&mut upload), if !upload_done => {
+                joined?;
+                upload_done = true;
+            }
+        }
     }
 }
 
@@ -279,37 +499,66 @@ impl Connection {
         )
     }
 
-    pub async fn send(
+    pub async fn send<B>(self: Arc<Self>, request: http::Request<B>) -> Result<Response, Error>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Source>,
+    {
+        let (parts, body) = request.into_parts();
+        let head = http::Request::from_parts(parts, ());
+        self.send_retryable(head, body)
+            .await
+            .map_err(SendOutcome::into_error)
+    }
+
+    pub(crate) async fn send_retryable<B>(
         self: Arc<Self>,
         request: http::Request<()>,
-        body: &[Bytes],
-    ) -> Result<Response, Error> {
+        body: B,
+    ) -> Result<Response, SendOutcome<B>>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Source>,
+    {
         let mut sender = self.sender.clone();
-        let fail = stream_error;
-        let mut stream = sender.send_request(request).await.map_err(fail)?;
-        let uploaded = async {
-            for chunk in body {
-                stream.send_data(chunk.clone()).await?;
-            }
-            stream.finish().await
-        }
-        .await;
-        match uploaded {
-            Ok(()) | Err(StreamError::RemoteTerminate { .. }) => {}
-            Err(error) => return Err(fail(error)),
-        }
-        let head = loop {
-            let response = stream.recv_response().await.map_err(fail)?;
-            if !response.status().is_informational() {
-                break response.into_parts().0;
-            }
+        let stream = match sender.send_request(request).await {
+            Ok(stream) => stream,
+            Err(error) => return Err(SendOutcome::from_error(stream_error(error), Some(body))),
         };
-        Ok(Response {
+        let (mut send_stream, mut recv_stream) = stream.split();
+        if body.is_end_stream() {
+            if let Err(error) = send_stream.finish().await
+                && !matches!(error, StreamError::RemoteTerminate { .. })
+            {
+                return Err(SendOutcome::from_error(stream_error(error), Some(body)));
+            }
+            let head = recv_response_head(&mut recv_stream)
+                .await
+                .map_err(|error| SendOutcome::from_error(error, Some(body)))?;
+            return Ok(Response::new(head, recv_stream, None, self));
+        }
+        let exchanged = drive_exchange(send_stream, recv_stream, body)
+            .await
+            .map_err(SendOutcome::Failed)?;
+        Ok(Response::new(
+            exchanged.head,
+            exchanged.recv_stream,
+            exchanged.upload,
+            self,
+        ))
+    }
+}
+
+impl Response {
+    const fn new(
+        head: http::response::Parts,
+        stream: ClientRecvStream,
+        upload: Option<AbortOnDrop>,
+        connection: Arc<Connection>,
+    ) -> Self {
+        Self {
             head,
-            body: RecvBody {
-                stream,
-                _connection: self,
-            },
-        })
+            body: RecvBody::new(stream, upload, connection),
+        }
     }
 }

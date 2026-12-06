@@ -7,15 +7,15 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use time::OffsetDateTime;
+use jiff::Timestamp;
 
 use super::backup::Names;
 use super::file::base_name;
-use super::{COMPRESS_SUFFIX, archive, dir_of, lock};
+use super::{COMPRESS_SUFFIX, Clock, archive, dir_of, lock};
 
 pub const PERIOD: Duration = Duration::from_hours(1);
 const DAY: Duration = Duration::from_hours(24);
@@ -43,7 +43,7 @@ pub struct Plan {
     pub max_backups: u64,
     pub max_age_days: u64,
     pub compress: bool,
-    pub clock: fn() -> SystemTime,
+    pub clock: Arc<dyn Clock>,
 }
 
 pub struct Worker {
@@ -100,17 +100,13 @@ impl Plan {
         dir_of(&self.path)
     }
 
-    pub fn cutoff(&self) -> Option<OffsetDateTime> {
+    pub fn cutoff(&self) -> Option<Timestamp> {
         if self.max_age_days == 0 {
             return None;
         }
         let age = DAY.checked_mul(u32::try_from(self.max_age_days).ok()?)?;
-        let at = (self.clock)().checked_sub(age)?;
-        let nanos = match at.duration_since(SystemTime::UNIX_EPOCH) {
-            Ok(after) => i128::try_from(after.as_nanos()).ok()?,
-            Err(before) => -i128::try_from(before.duration().as_nanos()).ok()?,
-        };
-        OffsetDateTime::from_unix_timestamp_nanos(nanos).ok()
+        let at = self.clock.now().checked_sub(age)?;
+        Timestamp::try_from(at).ok()
     }
 
     pub fn mill(&self) -> io::Result<()> {
@@ -163,7 +159,7 @@ impl Plan {
 #[derive(Debug, Clone)]
 pub struct Backup {
     pub name: String,
-    pub at: OffsetDateTime,
+    pub at: Timestamp,
     compressed: bool,
     regular: bool,
 }

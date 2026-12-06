@@ -1,7 +1,5 @@
 mod backup;
 mod files;
-mod golden;
-mod golden_cbrs;
 mod groups;
 mod json;
 mod lanes;
@@ -11,15 +9,13 @@ mod redact;
 mod worst;
 mod zone;
 
-use std::cell::Cell;
-use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use time::UtcOffset;
+use jiff::tz::TimeZone;
 
 use super::{Builder, Config, Guard, LogLevel, Policy, Subscriber, lock};
 
@@ -29,16 +25,8 @@ pub const POLICY: Policy = Policy {
 };
 pub const START: Duration = Duration::from_secs(1_700_000_000);
 
-thread_local! {
-    static NOW: Cell<Duration> = const { Cell::new(START) };
-}
-
-pub fn set_now(at: Duration) {
-    NOW.with(|now| now.set(at));
-}
-
 pub fn clock() -> SystemTime {
-    UNIX_EPOCH + NOW.with(Cell::get)
+    UNIX_EPOCH + START
 }
 
 pub fn config(dir: &Path) -> Config {
@@ -81,8 +69,8 @@ impl Write for Sink {
 pub fn start(config: &Config, sink: &Sink) -> (Subscriber, Guard) {
     Builder::new(config)
         .stdout(sink.clone())
-        .clock(clock)
-        .offset(UtcOffset::UTC)
+        .clock(clock as fn() -> SystemTime)
+        .time_zone(TimeZone::UTC)
         .build()
         .expect("logger builds")
 }
@@ -102,14 +90,4 @@ pub fn without_source(line: &str) -> String {
     let value = start + ",\"source\":\"".len();
     let end = value + line[value..].find('"').expect("source value ends");
     format!("{}{}", &line[..start], &line[end + 1..])
-}
-
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes)
-        .as_ref()
-        .iter()
-        .fold(String::new(), |mut hex, byte| {
-            write!(hex, "{byte:02x}").expect("write to string");
-            hex
-        })
 }

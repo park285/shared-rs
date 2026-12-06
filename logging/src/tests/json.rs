@@ -1,56 +1,41 @@
 use std::time::{Duration, UNIX_EPOCH};
 
-use time::UtcOffset;
+use jiff::tz::{Offset, TimeZone};
 
-use super::super::json::{self, Dialect};
+use super::super::json;
 use super::super::record::{last_segments, level_text, source_text};
 
-fn quoted(text: &str, dialect: Dialect) -> String {
+fn quoted(text: &str) -> String {
     let mut out = Vec::new();
-    json::string(&mut out, text, dialect);
+    json::string(&mut out, text);
     String::from_utf8(out).expect("UTF-8")
 }
 
 #[test]
-fn log_record_escaping_keeps_line_separators_escaped() {
+fn rfc8259_escaping_uses_standard_short_escapes() {
     let cases = [
         ("\"\\", r#""\"\\""#),
         ("\t\n\r", r#""\t\n\r""#),
         (
             "\u{8}\u{b}\u{c}\u{1a}\u{1f}\0",
-            r#""\u0008\u000b\u000c\u001a\u001f\u0000""#,
+            r#""\b\u000b\f\u001a\u001f\u0000""#,
         ),
         (
-            "<>&\u{7f}\u{85}\u{feff}\u{200b}",
-            "\"<>&\u{7f}\u{85}\u{feff}\u{200b}\"",
+            "<>&\u{7f}\u{85}\u{feff}\u{200b}\u{2028}\u{2029}",
+            "\"<>&\u{7f}\u{85}\u{feff}\u{200b}\u{2028}\u{2029}\"",
         ),
-        ("\u{2028}\u{2029}", r#""\u2028\u2029""#),
         ("\u{e9}\u{1f600}", "\"\u{e9}\u{1f600}\""),
     ];
     for (input, expected) in cases {
-        assert_eq!(
-            quoted(input, Dialect::LogRecord),
-            expected,
-            "input {input:?}"
-        );
-    }
-}
-
-#[test]
-fn stdout_escaping_uses_short_control_escapes() {
-    let cases = [
-        ("\u{8}\u{c}\u{1}", r#""\b\f\u0001""#),
-        ("\u{2028}<>&\u{7f}", "\"\u{2028}<>&\u{7f}\""),
-        ("\"q\\\n", r#""\"q\\\n""#),
-    ];
-    for (input, expected) in cases {
-        assert_eq!(quoted(input, Dialect::Stdout), expected, "input {input:?}");
+        let out = quoted(input);
+        assert_eq!(out, expected, "input {input:?}");
+        jsonv::validate(&out).expect("valid RFC 8259 JSON string");
     }
 }
 
 #[test]
 fn timestamps_use_rfc3339_nano_with_trimmed_fraction() {
-    let offset = |seconds| UtcOffset::from_whole_seconds(seconds).expect("offset");
+    let zone = |seconds| TimeZone::fixed(Offset::from_seconds(seconds).expect("offset"));
     let cases = [
         (
             1_796_259_723,
@@ -75,33 +60,32 @@ fn timestamps_use_rfc3339_nano_with_trimmed_fraction() {
     ];
     for (seconds, nanos, shift, expected) in cases {
         let at = UNIX_EPOCH + Duration::new(seconds, nanos);
-        assert_eq!(json::timestamp(at, offset(shift)), expected);
+        assert_eq!(json::timestamp(at, &zone(shift)), expected);
     }
 }
 
 #[test]
-fn floats_use_json_numbers_and_non_finite_values_become_error_strings() {
-    let cases = [
-        (0.0, "0"),
-        (-0.0, "-0"),
-        (1e-7, "1e-7"),
-        (1e-6, "0.000001"),
-        (1e21, "1e+21"),
-        (1e20, "100000000000000000000"),
-        (5e-324, "5e-324"),
-        (f64::MAX, "1.7976931348623157e+308"),
-        (-1.5e-10, "-1.5e-10"),
-        (f64::NAN, r#""!ERROR:json: unsupported value: NaN""#),
-        (f64::INFINITY, r#""!ERROR:json: unsupported value: +Inf""#),
-        (
-            f64::NEG_INFINITY,
-            r#""!ERROR:json: unsupported value: -Inf""#,
-        ),
-    ];
-    for (value, expected) in cases {
+fn floats_use_ryu_and_non_finite_values_become_null() {
+    for value in [
+        0.0,
+        -0.0,
+        1e-7,
+        1e-6,
+        1e21,
+        1e20,
+        5e-324,
+        f64::MAX,
+        -1.5e-10,
+    ] {
         let mut out = Vec::new();
         json::float(&mut out, value);
-        assert_eq!(String::from_utf8(out).expect("UTF-8"), expected);
+        let text = String::from_utf8(out).expect("UTF-8");
+        jsonv::validate(&text).expect("valid finite float JSON");
+    }
+    for non_finite in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut out = Vec::new();
+        json::float(&mut out, non_finite);
+        assert_eq!(out, b"null");
     }
 }
 
@@ -130,5 +114,5 @@ fn levels_use_upper_case_names() {
     assert_eq!(level_text(tracing::Level::WARN), "WARN");
     assert_eq!(level_text(tracing::Level::INFO), "INFO");
     assert_eq!(level_text(tracing::Level::DEBUG), "DEBUG");
-    assert_eq!(level_text(tracing::Level::TRACE), "DEBUG-4");
+    assert_eq!(level_text(tracing::Level::TRACE), "TRACE");
 }

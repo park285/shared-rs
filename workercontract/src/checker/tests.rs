@@ -96,7 +96,7 @@ fn unopenable_paths_are_unreadable() {
     let loaded = load_profile_file(valid_profile_path(), CHATBOT).unwrap();
     let source = blocker.join("profile.json").to_string_lossy().into_owned();
     let release = valid_profile_path().to_string_lossy().into_owned();
-    let lookup = Env::from_vars([
+    let lookup = Env::from_pairs([
         (PROFILE_FILE_ENV, release.as_str()),
         (PROFILE_SOURCE_FILE_ENV, source.as_str()),
     ]);
@@ -114,7 +114,7 @@ fn a_desired_source_is_compared_at_creation() {
     let source = write_file(&dir, "desired.json", valid_profile_text());
     let release = valid_profile_path().to_string_lossy().into_owned();
     let desired = source.to_string_lossy().into_owned();
-    let lookup = Env::from_vars([
+    let lookup = Env::from_pairs([
         (PROFILE_FILE_ENV, release.as_str()),
         (PROFILE_SOURCE_FILE_ENV, desired.as_str()),
     ]);

@@ -11,9 +11,9 @@ use crate::counters::{AdmissionTotals, AttemptTotals, DiscardTotals, WorkerTotal
 use crate::diagnostics::QueueDiagnostics;
 use crate::profile::load_profile_file;
 use crate::sampler::{QueueSnapshot, QueueSnapshotErrorCode, QueueSnapshotStatus, QueueValues};
-use crate::tests::{CHATBOT, at, fixture, load_workers, valid_profile_path, worker};
+use crate::tests::{CHATBOT, at, fixture, load_workers, sample_at, valid_profile_path, worker};
 use crate::tracker::ExecutorSnapshot;
-use crate::{LoadedProfile, ProfileFileChecker};
+use crate::{LoadedProfile, ProfileFileChecker, SampleTime};
 
 pub const OBSERVED: i64 = 1_787_126_400_000;
 
@@ -33,7 +33,7 @@ pub fn memory(id: &str, executor: Option<super::ExecutorSource>) -> Registration
         per_job_deadline_validated: true,
         executor,
         queue: Some(Box::new(|| {
-            QueueSnapshot::current(QueueValues::default(), at(OBSERVED))
+            QueueSnapshot::current(QueueValues::default(), sample_at(OBSERVED))
         })),
         totals: Totals::Counters(Arc::default()),
     }
@@ -95,13 +95,13 @@ fn diagnostics_match_the_canonical_envelope() {
     for worker in expected["workers"].as_object_mut().unwrap().values_mut() {
         worker["runtime"] = Value::from("rust");
     }
-    let actual = serde_json::to_value(fixture_registry().diagnostics(at(OBSERVED))).unwrap();
+    let actual = serde_json::to_value(fixture_registry().diagnostics(sample_at(OBSERVED))).unwrap();
     assert_eq!(actual, expected);
 }
 
 #[test]
 fn response_is_a_json_503_until_every_observation_is_current() {
-    let response = fixture_registry().response(at(OBSERVED)).unwrap();
+    let response = fixture_registry().response(sample_at(OBSERVED)).unwrap();
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(response.headers()[CONTENT_TYPE], "application/json");
     let body: Value = serde_json::from_slice(response.body()).unwrap();
@@ -110,7 +110,7 @@ fn response_is_a_json_503_until_every_observation_is_current() {
     let mut builder = builder(loaded);
     builder.register(memory("solo", None)).unwrap();
     let registry = builder.seal().unwrap();
-    let response = registry.response(at(OBSERVED)).unwrap();
+    let response = registry.response(sample_at(OBSERVED)).unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body: Value = serde_json::from_slice(response.body()).unwrap();
     assert_eq!(body["workers"]["solo"]["executor"]["runningWorkers"], 0);
@@ -168,7 +168,7 @@ fn disabled_memory_workers_need_no_sources() {
             ..memory("solo", None)
         })
         .unwrap();
-    let diagnostics = registry.seal().unwrap().diagnostics(at(OBSERVED));
+    let diagnostics = registry.seal().unwrap().diagnostics(sample_at(OBSERVED));
     let solo = &diagnostics.workers["solo"];
     assert!(diagnostics.complete);
     assert_eq!(solo.executor.in_flight, Some(0));
@@ -195,10 +195,10 @@ fn staleness_starts_after_thirty_two_seconds_and_recovers() {
         depth: 4,
         oldest_queued_age: Duration::from_millis(900),
     };
-    let shared = Arc::new(Mutex::new(QueueSnapshot::current(values, at(OBSERVED))));
+    let base = sample_at(OBSERVED);
+    let shared = Arc::new(Mutex::new(QueueSnapshot::current(values, base)));
     let registry = shared_queue(&shared);
-    let queue =
-        |offset: Duration| registry.diagnostics(at(OBSERVED) + offset).workers["solo"].queue;
+    let queue = |offset: Duration| registry.diagnostics(base + offset).workers["solo"].queue;
     let current = queue(Duration::ZERO);
     let stale = QueueDiagnostics {
         depth: None,
@@ -217,11 +217,41 @@ fn staleness_starts_after_thirty_two_seconds_and_recovers() {
     ]
     .map(queue);
     assert_eq!(observed, [current, current, stale, stale]);
-    let recovered = at(OBSERVED) + Duration::from_secs(41);
+    let recovered = base + Duration::from_secs(41);
     *shared.lock().unwrap() = QueueSnapshot::current(QueueValues::default(), recovered);
     assert_eq!(
         queue(Duration::from_secs(41)).snapshot_status,
         QueueSnapshotStatus::Current
+    );
+}
+
+#[test]
+fn staleness_ignores_wall_clock_jumps() {
+    let base = sample_at(OBSERVED);
+    let shared = Arc::new(Mutex::new(QueueSnapshot::current(
+        QueueValues::default(),
+        base,
+    )));
+    let registry = shared_queue(&shared);
+    let forward_wall_jump = SampleTime::new(
+        base.wall + Duration::from_secs(3_600),
+        base.mono + Duration::from_secs(1),
+    );
+    assert_eq!(
+        registry.diagnostics(forward_wall_jump).workers["solo"]
+            .queue
+            .snapshot_status,
+        QueueSnapshotStatus::Current
+    );
+    let backward_wall_jump = SampleTime::new(
+        base.wall - Duration::from_secs(3_600),
+        base.mono + Duration::from_secs(33),
+    );
+    assert_eq!(
+        registry.diagnostics(backward_wall_jump).workers["solo"]
+            .queue
+            .error_code,
+        Some(QueueSnapshotErrorCode::Stale)
     );
 }
 
@@ -242,7 +272,7 @@ fn an_unavailable_executor_nulls_only_its_own_values() {
         ))
         .unwrap();
     let registry = registry.seal().unwrap();
-    let diagnostics = registry.diagnostics(at(OBSERVED));
+    let diagnostics = registry.diagnostics(sample_at(OBSERVED));
     let executor = diagnostics.workers["solo"].executor;
     assert!(!diagnostics.complete);
     assert_eq!(
@@ -255,7 +285,7 @@ fn an_unavailable_executor_nulls_only_its_own_values() {
     );
     assert_eq!(diagnostics.workers["solo"].queue.depth, Some(0));
     available.store(true, Ordering::SeqCst);
-    assert!(registry.diagnostics(at(OBSERVED)).complete);
+    assert!(registry.diagnostics(sample_at(OBSERVED)).complete);
 }
 
 #[test]

@@ -124,3 +124,90 @@ async fn a_huge_declared_length_under_an_unbounded_limit_is_not_preallocated() {
     let read = read_limited(body, u64::MAX).await.expect("read");
     assert_eq!(read, Bytes::from_static(b"abcdef"));
 }
+
+enum GiantBuf {
+    Real(Bytes),
+    Fake(usize),
+}
+
+impl bytes::Buf for GiantBuf {
+    fn remaining(&self) -> usize {
+        match self {
+            Self::Real(b) => b.remaining(),
+            Self::Fake(n) => *n,
+        }
+    }
+
+    fn chunk(&self) -> &[u8] {
+        match self {
+            Self::Real(b) => b.chunk(),
+            Self::Fake(_) => &[],
+        }
+    }
+
+    fn advance(&mut self, cnt: usize) {
+        match self {
+            Self::Real(b) => b.advance(cnt),
+            Self::Fake(n) => *n -= cnt,
+        }
+    }
+}
+
+struct GiantFrames {
+    chunks: VecDeque<GiantBuf>,
+}
+
+impl Body for GiantFrames {
+    type Data = GiantBuf;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        Poll::Ready(self.chunks.pop_front().map(|buf| Ok(Frame::data(buf))))
+    }
+}
+
+#[cfg(target_pointer_width = "64")]
+#[tokio::test]
+async fn total_byte_overflow_at_u64_max_is_rejected() {
+    let body = GiantFrames {
+        chunks: VecDeque::from([
+            GiantBuf::Real(Bytes::from_static(b"a")),
+            GiantBuf::Fake(usize::MAX),
+        ]),
+    };
+    let outcome = read_limited(body, u64::MAX).await;
+    assert!(matches!(
+        outcome,
+        Err(ReadError::TooLarge { limit: u64::MAX })
+    ));
+}
+
+#[tokio::test]
+async fn body_error_exposes_source() {
+    #[derive(Debug, thiserror::Error)]
+    #[error("boom")]
+    struct Inner;
+
+    struct FailBody;
+    impl Body for FailBody {
+        type Data = Bytes;
+        type Error = Inner;
+
+        fn poll_frame(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, Inner>>> {
+            Poll::Ready(Some(Err(Inner)))
+        }
+    }
+
+    let err = read_limited(FailBody, 1024).await.unwrap_err();
+    assert_eq!(err.to_string(), "httputil: read body");
+    assert_eq!(
+        std::error::Error::source(&err).map(ToString::to_string),
+        Some("boom".to_owned())
+    );
+}

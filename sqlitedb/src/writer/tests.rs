@@ -5,7 +5,7 @@ use tempfile::TempDir;
 use tokio::time::Instant;
 
 use super::{Bound, Budget};
-use crate::{Error, Options, connect};
+use crate::{DbPath, Error, Options, connect};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -59,15 +59,15 @@ fn begin_failures_become_deadlines_only_when_the_wait_ran_out() {
 #[test]
 fn commits_wait_for_locks_with_the_configured_busy_timeout() {
     let dir = TempDir::new().expect("dir");
+    let path = DbPath::try_from(dir.path().join("state.db")).expect("db path");
     let options = Options {
-        path: dir.path().join("state.db"),
         read_connections: 1,
         connection_max_idle: Duration::from_secs(60),
         busy_timeout: BUSY_TIMEOUT,
         journal_size_limit: 8 << 20,
         checkpoint_interval: Duration::from_secs(3600),
     };
-    let connection = connect::writer(&options, true).expect("writer");
+    let connection = connect::writer(&path, &options, true).expect("writer");
     let bound = Bound::default();
     let budget = Budget::new(
         &bound,
@@ -78,4 +78,18 @@ fn commits_wait_for_locks_with_the_configured_busy_timeout() {
     let armed = busy_timeout(&connection);
     budget.settle(&connection).expect("settle");
     assert_eq!((armed <= 6, busy_timeout(&connection)), (true, 2000));
+}
+
+#[test]
+fn lock_free_bound_interrupts_only_when_armed_and_past_deadline() {
+    let bound = Bound::default();
+    assert!(!bound.interrupt());
+    bound.arm_deadline(None);
+    assert!(!bound.interrupt());
+    bound.arm_deadline(Some(Instant::now() + Duration::from_secs(60)));
+    assert!(!bound.interrupt());
+    bound.arm_deadline(Instant::now().checked_sub(Duration::from_millis(1)));
+    assert!(bound.interrupt());
+    bound.clear();
+    assert!(!bound.interrupt());
 }

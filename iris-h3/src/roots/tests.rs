@@ -1,6 +1,6 @@
 use std::assert_matches;
 
-use super::{load_roots, parse_roots};
+use super::{load_trust_anchors, parse_trust_anchors};
 use crate::Kind;
 
 fn certificate() -> String {
@@ -13,8 +13,8 @@ fn certificate() -> String {
 #[test]
 fn ca_bundle_accepts_certificate_blocks_with_blank_lines() {
     let bundle = format!("\n{}\n\n{}\n", certificate(), certificate());
-    let roots = parse_roots(bundle.as_bytes()).expect("two certificates");
-    assert_eq!(roots.len(), 2);
+    let anchors = parse_trust_anchors(bundle.as_bytes()).expect("two certificates");
+    assert_eq!(anchors.len(), 2);
 }
 
 #[test]
@@ -22,8 +22,8 @@ fn ca_bundle_accepts_crlf_and_trailing_whitespace() {
     let crlf = format!("{}{}", certificate(), certificate()).replace('\n', "\r\n");
     let padded = certificate().replace('\n', " \t\n");
     for bundle in [crlf, padded] {
-        let roots = parse_roots(bundle.as_bytes()).expect(&bundle);
-        assert!(!roots.is_empty(), "{bundle}");
+        let anchors = parse_trust_anchors(bundle.as_bytes()).expect(&bundle);
+        assert!(!anchors.is_empty(), "{bundle}");
     }
 }
 
@@ -47,7 +47,7 @@ fn ca_bundle_rejects_anything_but_plain_certificates() {
         " \n\t\n".to_owned(),
     ];
     for pem in cases {
-        let error = parse_roots(pem.as_bytes()).expect_err(&pem);
+        let error = parse_trust_anchors(pem.as_bytes()).expect_err(&pem);
         assert_eq!(error.kind(), Kind::Config, "{error}");
         assert!(
             error.to_string().starts_with("parse H3 CA cert file: "),
@@ -57,9 +57,9 @@ fn ca_bundle_rejects_anything_but_plain_certificates() {
 }
 
 #[test]
-fn load_roots_keeps_the_io_error_as_source() {
+fn load_trust_anchors_keeps_the_io_error_as_source() {
     let directory = tempfile::tempdir().expect("tempdir");
-    let error = load_roots(&directory.path().join("missing.pem")).expect_err("missing");
+    let error = load_trust_anchors(&directory.path().join("missing.pem")).expect_err("missing");
     let source = std::error::Error::source(&error)
         .and_then(|source| source.downcast_ref::<std::io::Error>());
     assert_matches!(

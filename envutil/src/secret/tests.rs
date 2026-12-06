@@ -1,10 +1,17 @@
+use std::ffi::OsString;
 use std::fs;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
+use rustix::fs::{CWD, FileType, Mode, mknodat};
 use tempfile::TempDir;
 
-use crate::Env;
+use super::SecretString;
+use crate::{Env, Error, SecretProblem};
 
 const SECRET: &str = "s3cret-value";
 
@@ -15,102 +22,124 @@ fn secret_file(dir: &TempDir, name: &str, content: &str, mode: u32) -> String {
     path.to_str().expect("utf-8 path").to_owned()
 }
 
-fn read(path: &str) -> Result<String, String> {
-    Env::from_vars([("TOKEN_FILE", path)])
-        .string_or_secret_file("TOKEN")
-        .map(|value| value.expect("TOKEN_FILE is set"))
-        .map_err(|error| error.to_string())
+fn read_secret(path: &str) -> Result<String, Error> {
+    Env::from_pairs([("TOKEN_FILE", path)])
+        .secret("TOKEN")
+        .map(|value| value.expect("TOKEN_FILE is set").expose().to_owned())
 }
 
-fn problem(path: &str) -> String {
-    let message = read(path).expect_err("refused");
-    assert!(!message.contains(SECRET), "{message}");
-    message
-        .rsplit(&format!("{path:?} "))
-        .next()
-        .unwrap_or_default()
-        .to_owned()
+fn problem_of(path: &str) -> SecretProblem {
+    match read_secret(path).expect_err("refused") {
+        Error::Secret { problem, .. } => problem,
+        other => panic!("unexpected error: {other:?}"),
+    }
 }
 
 #[test]
-fn private_files_are_read_and_trimmed() {
+fn secret_string_redacts_debug() {
+    let secret = SecretString::new("top-secret-token".to_owned());
+    let empty = SecretString::new(String::new());
+    assert_eq!(format!("{secret:?}"), "[REDACTED]");
+    assert_eq!(secret.expose(), "top-secret-token");
+    assert!(!secret.is_empty());
+    assert!(empty.is_empty());
+}
+
+#[test]
+fn owner_only_files_are_read_and_trimmed() {
     let dir = TempDir::new().expect("dir");
-    let owner_only = secret_file(&dir, "a", &format!("  {SECRET}\n"), 0o600);
-    let group_read = secret_file(&dir, "b", SECRET, 0o440);
-    let owner_write = secret_file(&dir, "c", SECRET, 0o640);
+    let read_write = secret_file(&dir, "rw", &format!(" \t{SECRET}\r\n "), 0o600);
+    let read_only = secret_file(&dir, "ro", SECRET, 0o400);
     assert_eq!(
-        [read(&owner_only), read(&group_read), read(&owner_write)],
         [
-            Ok(SECRET.to_owned()),
-            Ok(SECRET.to_owned()),
-            Ok(SECRET.to_owned())
-        ]
+            read_secret(&read_write).expect("rw"),
+            read_secret(&read_only).expect("ro"),
+        ],
+        [SECRET.to_owned(), SECRET.to_owned()]
     );
 }
 
 #[test]
-fn unsafe_secret_files_are_refused_without_their_content() {
+fn group_other_and_special_mode_bits_are_refused() {
+    let dir = TempDir::new().expect("dir");
+    let modes = [
+        0o440, 0o640, 0o644, 0o700, 0o660, 0o610, 0o604, 0o602, 0o601, 0o4600, 0o2600, 0o1600,
+    ];
+    for mode in modes {
+        let path = secret_file(&dir, &format!("m_{mode:o}"), SECRET, mode);
+        let err = read_secret(&path).expect_err("refused");
+        assert!(!err.to_string().contains(SECRET), "{err}");
+        assert!(
+            matches!(
+                err,
+                Error::Secret {
+                    problem: SecretProblem::Permissions { .. },
+                    ..
+                }
+            ),
+            "mode {mode:o} produced {err:?}"
+        );
+    }
+    let write_only = secret_file(&dir, "m_200", SECRET, 0o200);
+    let err = read_secret(&write_only).expect_err("write-only refused");
+    assert!(!err.to_string().contains(SECRET), "{err}");
+    assert!(matches!(
+        err,
+        Error::Io { .. }
+            | Error::Secret {
+                problem: SecretProblem::Permissions { .. },
+                ..
+            }
+    ));
+}
+
+#[test]
+fn symlinks_directories_and_non_regular_files_are_refused() {
     let dir = TempDir::new().expect("dir");
     let target = secret_file(&dir, "target", SECRET, 0o600);
     let link = dir.path().join("link");
     symlink(&target, &link).expect("symlink");
     let sub = dir.path().join("sub");
     fs::create_dir(&sub).expect("mkdir");
-    let problems = [
-        problem(link.to_str().expect("path")),
-        problem(sub.to_str().expect("path")),
-        problem(&secret_file(&dir, "world", SECRET, 0o644)),
-        problem(&secret_file(&dir, "exec", SECRET, 0o700)),
-        problem(&secret_file(&dir, "write-only", SECRET, 0o200)),
-        problem(&secret_file(&dir, "group-write", SECRET, 0o660)),
-        problem(&secret_file(&dir, "group-exec", SECRET, 0o610)),
-        problem(&secret_file(&dir, "other-read", SECRET, 0o604)),
-        problem(&secret_file(&dir, "other-write", SECRET, 0o602)),
-        problem(&secret_file(&dir, "other-exec", SECRET, 0o601)),
-        problem(&secret_file(&dir, "blank", " \n", 0o600)),
-    ];
+    let blank = secret_file(&dir, "blank", " \n\t ", 0o600);
     assert_eq!(
-        problems,
         [
-            "must not be a symlink",
-            "must be a regular file",
-            "has insecure permissions -rw-r--r--",
-            "has insecure permissions -rwx------",
-            "has insecure permissions --w-------",
-            "has insecure permissions -rw-rw----",
-            "has insecure permissions -rw---x---",
-            "has insecure permissions -rw----r--",
-            "has insecure permissions -rw-----w-",
-            "has insecure permissions -rw------x",
-            "is empty",
+            problem_of(link.to_str().expect("path")),
+            problem_of(sub.to_str().expect("path")),
+            problem_of(&blank),
+        ],
+        [
+            SecretProblem::Symlink,
+            SecretProblem::NotRegular,
+            SecretProblem::Empty,
         ]
     );
 }
 
 #[test]
-fn a_missing_file_is_not_readable() {
-    let missing = Path::new("/nonexistent/secret");
+fn fifos_and_devices_are_refused_without_blocking() {
+    let dir = TempDir::new().expect("dir");
+    let fifo = dir.path().join("fifo.secret");
+    mknodat(CWD, &fifo, FileType::Fifo, Mode::from_raw_mode(0o600), 0).expect("mkfifo");
+    let fifo_str = fifo.to_str().expect("path").to_owned();
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let outcomes = [problem_of("/dev/zero"), problem_of(&fifo_str)];
+        sender.send(outcomes).expect("send");
+    });
+    let outcomes = receiver
+        .recv_timeout(Duration::from_secs(5))
+        .expect("secret open returned");
     assert_eq!(
-        read(missing.to_str().expect("path")),
-        Err(
-            r#"envutil: secret file: TOKEN_FILE path "/nonexistent/secret" is not readable"#
-                .to_owned()
-        )
+        outcomes,
+        [SecretProblem::NotRegular, SecretProblem::NotRegular]
     );
-    let error = Env::from_vars([("TOKEN_FILE", "/nonexistent/secret")])
-        .string_or_secret_file("TOKEN")
-        .expect_err("missing");
-    let io = std::error::Error::source(&error)
-        .and_then(|source| source.downcast_ref::<std::io::Error>())
-        .map(std::io::Error::kind);
-    assert_eq!(io, Some(std::io::ErrorKind::NotFound));
 }
 
 #[test]
-fn read_failures_keep_the_io_error_as_their_source() {
-    let error = Env::from_vars([("TOKEN_FILE", "/nonexistent/secret")])
-        .string_or_secret_file("TOKEN")
-        .expect_err("missing");
+fn missing_file_keeps_io_error_source() {
+    let missing = Path::new("/nonexistent/secret");
+    let error = read_secret(missing.to_str().expect("path")).expect_err("missing");
     let kind = std::error::Error::source(&error)
         .and_then(|source| source.downcast_ref::<std::io::Error>())
         .map(std::io::Error::kind);
@@ -118,17 +147,32 @@ fn read_failures_keep_the_io_error_as_their_source() {
 }
 
 #[test]
-fn non_utf8_files_are_refused() {
+fn non_utf8_and_oversized_files_are_refused() {
     let dir = TempDir::new().expect("dir");
-    let path = dir.path().join("binary");
-    fs::write(&path, [0xff, 0xfe]).expect("write");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("chmod");
-    assert_eq!(problem(path.to_str().expect("path")), "is not valid UTF-8");
+    let binary = dir.path().join("binary");
+    fs::write(&binary, [0xff, 0xfe]).expect("write");
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o600)).expect("chmod");
+    let big = secret_file(&dir, "big", &"a".repeat(64 * 1024 + 1), 0o600);
+    assert_eq!(
+        [problem_of(binary.to_str().expect("path")), problem_of(&big),],
+        [
+            SecretProblem::NotUtf8,
+            SecretProblem::TooLarge { limit: 64 * 1024 },
+        ]
+    );
 }
 
 #[test]
-fn oversized_files_are_refused() {
+fn non_utf8_secret_file_path_is_supported() {
     let dir = TempDir::new().expect("dir");
-    let path = secret_file(&dir, "big", &"a".repeat(64 * 1024 + 1), 0o600);
-    assert_eq!(problem(&path), "is larger than 65536 bytes");
+    let mut raw_name = dir.path().as_os_str().to_os_string();
+    raw_name.push("/");
+    let mut bytes = raw_name.into_vec();
+    bytes.extend_from_slice(&[b's', b'e', b'c', 0xff]);
+    let path = OsString::from_vec(bytes);
+    fs::write(&path, format!(" {SECRET}\n")).expect("write");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("chmod");
+    let env = Env::from_pairs([(OsString::from("TOKEN_FILE"), path)]);
+    let secret = env.secret("TOKEN").expect("read").expect("present");
+    assert_eq!(secret.expose(), SECRET);
 }

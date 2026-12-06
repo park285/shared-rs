@@ -1,6 +1,6 @@
 [package]
 name = "iris-shared-workercontract"
-version = "0.1.2"
+version = "0.2.0"
 description = "Stack Worker Contract v1 profile loader, diagnostics, and Prometheus metrics for iris-stack"
 edition.workspace = true
 rust-version.workspace = true
@@ -19,12 +19,13 @@ path = "src/lib.rs"
 aws-lc-rs.workspace = true
 bytes = { workspace = true }
 envutil = { workspace = true }
-gotext = { workspace = true }
 http = { workspace = true }
+itoa = { workspace = true }
 jsonv = { workspace = true }
 rustix = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt", "time"] }
 
 [dev-dependencies]

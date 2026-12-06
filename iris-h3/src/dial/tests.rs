@@ -7,7 +7,7 @@ use tokio::time::Instant;
 
 use super::{Failure, candidates, connect, race};
 use crate::testing::{accept, pair, server_endpoint};
-use crate::{Error, Kind, QuicSettings, client_config, parse_roots};
+use crate::{Error, Kind, QuicSettings, client_config, parse_trust_anchors};
 
 fn address(text: &str) -> SocketAddr {
     text.parse().expect("address")
@@ -181,8 +181,8 @@ async fn connect_reaches_a_later_candidate_when_the_first_refuses_the_connection
         refusing.wait_idle().await;
     });
     let accepting = tokio::spawn(async move { accept(&live).await.map(|(quic, _)| quic) });
-    let roots = parse_roots(pair.authority.as_bytes()).expect("roots");
-    let config = client_config(&roots, QuicSettings::STACK).expect("client config");
+    let anchors = parse_trust_anchors(pair.authority.as_bytes()).expect("anchors");
+    let config = client_config(&anchors, QuicSettings::STACK).expect("client config");
     let connection = connect(
         &config,
         &[refused, reachable],
@@ -207,8 +207,8 @@ async fn connect_reaches_a_later_candidate_when_the_first_stays_silent() {
     let silent = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("silent peer");
     let quiet = silent.local_addr().expect("silent address");
     let accepting = tokio::spawn(async move { accept(&server).await.map(|(quic, _)| quic) });
-    let roots = parse_roots(pair.authority.as_bytes()).expect("roots");
-    let config = client_config(&roots, QuicSettings::STACK).expect("client config");
+    let anchors = parse_trust_anchors(pair.authority.as_bytes()).expect("anchors");
+    let config = client_config(&anchors, QuicSettings::STACK).expect("client config");
     let started = Instant::now();
     let connection = connect(
         &config,
