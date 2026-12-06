@@ -1,0 +1,220 @@
+use std::collections::VecDeque;
+use std::io;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use bytes::Bytes;
+use http::header::CONTENT_LENGTH;
+use http::{HeaderMap, HeaderValue, StatusCode};
+use http_body::{Body, Frame};
+use http_body_util::BodyExt;
+use rustls::RootCertStore;
+use rustls_pki_types::CertificateDer;
+use rustls_pki_types::pem::PemObject;
+use tokio::sync::mpsc;
+
+use super::{Drained, RequestBody, post, start};
+use crate::testing::{client, pair, pair_for};
+use crate::{Client, ClientOptions, Kind, QuicSettings, TrustAnchors, client_config};
+
+type BodyStep = Result<Frame<Bytes>, io::Error>;
+
+struct ScriptedBody {
+    steps: VecDeque<BodyStep>,
+}
+
+impl Body for ScriptedBody {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<Option<BodyStep>> {
+        Poll::Ready(self.get_mut().steps.pop_front())
+    }
+}
+
+struct ChannelBody {
+    rx: mpsc::UnboundedReceiver<BodyStep>,
+}
+
+impl Body for ChannelBody {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<BodyStep>> {
+        self.get_mut().rx.poll_recv(context)
+    }
+}
+
+#[tokio::test]
+async fn mid_stream_body_error_resets_response_instead_of_finishing() {
+    let identity = pair();
+    let (tx, rx) = mpsc::unbounded_channel();
+    let tx_cell = Arc::new(std::sync::Mutex::new(Some(rx)));
+    let running = start(&identity, move |_request| {
+        let rx = tx_cell.lock().expect("rx").take().expect("once");
+        async move { http::Response::new(ChannelBody { rx }) }
+    });
+    tx.send(Ok(Frame::data(Bytes::from_static(b"partial-"))))
+        .expect("chunk");
+    let client = client(&identity.authority, running.address);
+    let mut response = client
+        .send(post(running.address, "/fail-mid-stream"))
+        .await
+        .expect("response head");
+    let first = response.body.next().await.expect("first chunk");
+    assert_eq!(first, Some(Bytes::from_static(b"partial-")));
+    tx.send(Err(io::Error::other("mid-stream failure")))
+        .expect("error");
+    let second = response.body.next().await.expect_err("stream reset error");
+    assert_eq!(second.kind(), Kind::Failed);
+    drop(response);
+    let _ = running.stop.send(());
+    assert_eq!(running.serving.await.expect("serve"), Drained::Complete);
+}
+
+async fn collect_with_trailer(
+    mut body: crate::RecvBody,
+    trailer_name: &str,
+) -> (Vec<u8>, Option<HeaderValue>) {
+    let mut data = Vec::new();
+    let mut seen_trailer = None;
+    while let Some(frame) = BodyExt::frame(&mut body).await {
+        let frame = frame.expect("frame");
+        let frame = match frame.into_data() {
+            Ok(chunk) => {
+                data.extend_from_slice(&chunk);
+                continue;
+            }
+            Err(frame) => frame,
+        };
+        if let Ok(trailers) = frame.into_trailers() {
+            seen_trailer = trailers.get(trailer_name).cloned();
+        }
+    }
+    (data, seen_trailer)
+}
+
+#[tokio::test]
+async fn streaming_response_sends_chunks_and_trailers_without_content_length() {
+    let identity = pair();
+    let running = start(&identity, |_request| async {
+        let mut trailers = HeaderMap::new();
+        trailers.insert("x-trailer", HeaderValue::from_static("ok"));
+        let mut steps = VecDeque::new();
+        steps.push_back(Ok(Frame::data(Bytes::from_static(b"hello "))));
+        steps.push_back(Ok(Frame::data(Bytes::from_static(b"world"))));
+        steps.push_back(Ok(Frame::trailers(trailers)));
+        http::Response::new(ScriptedBody { steps })
+    });
+    let client = client(&identity.authority, running.address);
+    let response = client
+        .send(post(running.address, "/stream"))
+        .await
+        .expect("response head");
+    assert_eq!(response.head.status, StatusCode::OK);
+    assert!(response.head.headers.get(CONTENT_LENGTH).is_none());
+    let (data, seen_trailer) = collect_with_trailer(response.body, "x-trailer").await;
+    assert_eq!(data, b"hello world");
+    assert_eq!(seen_trailer, Some(HeaderValue::from_static("ok")));
+    let _ = running.stop.send(());
+    assert_eq!(running.serving.await.expect("serve"), Drained::Complete);
+}
+
+async fn full_duplex_echo(request: http::Request<RequestBody>) -> http::Response<ChannelBody> {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let mut body = request.into_body();
+    tokio::spawn(async move {
+        let _ = tx.send(Ok(Frame::data(Bytes::from_static(b"head-ready;"))));
+        while let Some(frame) = BodyExt::frame(&mut body).await {
+            let Ok(frame) = frame else {
+                let _ = tx.send(Err(io::Error::other("request read failed")));
+                return;
+            };
+            let _ = tx.send(Ok(frame));
+        }
+    });
+    http::Response::new(ChannelBody { rx })
+}
+
+#[tokio::test]
+async fn client_send_drives_upload_and_response_head_concurrently() {
+    let identity = pair();
+    let running = start(&identity, full_duplex_echo);
+    let client = client(&identity.authority, running.address);
+    let (tx, rx) = mpsc::unbounded_channel();
+    tx.send(Ok(Frame::data(Bytes::from_static(b"ping-"))))
+        .expect("send first");
+    let request = post(running.address, "/duplex").map(|_| ChannelBody { rx });
+    let mut response = tokio::time::timeout(Duration::from_secs(3), client.send(request))
+        .await
+        .expect("head arrived before upload finished")
+        .expect("response");
+    let head_marker = response.body.next().await.expect("head marker");
+    assert_eq!(head_marker, Some(Bytes::from_static(b"head-ready;")));
+    tx.send(Ok(Frame::data(Bytes::from_static(b"pong"))))
+        .expect("send second");
+    let mut req_trailers = HeaderMap::new();
+    req_trailers.insert("x-req-trailer", HeaderValue::from_static("done"));
+    tx.send(Ok(Frame::trailers(req_trailers)))
+        .expect("send trailers");
+    drop(tx);
+    let (echoed, echoed_trailer) = collect_with_trailer(response.body, "x-req-trailer").await;
+    assert_eq!(echoed, b"ping-pong");
+    assert_eq!(echoed_trailer, Some(HeaderValue::from_static("done")));
+    let _ = running.stop.send(());
+    assert_eq!(running.serving.await.expect("serve"), Drained::Complete);
+}
+
+#[tokio::test]
+async fn webpki_trust_anchors_verify_ca_and_reject_unpinned_leaf() {
+    let identity = pair_for("127.0.0.1");
+    let running = start(&identity, |_req| async {
+        let mut response = http::Response::new(http_body_util::Empty::<Bytes>::new());
+        *response.status_mut() = StatusCode::NO_CONTENT;
+        response
+    });
+    let mut ca_store = RootCertStore::empty();
+    let ca_cert = CertificateDer::from_pem_slice(identity.authority.as_bytes()).expect("ca");
+    ca_store.add(ca_cert).expect("add ca");
+    let webpki_ca = TrustAnchors::WebPki(Arc::new(ca_store));
+    let ca_client = Client::new(
+        client_config(&webpki_ca, QuicSettings::STACK).expect("config"),
+        ClientOptions {
+            host: running.address.ip().to_string(),
+            port: running.address.port(),
+            server_name: Some("127.0.0.1".to_owned()),
+            guard: None,
+            handshake_timeout: Some(Duration::from_secs(2)),
+        },
+    );
+    let ok = ca_client
+        .send(post(running.address, "/ok"))
+        .await
+        .expect("CA verified by WebPKI");
+    assert_eq!(ok.head.status, StatusCode::NO_CONTENT);
+    ca_client.close().await;
+
+    let mut leaf_store = RootCertStore::empty();
+    let leaf_cert = CertificateDer::from_pem_slice(identity.certificate.as_bytes()).expect("leaf");
+    leaf_store.add(leaf_cert).expect("add leaf");
+    let webpki_leaf = TrustAnchors::WebPki(Arc::new(leaf_store));
+    let leaf_client = Client::new(
+        client_config(&webpki_leaf, QuicSettings::STACK).expect("config"),
+        ClientOptions {
+            host: running.address.ip().to_string(),
+            port: running.address.port(),
+            server_name: Some("127.0.0.1".to_owned()),
+            guard: None,
+            handshake_timeout: Some(Duration::from_secs(2)),
+        },
+    );
+    let err = leaf_client
+        .send(post(running.address, "/reject"))
+        .await
+        .expect_err("WebPki must not pin leaf");
+    assert_eq!(err.kind(), Kind::Failed);
+    let _ = running.stop.send(());
+    assert_eq!(running.serving.await.expect("serve"), Drained::Complete);
+}

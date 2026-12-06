@@ -1,11 +1,11 @@
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags};
 
-use crate::{Error, Options};
+use crate::{DbPath, Error, Options};
 
 const WRITER_SETTINGS_SQL: &str = include_str!("../queries/writer_settings.sql");
 
-pub fn writer(options: &Options, create: bool) -> Result<Connection, Error> {
+pub fn writer(path: &DbPath, options: &Options, create: bool) -> Result<Connection, Error> {
     let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     if create {
         flags |= OpenFlags::SQLITE_OPEN_CREATE;
@@ -15,25 +15,25 @@ pub fn writer(options: &Options, create: bool) -> Result<Connection, Error> {
         options.busy_timeout.as_millis(),
         options.journal_size_limit
     );
-    let connection = open(options, flags, &pragmas)?;
+    let connection = open(path, flags, &pragmas)?;
     verify_writer(&connection, options)?;
     Ok(connection)
 }
 
-pub fn reader(options: &Options) -> Result<Connection, Error> {
+pub fn reader(path: &DbPath, options: &Options) -> Result<Connection, Error> {
     let pragmas = format!(
         "PRAGMA busy_timeout = {};\nPRAGMA foreign_keys = 1;\nPRAGMA query_only = 1;",
         options.busy_timeout.as_millis()
     );
     open(
-        options,
+        path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         &pragmas,
     )
 }
 
-fn open(options: &Options, flags: OpenFlags, pragmas: &str) -> Result<Connection, Error> {
-    let connection = Connection::open_with_flags(&options.path, flags)
+fn open(path: &DbPath, flags: OpenFlags, pragmas: &str) -> Result<Connection, Error> {
+    let connection = Connection::open_with_flags(path.as_path(), flags)
         .map_err(Error::sqlite("open connection"))?;
     for config in [
         DbConfig::SQLITE_DBCONFIG_DQS_DML,

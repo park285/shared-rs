@@ -1,6 +1,6 @@
 [package]
 name = "iris-shared-jsonv"
-version = "0.1.2"
+version = "0.2.0"
 description = "Strict JSON syntax validator and streaming visitor for iris-stack"
 edition.workspace = true
 rust-version.workspace = true
@@ -14,6 +14,10 @@ categories = ["encoding", "parser-implementations"]
 [lib]
 name = "jsonv"
 path = "src/lib.rs"
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

@@ -6,7 +6,7 @@ use rusqlite::Connection;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
-use crate::{Error, Options, connect};
+use crate::{DbPath, Error, Options, connect};
 
 struct Idle {
     connection: Connection,
@@ -19,15 +19,17 @@ struct Pool {
 }
 
 pub struct Readers {
+    path: DbPath,
     options: Options,
     permits: Arc<Semaphore>,
     pool: Mutex<Pool>,
 }
 
 impl Readers {
-    pub fn new(options: Options, connection: Connection) -> Self {
+    pub fn new(path: DbPath, options: Options, connection: Connection) -> Self {
         Self {
             permits: Arc::new(Semaphore::new(options.read_connections)),
+            path,
             options,
             pool: Mutex::new(Pool {
                 idle: vec![Idle::new(connection)],
@@ -88,7 +90,9 @@ impl Readers {
         };
         match idle {
             Some(idle) => Ok(idle.connection),
-            None => connect::reader(&self.options).inspect_err(|_| self.lock().leased -= 1),
+            None => {
+                connect::reader(&self.path, &self.options).inspect_err(|_| self.lock().leased -= 1)
+            }
         }
     }
 

@@ -12,12 +12,15 @@ use tempfile::TempDir;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-use super::Db;
-use crate::{Error, Options, WriteOptions};
+use super::{Db, Owner, Role};
+use crate::{DbPath, Error, Options, WriteOptions};
 
-pub fn options(dir: &TempDir) -> Options {
+pub fn db_path(dir: &TempDir) -> DbPath {
+    DbPath::try_from(dir.path().join("state").join("state.db")).expect("db path")
+}
+
+pub fn options() -> Options {
     Options {
-        path: dir.path().join("state").join("state.db"),
         read_connections: 2,
         connection_max_idle: Duration::from_secs(60),
         busy_timeout: Duration::from_secs(2),
@@ -26,11 +29,13 @@ pub fn options(dir: &TempDir) -> Options {
     }
 }
 
-pub async fn open(options: &Options) -> Db {
-    Db::open(options.clone()).await.expect("open")
+pub async fn open(path: &DbPath, options: &Options) -> Db<Owner> {
+    Db::<Owner>::open(path.clone(), options.clone())
+        .await
+        .expect("open")
 }
 
-pub async fn exec(db: &Db, sql: &'static str) {
+pub async fn exec<R: Role>(db: &Db<R>, sql: &'static str) {
     db.write(WriteOptions::default(), move |transaction| {
         transaction.execute_batch(sql)
     })
@@ -38,13 +43,13 @@ pub async fn exec(db: &Db, sql: &'static str) {
     .expect(sql);
 }
 
-pub async fn query<T: FromSql + Send + 'static>(db: &Db, sql: String) -> T {
+pub async fn query<R: Role, T: FromSql + Send + 'static>(db: &Db<R>, sql: String) -> T {
     db.read(move |connection| Ok::<T, Error>(connection.query_row(&sql, [], |row| row.get(0))?))
         .await
         .expect("query")
 }
 
-pub async fn count(db: &Db, table: &str) -> i64 {
+pub async fn count<R: Role>(db: &Db<R>, table: &str) -> i64 {
     query(db, format!("SELECT count(*) FROM {table}")).await
 }
 
@@ -54,7 +59,7 @@ pub struct Snapshot {
     pub task: JoinHandle<Result<i64, Error>>,
 }
 
-pub fn hold_snapshot(db: &Arc<Db>) -> Snapshot {
+pub fn hold_snapshot<R: Role + 'static>(db: &Arc<Db<R>>) -> Snapshot {
     let (taken_sender, taken) = oneshot::channel();
     let (release, released) = mpsc::channel::<()>();
     let db = Arc::clone(db);

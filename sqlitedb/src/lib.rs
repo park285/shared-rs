@@ -6,13 +6,15 @@ mod gate;
 mod maintenance;
 mod migrate;
 mod options;
+mod path;
 mod readers;
 mod writer;
 
-pub use db::Db;
+pub use db::{Attached, Db, Owner, Role};
 pub use error::Error;
 pub use gate::Priority;
 pub use migrate::Migration;
 pub use options::Options;
+pub use path::DbPath;
 pub use rusqlite;
 pub use writer::{WriteError, WriteOptions};

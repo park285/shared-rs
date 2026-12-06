@@ -3,13 +3,12 @@ mod tests;
 
 use std::sync::Arc;
 
+use rustls::RootCertStore;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::{WebPkiServerVerifier, verify_server_name};
 use rustls::server::ParsedCertificate;
 use rustls::{CertificateError, DigitallySignedStruct, SignatureScheme};
 use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
-
-use crate::roots::Roots;
 
 #[derive(Debug)]
 pub struct Verifier {
@@ -19,15 +18,14 @@ pub struct Verifier {
 
 impl Verifier {
     pub fn new(
-        roots: &Roots,
+        roots: Arc<RootCertStore>,
+        leaves: Vec<CertificateDer<'static>>,
         provider: Arc<rustls::crypto::CryptoProvider>,
     ) -> Result<Self, rustls::client::VerifierBuilderError> {
-        let webpki =
-            WebPkiServerVerifier::builder_with_provider(Arc::clone(&roots.store), provider)
-                .build()?;
+        let webpki = WebPkiServerVerifier::builder_with_provider(roots, provider).build()?;
         Ok(Self {
             webpki,
-            listed: roots.certificates.clone(),
+            listed: leaves,
         })
     }
 }

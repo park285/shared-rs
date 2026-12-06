@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
+use bytes::Bytes;
 use flate2::read::GzDecoder;
 
 use super::super::Counters;
@@ -24,7 +25,7 @@ fn lane(dir: &Path, max_bytes: u64) -> (FileLane, Arc<Counters>, PathBuf) {
         max_bytes,
         trigger: Arc::new(Trigger::default()),
         counters: Arc::clone(&counters),
-        clock,
+        clock: Arc::new(clock as fn() -> SystemTime),
     });
     (lane, counters, path)
 }
@@ -180,13 +181,13 @@ fn a_stalled_file_writer_does_not_stall_the_logging_thread() {
         max_bytes: 1 << 20,
         trigger: Arc::new(Trigger::default()),
         counters: Arc::clone(&counters),
-        clock,
+        clock: Arc::new(clock as fn() -> SystemTime),
     }))
     .expect("file writer");
     let (finished, done) = mpsc::channel();
     let logging = std::thread::spawn(move || {
         for _ in 0..FILE_QUEUE_DEPTH {
-            queue.send(line(b'q', 10));
+            queue.send(Bytes::from(line(b'q', 10)));
         }
         finished.send(()).ok();
         queue
@@ -203,6 +204,43 @@ fn a_stalled_file_writer_does_not_stall_the_logging_thread() {
     let written = fs::read(&path).expect("read");
     assert_eq!(written.len(), FILE_QUEUE_DEPTH * 10);
     assert_eq!(counters.file_write_failed.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn full_file_queue_drops_excess_lines_without_blocking() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("bot.log");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&path)
+        .status()
+        .expect("mkfifo");
+    assert!(made.success());
+    let counters = Arc::new(Counters::default());
+    let queue = FileQueue::start(FileLane::new(Settings {
+        path: path.clone(),
+        max_bytes: 1 << 20,
+        trigger: Arc::new(Trigger::default()),
+        counters: Arc::clone(&counters),
+        clock: Arc::new(clock as fn() -> SystemTime),
+    }))
+    .expect("file writer");
+    let total = FILE_QUEUE_DEPTH + 40;
+    let (finished, done) = mpsc::channel();
+    let logging = std::thread::spawn(move || {
+        for _ in 0..total {
+            queue.send(Bytes::from(line(b'd', 10)));
+        }
+        finished.send(()).ok();
+        queue
+    });
+    let returned = done.recv_timeout(Duration::from_secs(1)).is_ok();
+    let reader = fs::File::open(&path).expect("unblock stalled fifo");
+    let queue = logging.join().expect("logging thread");
+    queue.close();
+    drop(reader);
+    assert!(returned, "file queue send blocked when full");
+    let dropped = counters.snapshot().file_dropped;
+    assert!((39..=40).contains(&dropped), "dropped {dropped}");
 }
 
 #[test]

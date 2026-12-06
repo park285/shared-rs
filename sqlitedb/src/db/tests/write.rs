@@ -6,9 +6,8 @@ use rusqlite::{Connection, Transaction};
 use tempfile::TempDir;
 use tokio::time::Instant;
 
-use super::{count, exec, open, options, query};
-use crate::Db;
-use crate::{Error, Migration, Priority, WriteError, WriteOptions};
+use super::{count, db_path, exec, open, options, query};
+use crate::{Db, Error, Migration, Owner, Priority, WriteError, WriteOptions};
 
 const ENDLESS_INSERT: &str =
     "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) INSERT INTO t SELECT i FROM n";
@@ -18,7 +17,7 @@ fn panicking(_: &Transaction<'_>) -> Result<(), &'static str> {
     panic!("stop")
 }
 
-fn insert(db: &Arc<Db>, priority: Priority, value: i64) -> tokio::task::JoinHandle<()> {
+fn insert(db: &Arc<Db<Owner>>, priority: Priority, value: i64) -> tokio::task::JoinHandle<()> {
     let db = Arc::clone(db);
     tokio::spawn(async move {
         let options = WriteOptions {
@@ -33,7 +32,7 @@ fn insert(db: &Arc<Db>, priority: Priority, value: i64) -> tokio::task::JoinHand
     })
 }
 
-async fn queued(db: &Db, waiters: usize) {
+async fn queued(db: &Db<Owner>, waiters: usize) {
     while db.inner.gate.waiting() < waiters {
         tokio::task::yield_now().await;
     }
@@ -49,7 +48,7 @@ fn within(duration: Duration) -> WriteOptions {
 #[tokio::test]
 async fn write_rolls_back_on_error() {
     let dir = TempDir::new().expect("dir");
-    let db = open(&options(&dir)).await;
+    let db = open(&db_path(&dir), &options()).await;
     exec(&db, "CREATE TABLE t (v INTEGER) STRICT").await;
     let written = db
         .write(WriteOptions::default(), |transaction| {
@@ -67,7 +66,7 @@ async fn write_rolls_back_on_error() {
 #[tokio::test]
 async fn write_releases_the_writer_after_a_panic() {
     let dir = TempDir::new().expect("dir");
-    let db = Arc::new(open(&options(&dir)).await);
+    let db = Arc::new(open(&db_path(&dir), &options()).await);
     let panicked = tokio::spawn({
         let db = Arc::clone(&db);
         async move { db.write(WriteOptions::default(), panicking).await }
@@ -83,9 +82,10 @@ async fn write_releases_the_writer_after_a_panic() {
 #[tokio::test]
 async fn write_reports_the_deadline_while_the_database_is_locked() {
     let dir = TempDir::new().expect("dir");
-    let options = options(&dir);
-    let db = open(&options).await;
-    let holder = Connection::open(&options.path).expect("holder");
+    let path = db_path(&dir);
+    let opts = options();
+    let db = open(&path, &opts).await;
+    let holder = Connection::open(path.as_path()).expect("holder");
     holder
         .execute_batch("BEGIN IMMEDIATE")
         .expect("hold the write lock");
@@ -102,14 +102,14 @@ async fn write_reports_the_deadline_while_the_database_is_locked() {
         written,
         Err(WriteError::NotStarted(Error::Deadline))
     ));
-    assert!(waited < options.busy_timeout, "{waited:?}");
+    assert!(waited < opts.busy_timeout, "{waited:?}");
     db.close().await.expect("close");
 }
 
 #[tokio::test]
 async fn write_reports_the_deadline_while_waiting_for_the_writer() {
     let dir = TempDir::new().expect("dir");
-    let db = open(&options(&dir)).await;
+    let db = open(&db_path(&dir), &options()).await;
     let permit = db.inner.gate.acquire(Priority::High).await;
     let written = db
         .write(within(Duration::from_millis(50)), |_| Ok::<_, &str>(()))
@@ -125,7 +125,7 @@ async fn write_reports_the_deadline_while_waiting_for_the_writer() {
 #[tokio::test]
 async fn a_write_past_its_deadline_does_not_start() {
     let dir = TempDir::new().expect("dir");
-    let db = open(&options(&dir)).await;
+    let db = open(&db_path(&dir), &options()).await;
     let ran = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&ran);
     let past = Instant::now()
@@ -149,7 +149,7 @@ async fn a_write_past_its_deadline_does_not_start() {
 #[tokio::test]
 async fn high_priority_writes_go_first() {
     let dir = TempDir::new().expect("dir");
-    let db = Arc::new(open(&options(&dir)).await);
+    let db = Arc::new(open(&db_path(&dir), &options()).await);
     exec(&db, "CREATE TABLE t (v INTEGER) STRICT").await;
     let permit = db.inner.gate.acquire(Priority::Normal).await;
     let normal = insert(&db, Priority::Normal, 1);
@@ -170,7 +170,7 @@ async fn high_priority_writes_go_first() {
 #[tokio::test]
 async fn a_statement_interrupted_by_the_deadline_expires_the_write() {
     let dir = TempDir::new().expect("dir");
-    let db = open(&options(&dir)).await;
+    let db = open(&db_path(&dir), &options()).await;
     exec(&db, "CREATE TABLE t (v INTEGER) STRICT").await;
     let written = db
         .write(within(Duration::from_millis(100)), |transaction| {
@@ -185,14 +185,14 @@ async fn a_statement_interrupted_by_the_deadline_expires_the_write() {
 #[tokio::test]
 async fn a_write_that_panicked_leaves_later_commits_allowed() {
     let dir = TempDir::new().expect("dir");
-    let db = Arc::new(open(&options(&dir)).await);
+    let db = Arc::new(open(&db_path(&dir), &options()).await);
     let panicked = tokio::spawn({
         let db = Arc::clone(&db);
         async move { db.write(within(Duration::from_secs(5)), panicking).await }
     })
     .await;
     let migrated = db
-        .migrate(vec![Migration::new(
+        .migrate(&[Migration::new(
             "0001_create.sql",
             "CREATE TABLE t (v INTEGER) STRICT;",
         )])
@@ -209,7 +209,7 @@ async fn a_write_that_panicked_leaves_later_commits_allowed() {
 #[tokio::test]
 async fn statements_after_an_interrupt_do_not_commit() {
     let dir = TempDir::new().expect("dir");
-    let db = open(&options(&dir)).await;
+    let db = open(&db_path(&dir), &options()).await;
     exec(&db, "CREATE TABLE t (v INTEGER) STRICT").await;
     let written = db
         .write(within(Duration::from_millis(100)), |transaction| {
@@ -226,7 +226,7 @@ async fn statements_after_an_interrupt_do_not_commit() {
 #[tokio::test]
 async fn a_deadline_ends_with_its_write() {
     let dir = TempDir::new().expect("dir");
-    let db = open(&options(&dir)).await;
+    let db = open(&db_path(&dir), &options()).await;
     db.write(within(Duration::from_millis(200)), |_| Ok::<_, &str>(()))
         .await
         .expect("short write");
@@ -246,7 +246,7 @@ async fn a_deadline_ends_with_its_write() {
 #[tokio::test]
 async fn a_write_past_its_deadline_is_rolled_back() {
     let dir = TempDir::new().expect("dir");
-    let db = open(&options(&dir)).await;
+    let db = open(&db_path(&dir), &options()).await;
     exec(&db, "CREATE TABLE t (v INTEGER) STRICT").await;
     let written = db
         .write(within(Duration::from_millis(30)), |transaction| {
@@ -263,7 +263,7 @@ async fn a_write_past_its_deadline_is_rolled_back() {
 #[tokio::test]
 async fn a_failed_commit_reports_an_unknown_outcome_and_the_next_write_still_runs() {
     let dir = TempDir::new().expect("dir");
-    let db = open(&options(&dir)).await;
+    let db = open(&db_path(&dir), &options()).await;
     exec(
         &db,
         "CREATE TABLE parent (id INTEGER PRIMARY KEY) STRICT;
@@ -290,7 +290,7 @@ async fn a_failed_commit_reports_an_unknown_outcome_and_the_next_write_still_run
 #[tokio::test]
 async fn a_write_whose_caller_is_aborted_after_it_started_still_commits() {
     let dir = TempDir::new().expect("dir");
-    let db = Arc::new(open(&options(&dir)).await);
+    let db = Arc::new(open(&db_path(&dir), &options()).await);
     exec(&db, "CREATE TABLE t (v INTEGER) STRICT").await;
     let (started, entered) = std::sync::mpsc::channel::<()>();
     let (release, released) = std::sync::mpsc::channel::<()>();

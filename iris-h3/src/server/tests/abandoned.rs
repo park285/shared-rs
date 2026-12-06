@@ -5,7 +5,7 @@ use h3::error::{Code, StreamError};
 use http::StatusCode;
 use tokio::sync::Notify;
 
-use super::{RequestBody, echo, post, raw_client, reply, start, start_with};
+use super::{RequestBody, echo, post_head, raw_client, reply, start, start_with};
 use crate::testing::pair;
 
 #[tokio::test]
@@ -31,7 +31,7 @@ async fn a_request_whose_headers_time_out_is_rejected_without_closing_the_connec
         "{read:?}"
     );
     let mut after = sender
-        .send_request(post(running.address, "/after"))
+        .send_request(post_head(running.address, "/after"))
         .await
         .expect("request on the same connection");
     after.finish().await.expect("finish request");
@@ -59,13 +59,13 @@ async fn a_panicking_handler_fails_only_its_own_request() {
     });
     let (mut sender, _quic, driving) = raw_client(&identity, running.address).await;
     let mut held = sender
-        .send_request(post(running.address, "/held"))
+        .send_request(post_head(running.address, "/held"))
         .await
         .expect("held request");
     held.finish().await.expect("finish held request");
     entered.notified().await;
     let mut failing = sender
-        .send_request(post(running.address, "/panic"))
+        .send_request(post_head(running.address, "/panic"))
         .await
         .expect("panicking request");
     failing.finish().await.expect("finish panicking request");

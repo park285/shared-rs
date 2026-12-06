@@ -4,6 +4,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use envutil::Env;
 use http::{HeaderValue, StatusCode};
+use http_body_util::Full;
 use iris_h3::{Drained, RequestBody, Server, ServerOptions};
 use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -12,7 +13,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use super::{BODY_LIMIT, Settings, display_target, fetch, parse};
+use super::{BODY_LIMIT, Settings, TargetUrl, UrlError, fetch, redact_raw_target};
 
 fn plain() -> Settings {
     Settings::from_env(&Env::default()).expect("settings")
@@ -180,8 +181,13 @@ fn shown_targets_drop_only_the_authority_userinfo() {
         "http://user:pa#ss@probe.test/ready",
         " http://user:secret@probe.test/ready",
         "http://user:secret@probe.test/ready\n",
+        "http://probe.test/ready#foo@bar",
+        "http://pro be.test/mail@box",
+        "http://probe.test:8080#foo@bar",
+        "http://user:secret@pro be.test/mail@box?to=a@b#c@d",
+        "http://user:pa#ss@probe.test#frag@2",
     ]
-    .map(|raw| display_target(raw).into_owned());
+    .map(|raw| redact_raw_target(raw).into_owned());
     assert_eq!(
         shown,
         [
@@ -200,6 +206,11 @@ fn shown_targets_drop_only_the_authority_userinfo() {
             "http://probe.test/ready",
             "http://probe.test/ready",
             "http://probe.test/ready",
+            "http://probe.test/ready#foo@bar",
+            "http://pro be.test/mail@box",
+            "http://probe.test:8080#foo@bar",
+            "http://pro be.test/mail@box?to=a@b#c@d",
+            "http://probe.test#frag@2",
         ]
     );
 }
@@ -224,17 +235,41 @@ fn targets_drop_userinfo_and_accept_any_scheme_case() {
         "HTTP://probe.test/ready",
     ]
     .map(|raw| {
-        parse(raw)
-            .map(|target| (target.https, target.uri.to_string()))
+        TargetUrl::parse(raw)
+            .map(|target| {
+                (
+                    target.is_https(),
+                    target.host().to_owned(),
+                    target.port_u16(),
+                    target.path_and_query().to_owned(),
+                    target.redacted().to_owned(),
+                )
+            })
             .ok()
     });
     assert_eq!(
         parsed,
         [
-            Some((true, "https://probe.test:8443/ready?x=1".to_owned())),
-            Some((false, "http://probe.test/ready".to_owned())),
+            Some((
+                true,
+                "probe.test".to_owned(),
+                8443,
+                "/ready?x=1".to_owned(),
+                "https://probe.test:8443/ready?x=1".to_owned(),
+            )),
+            Some((
+                false,
+                "probe.test".to_owned(),
+                80,
+                "/ready".to_owned(),
+                "HTTP://probe.test/ready".to_owned(),
+            )),
         ]
     );
+    assert!(matches!(
+        TargetUrl::parse("https://probe.test/ready#sec"),
+        Err(UrlError::Fragment)
+    ));
 }
 
 #[tokio::test]
@@ -245,10 +280,12 @@ async fn a_refused_connection_keeps_its_io_error_as_the_source() {
     let error = fetch(&format!("http://{address}/ready"), None, &plain(), soon())
         .await
         .expect_err("refused");
-    let io = std::error::Error::source(&error)
-        .and_then(|source| source.downcast_ref::<std::io::Error>())
-        .map(std::io::Error::kind);
-    assert_eq!(io, Some(std::io::ErrorKind::ConnectionRefused));
+    let cause =
+        std::error::Error::source(&error).and_then(|source| source.downcast_ref::<super::Cause>());
+    assert!(
+        matches!(cause, Some(super::Cause::Connect(io)) if io.kind() == std::io::ErrorKind::ConnectionRefused),
+        "{error:?}"
+    );
 }
 
 #[tokio::test]
@@ -257,6 +294,7 @@ async fn invalid_urls_are_rejected_before_any_request() {
         "localhost:30001/ready",
         "ftp://localhost/ready",
         "http:///ready",
+        "https://probe.test/ready#frag",
         "/ready",
     ] {
         let error = crate::render(&fetch(raw, None, &plain(), soon()).await.expect_err(raw));
@@ -292,7 +330,7 @@ async fn https_needs_a_ca_file_and_no_client_identity() {
         missing,
         "client: healthprobe: HEALTHCHECK_CA_CERT_FILE is required for https"
     );
-    let absent = Settings::from_env(&Env::from_vars([(
+    let absent = Settings::from_env(&Env::from_pairs([(
         "HEALTHCHECK_CA_CERT_FILE",
         "/nonexistent/ca.pem",
     )]))
@@ -306,7 +344,7 @@ async fn https_needs_a_ca_file_and_no_client_identity() {
         error.starts_with("client: read H3 CA cert file: "),
         "{error}"
     );
-    let identity = Settings::from_env(&Env::from_vars([(
+    let identity = Settings::from_env(&Env::from_pairs([(
         "HEALTHCHECK_CLIENT_KEY_FILE",
         "client.key",
     )]))
@@ -327,13 +365,13 @@ struct H3 {
     _directory: tempfile::TempDir,
 }
 
-async fn ready(request: http::Request<RequestBody>) -> http::Response<Bytes> {
+async fn ready(request: http::Request<RequestBody>) -> http::Response<Full<Bytes>> {
     let authorized = request.uri().path() == "/ready"
         && request
             .headers()
             .get("x-api-key")
             .is_some_and(|key| key == "probe-secret");
-    let mut response = http::Response::new(Bytes::from_static(b"ready"));
+    let mut response = http::Response::new(Full::new(Bytes::from_static(b"ready")));
     if !authorized {
         *response.status_mut() = StatusCode::UNAUTHORIZED;
     }
@@ -384,7 +422,7 @@ async fn https_trusts_the_certificate_named_by_the_ca_file_under_a_server_name()
     let name = "healthprobe-h3.local";
     let server = serve_h3(name);
     let ca_file = server.certificate.to_string_lossy().into_owned();
-    let settings = Settings::from_env(&Env::from_vars([
+    let settings = Settings::from_env(&Env::from_pairs([
         ("HEALTHCHECK_CA_CERT_FILE", ca_file.as_str()),
         ("HEALTHCHECK_SERVER_NAME", name),
     ]))
@@ -401,6 +439,48 @@ async fn https_trusts_the_certificate_named_by_the_ca_file_under_a_server_name()
             .expect_err("no API key"),
     );
     assert_eq!(error, format!("{target} status: 401"));
+    assert_eq!(settings.pool().len(), 1);
+    settings.close().await;
+    assert!(settings.pool().is_empty());
+    let _ = server.stop.send(());
+    assert_eq!(server.serving.await.expect("serve"), Drained::Complete);
+}
+
+#[tokio::test]
+async fn client_pool_reuses_clients_by_host_port_and_server_name() {
+    let name = "healthprobe-pool.local";
+    let server = serve_h3(name);
+    let ca_file = server.certificate.to_string_lossy().into_owned();
+    let settings = Settings::from_env(&Env::from_pairs([
+        ("HEALTHCHECK_CA_CERT_FILE", ca_file.as_str()),
+        ("HEALTHCHECK_SERVER_NAME", name),
+    ]))
+    .expect("settings");
+    let target = format!("https://{}/ready", server.address);
+    let key = HeaderValue::from_static("probe-secret");
+    assert_eq!(
+        fetch(&target, Some(&key), &settings, soon())
+            .await
+            .expect("first"),
+        Bytes::from_static(b"ready")
+    );
+    assert_eq!(
+        fetch(&target, Some(&key), &settings, soon())
+            .await
+            .expect("second"),
+        Bytes::from_static(b"ready")
+    );
+    assert_eq!(settings.pool().len(), 1);
+    let other = format!("https://localhost:{}/ready", server.address.port());
+    assert_eq!(
+        fetch(&other, Some(&key), &settings, soon())
+            .await
+            .expect("distinct host"),
+        Bytes::from_static(b"ready")
+    );
+    assert_eq!(settings.pool().len(), 2);
+    settings.close().await;
+    assert!(settings.pool().is_empty());
     let _ = server.stop.send(());
     assert_eq!(server.serving.await.expect("serve"), Drained::Complete);
 }
@@ -409,9 +489,12 @@ async fn https_trusts_the_certificate_named_by_the_ca_file_under_a_server_name()
 fn settings_follow_envutil_rules() {
     use std::os::unix::ffi::OsStringExt;
     let invalid = std::ffi::OsString::from_vec(vec![0xff]);
-    let refused = Settings::from_env(&Env::from_vars([("HEALTHCHECK_CLIENT_CERT_FILE", invalid)]));
+    let refused = Settings::from_env(&Env::from_pairs([(
+        "HEALTHCHECK_CLIENT_CERT_FILE",
+        invalid,
+    )]));
     assert!(refused.is_err());
     let blank =
-        Settings::from_env(&Env::from_vars([("HEALTHCHECK_CA_CERT_FILE", "  ")])).expect("blank");
+        Settings::from_env(&Env::from_pairs([("HEALTHCHECK_CA_CERT_FILE", "  ")])).expect("blank");
     assert!(blank.ca_file.is_none());
 }

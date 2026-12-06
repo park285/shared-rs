@@ -11,36 +11,39 @@ use envutil::Env;
 use http::HeaderValue;
 use tokio::time::Instant;
 
-use crate::cli::Failure;
-use crate::probe::Settings;
+pub use cli::{CliCommand, CliError, ExitCode};
+pub use probe::{
+    Cause, ClientError, ClientKey, ClientPool, Error, Settings, TargetUrl, UrlError, fetch,
+    redact_raw_target,
+};
 
 const CLI_TIMEOUT: Duration = Duration::from_secs(4);
 
-pub fn run_main(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
-    run_with(args, &Env::from_process(), stdout, stderr)
+pub fn run_main(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> ExitCode {
+    run_with(args, &Env::from_process(), out, err)
 }
 
-fn run_with(args: &[String], env: &Env, stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
+fn run_with(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> ExitCode {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     {
         Ok(runtime) => runtime,
         Err(error) => {
-            let failure = Failure::failed(format!("start runtime: {error}"));
-            return cli::report(Err(failure), stdout, stderr);
+            let failure = CliError::Failed(format!("start runtime: {error}"));
+            return cli::report(Err(failure), out, err);
         }
     };
     let settings = match Settings::from_env(env) {
         Ok(settings) => Arc::new(settings),
-        Err(error) => return cli::report(Err(Failure::failed(render(&error))), stdout, stderr),
+        Err(error) => return cli::report(Err(CliError::Failed(render(&error))), out, err),
     };
     let deadline = Instant::now() + CLI_TIMEOUT;
     let opened = Arc::clone(&settings);
     let fetch = move |target: String, key: Option<HeaderValue>| {
         let settings = Arc::clone(&settings);
         async move {
-            probe::fetch(&target, key.as_ref(), &settings, deadline)
+            fetch(&target, key.as_ref(), &settings, deadline)
                 .await
                 .map_err(|error| format!("fetch URL: {}", render(&error)))
         }
@@ -51,7 +54,7 @@ fn run_with(args: &[String], env: &Env, stdout: &mut dyn Write, stderr: &mut dyn
         outcome
     });
     runtime.shutdown_background();
-    cli::report(outcome, stdout, stderr)
+    cli::report(outcome, out, err)
 }
 
 fn render(error: &(dyn std::error::Error + 'static)) -> String {

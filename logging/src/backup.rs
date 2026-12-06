@@ -1,6 +1,8 @@
 use std::fmt::Write as _;
 
-use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
+use jiff::Timestamp;
+use jiff::civil::{Date, DateTime, Time};
+use jiff::tz::TimeZone;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Names {
@@ -21,7 +23,7 @@ impl Names {
         &self.ext
     }
 
-    pub fn backup(&self, at: OffsetDateTime) -> String {
+    pub fn backup(&self, at: Timestamp) -> String {
         format!("{}{}{}", self.prefix, format_stamp(at), self.ext)
     }
 
@@ -29,46 +31,50 @@ impl Names {
         name.starts_with(&self.prefix) && name.ends_with(suffix)
     }
 
-    pub fn parse(&self, name: &str, suffix: &str) -> Option<OffsetDateTime> {
+    pub fn parse(&self, name: &str, suffix: &str) -> Option<Timestamp> {
         let stamp = name.strip_prefix(&self.prefix)?.strip_suffix(suffix)?;
         parse_stamp(stamp)
     }
 }
 
-pub fn format_stamp(at: OffsetDateTime) -> String {
-    let at = at.to_offset(UtcOffset::UTC);
+pub fn format_stamp(at: Timestamp) -> String {
+    let dt = TimeZone::UTC.to_datetime(at);
+    let millis = dt.subsec_nanosecond() / 1_000_000;
     let mut text = String::with_capacity(23);
     write!(
         text,
         "{:04}-{:02}-{:02}T{:02}-{:02}-{:02}.{:03}",
-        at.year(),
-        u8::from(at.month()),
-        at.day(),
-        at.hour(),
-        at.minute(),
-        at.second(),
-        at.millisecond()
+        dt.year(),
+        dt.month(),
+        dt.day(),
+        dt.hour(),
+        dt.minute(),
+        dt.second(),
+        millis
     )
     .expect("write to string");
     text
 }
 
-pub fn parse_stamp(stamp: &str) -> Option<OffsetDateTime> {
+pub fn parse_stamp(stamp: &str) -> Option<Timestamp> {
     let [year, month, day, hour, minute, second, millis] = fields(stamp)?;
-    let month = Month::try_from(u8::try_from(month).ok()?).ok()?;
-    let date = Date::from_calendar_date(i32::try_from(year).ok()?, month, small(day)?).ok()?;
-    let time = Time::from_hms_milli(
-        small(hour)?,
-        small(minute)?,
-        small(second)?,
-        u16::try_from(millis).ok()?,
+    let date = Date::new(
+        i16::try_from(year).ok()?,
+        i8::try_from(month).ok()?,
+        i8::try_from(day).ok()?,
     )
     .ok()?;
-    Some(PrimitiveDateTime::new(date, time).assume_utc())
-}
-
-fn small(value: u32) -> Option<u8> {
-    u8::try_from(value).ok()
+    let nanos = i32::try_from(millis.checked_mul(1_000_000)?).ok()?;
+    let time = Time::new(
+        i8::try_from(hour).ok()?,
+        i8::try_from(minute).ok()?,
+        i8::try_from(second).ok()?,
+        nanos,
+    )
+    .ok()?;
+    TimeZone::UTC
+        .to_timestamp(DateTime::from_parts(date, time))
+        .ok()
 }
 
 fn fields(stamp: &str) -> Option<[u32; 7]> {

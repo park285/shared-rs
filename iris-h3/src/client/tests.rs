@@ -3,14 +3,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
+use bytes::Bytes;
+use http_body_util::Empty;
 use tokio::sync::Notify;
 
-use super::{Client, ClientOptions, DialGuard, GuardFuture, dial_host};
+use super::{CanonicalIp, Client, ClientOptions, DialGuard, GuardFuture, dial_host};
 use crate::connection::start;
 use crate::testing::{
     H3Server, Pair, accept, client, only, pair, read_all, server_endpoint, server_endpoint_using,
 };
-use crate::{Kind, QuicSettings, client_config, parse_roots};
+use crate::{Kind, QuicSettings, client_config, parse_trust_anchors};
 
 async fn respond(connection: &mut H3Server) -> Option<()> {
     let resolver = connection.accept().await.ok()??;
@@ -36,11 +38,11 @@ fn runtime() -> tokio::runtime::Runtime {
 fn request_then_close(authority: &str, address: SocketAddr) {
     runtime().block_on(async {
         let client = client(authority, address);
-        let mut request = http::Request::new(());
+        let mut request = http::Request::new(Empty::<Bytes>::new());
         *request.uri_mut() = format!("https://localhost:{}/", address.port())
             .parse()
             .expect("uri");
-        let response = client.send(&request, &[]).await.expect("response");
+        let response = client.send(request).await.expect("response");
         assert_eq!(read_all(response.body).await, b"");
         client.close().await;
     });
@@ -109,7 +111,7 @@ struct Counted {
 }
 
 impl DialGuard for Counted {
-    fn check(&self, _: IpAddr) -> GuardFuture<'_> {
+    fn check(&self, _: CanonicalIp) -> GuardFuture<'_> {
         self.calls.fetch_add(1, Ordering::Relaxed);
         self.entered.notify_one();
         let stall = self.stall;
@@ -124,8 +126,8 @@ impl DialGuard for Counted {
 }
 
 fn guarded(authority: &str, address: SocketAddr, guard: Arc<Counted>) -> Client {
-    let roots = parse_roots(authority.as_bytes()).expect("roots");
-    let config = client_config(&roots, QuicSettings::STACK).expect("client config");
+    let anchors = parse_trust_anchors(authority.as_bytes()).expect("anchors");
+    let config = client_config(&anchors, QuicSettings::STACK).expect("client config");
     Client::new(
         config,
         ClientOptions {
@@ -138,8 +140,8 @@ fn guarded(authority: &str, address: SocketAddr, guard: Arc<Counted>) -> Client 
     )
 }
 
-fn request(address: SocketAddr) -> http::Request<()> {
-    let mut request = http::Request::new(());
+fn request(address: SocketAddr) -> http::Request<Empty<Bytes>> {
+    let mut request = http::Request::new(Empty::new());
     *request.uri_mut() = format!("https://localhost:{}/", address.port())
         .parse()
         .expect("uri");
@@ -148,7 +150,7 @@ fn request(address: SocketAddr) -> http::Request<()> {
 
 async fn outcome(client: &Client, address: SocketAddr) -> Result<(), Kind> {
     client
-        .send(&request(address), &[])
+        .send(request(address))
         .await
         .map(drop)
         .map_err(|error| error.kind())
@@ -315,7 +317,7 @@ fn a_client_reconnects_after_the_runtime_that_drove_its_connection_ends() {
 
 async fn answered(client: &Client, address: SocketAddr) -> crate::Response {
     for _ in 0..50 {
-        if let Ok(response) = client.send(&request(address), &[]).await {
+        if let Ok(response) = client.send(request(address)).await {
             return response;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -374,7 +376,7 @@ async fn close_ends_a_forgotten_connection_that_a_body_still_holds() {
             .await
             .expect("response");
         stream
-            .send_data(bytes::Bytes::from_static(b"partial"))
+            .send_data(Bytes::from_static(b"partial"))
             .await
             .expect("data");
         first.shutdown(0).await.expect("goaway");
@@ -386,16 +388,10 @@ async fn close_ends_a_forgotten_connection_that_a_body_still_holds() {
         closed.is_ok()
     });
     let client = client(&authority, address);
-    let held = client
-        .send(&request(address), &[])
-        .await
-        .expect("first response");
+    let held = client.send(request(address)).await.expect("first response");
     goaway.await.expect("goaway sent");
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let fresh = client
-        .send(&request(address), &[])
-        .await
-        .expect("fresh response");
+    let fresh = client.send(request(address)).await.expect("fresh response");
     assert_eq!(read_all(fresh.body).await, b"");
     client.close().await;
     let closed = server.await.expect("server task");
@@ -404,8 +400,8 @@ async fn close_ends_a_forgotten_connection_that_a_body_still_holds() {
 }
 
 fn unguarded(authority: &str, host: &str, port: u16, server_name: Option<&str>) -> Client {
-    let roots = parse_roots(authority.as_bytes()).expect("roots");
-    let config = client_config(&roots, QuicSettings::STACK).expect("client config");
+    let anchors = parse_trust_anchors(authority.as_bytes()).expect("anchors");
+    let config = client_config(&anchors, QuicSettings::STACK).expect("client config");
     Client::new(
         config,
         ClientOptions {
@@ -420,11 +416,11 @@ fn unguarded(authority: &str, host: &str, port: u16, server_name: Option<&str>) 
 
 #[derive(Default)]
 struct RecordingGuard {
-    seen: Mutex<Vec<IpAddr>>,
+    seen: Mutex<Vec<CanonicalIp>>,
 }
 
 impl DialGuard for RecordingGuard {
-    fn check(&self, address: IpAddr) -> GuardFuture<'_> {
+    fn check(&self, address: CanonicalIp) -> GuardFuture<'_> {
         self.seen.lock().expect("seen").push(address);
         Box::pin(std::future::ready(Err(
             std::io::Error::other("denied").into()
@@ -474,14 +470,18 @@ fn dial_host_detects_ipv6_literals_with_or_without_brackets() {
 #[tokio::test]
 async fn bracketed_ipv6_host_resolves_without_brackets() {
     let Pair { authority, .. } = pair();
-    let roots = parse_roots(authority.as_bytes()).expect("roots");
-    let config = client_config(&roots, QuicSettings::STACK).expect("client config");
+    let anchors = parse_trust_anchors(authority.as_bytes()).expect("anchors");
+    let config = client_config(&anchors, QuicSettings::STACK).expect("client config");
     let address = SocketAddr::from((Ipv6Addr::LOCALHOST, 443));
     for (host, expected) in [
-        ("[::1]", IpAddr::V6(Ipv6Addr::LOCALHOST)),
+        (
+            "[::1]",
+            CanonicalIp::try_new(IpAddr::V6(Ipv6Addr::LOCALHOST)).expect("canonical"),
+        ),
         (
             "[2001:db8::1]",
-            "2001:db8::1".parse::<IpAddr>().expect("ipv6"),
+            CanonicalIp::try_new("2001:db8::1".parse::<IpAddr>().expect("ipv6"))
+                .expect("canonical"),
         ),
     ] {
         let guard = Arc::new(RecordingGuard::default());
@@ -517,7 +517,7 @@ async fn dropping_a_client_closes_its_connection_and_endpoints() {
         Some(reason)
     });
     let client = client(&authority, address);
-    let response = client.send(&request(address), &[]).await.expect("response");
+    let response = client.send(request(address)).await.expect("response");
     assert_eq!(read_all(response.body).await, b"");
     let closed = client.closed.subscribe();
     let cached_endpoint = client.endpoint(address).expect("endpoint");
@@ -544,7 +544,7 @@ struct Gated {
 }
 
 impl DialGuard for Gated {
-    fn check(&self, _: IpAddr) -> GuardFuture<'_> {
+    fn check(&self, _: CanonicalIp) -> GuardFuture<'_> {
         let _ = self.entered.try_send(());
         Box::pin(async move {
             self.release.notified().await;
@@ -583,8 +583,8 @@ fn spawn_accept_until_closed(certificate: String, key: String) -> AcceptingServe
 }
 
 fn guarded_client(authority: &str, address: SocketAddr, guard: Arc<dyn DialGuard>) -> Client {
-    let roots = parse_roots(authority.as_bytes()).expect("roots");
-    let config = client_config(&roots, QuicSettings::STACK).expect("client config");
+    let anchors = parse_trust_anchors(authority.as_bytes()).expect("anchors");
+    let config = client_config(&anchors, QuicSettings::STACK).expect("client config");
     Client::new(
         config,
         ClientOptions {
@@ -638,6 +638,7 @@ fn close_racing_with_post_dial_cache_store_closes_the_fresh_connection() {
         .recv_timeout(Duration::from_secs(2))
         .expect("server accepts");
     std::thread::sleep(Duration::from_millis(50));
+    client.closed_flag.store(true, Ordering::Release);
     client.closed.send_replace(true);
     drop(hold);
     let dialed = connecting.join().expect("connect thread");
@@ -653,4 +654,17 @@ fn close_racing_with_post_dial_cache_store_closes_the_fresh_connection() {
         ),
         "{reason:?}"
     );
+}
+
+#[test]
+fn canonical_ip_unmaps_ipv4_and_rejects_unspecified() {
+    let mapped: IpAddr = "::ffff:127.0.0.1".parse().expect("mapped");
+    let canonical = CanonicalIp::try_new(mapped).expect("canonical");
+    assert_eq!(canonical.as_ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+    assert_eq!(canonical.to_string(), "127.0.0.1");
+    for raw in ["0.0.0.0", "::", "::ffff:0.0.0.0"] {
+        let ip: IpAddr = raw.parse().expect("ip");
+        let error = CanonicalIp::try_new(ip).expect_err(raw);
+        assert_eq!(error.kind(), Kind::Unusable);
+    }
 }

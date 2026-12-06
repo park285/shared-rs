@@ -29,7 +29,7 @@ pub struct ProfileDiagnostics {
     pub file_error_code: Option<ProfileFileErrorCode>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerDiagnostics {
     pub runtime: &'static str,

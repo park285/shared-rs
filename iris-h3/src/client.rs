@@ -6,25 +6,56 @@ use std::future::Future;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
+use http_body::Body;
 use tokio::sync::watch;
 
 use crate::connection::{
-    CLOSE_FLUSH, ClientConfig, Connection, Response, client_endpoint, establish,
+    CLOSE_FLUSH, ClientConfig, Connection, Response, SendOutcome, client_endpoint, establish,
     handshake_deadline, start, within,
 };
 use crate::dial::{Failure, race, resolve};
-use crate::error::{Error, Kind};
+use crate::error::{Error, Kind, Source};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CanonicalIp(IpAddr);
+
+impl CanonicalIp {
+    pub fn try_new(ip: IpAddr) -> Result<Self, Error> {
+        let canonical = ip.to_canonical();
+        if canonical.is_unspecified() {
+            return Err(Error::new(Kind::Unusable, "unusable destination address"));
+        }
+        Ok(Self(canonical))
+    }
+
+    pub const fn as_ip(&self) -> IpAddr {
+        self.0
+    }
+}
+
+impl fmt::Display for CanonicalIp {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl From<CanonicalIp> for IpAddr {
+    fn from(ip: CanonicalIp) -> Self {
+        ip.0
+    }
+}
 
 pub type GuardError = Box<dyn std::error::Error + Send + Sync>;
 
 pub type GuardFuture<'a> = Pin<Box<dyn Future<Output = Result<(), GuardError>> + Send + 'a>>;
 
 pub trait DialGuard: Send + Sync {
-    fn check(&self, address: IpAddr) -> GuardFuture<'_>;
+    fn check(&self, ip: CanonicalIp) -> GuardFuture<'_>;
 }
 
 pub struct ClientOptions {
@@ -54,6 +85,7 @@ pub struct Client {
     cached: Mutex<Option<Arc<Connection>>>,
     dialing: tokio::sync::Mutex<()>,
     endpoints: Mutex<[Option<quinn::Endpoint>; 2]>,
+    closed_flag: AtomicBool,
     closed: watch::Sender<bool>,
 }
 
@@ -62,7 +94,7 @@ impl fmt::Debug for Client {
         formatter
             .debug_struct("Client")
             .field("options", &self.options)
-            .field("closed", &*self.closed.borrow())
+            .field("closed", &self.is_closed())
             .finish_non_exhaustive()
     }
 }
@@ -90,8 +122,13 @@ impl Client {
             cached: Mutex::default(),
             dialing: tokio::sync::Mutex::new(()),
             endpoints: Mutex::default(),
+            closed_flag: AtomicBool::new(false),
             closed: watch::Sender::new(false),
         }
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed_flag.load(Ordering::Acquire) || *self.closed.borrow()
     }
 
     fn endpoints(&self) -> std::sync::MutexGuard<'_, [Option<quinn::Endpoint>; 2]> {
@@ -102,7 +139,7 @@ impl Client {
 
     fn endpoint(&self, address: SocketAddr) -> Result<quinn::Endpoint, Error> {
         let mut endpoints = self.endpoints();
-        if *self.closed.borrow() {
+        if self.is_closed() {
             return Err(closed());
         }
         let slot = &mut endpoints[usize::from(address.is_ipv6())];
@@ -115,15 +152,10 @@ impl Client {
     }
 
     async fn attempt(&self, address: SocketAddr) -> Result<Connection, Failure> {
-        if address.ip().to_canonical().is_unspecified() {
-            return Err(Failure::Address(Error::new(
-                Kind::Unusable,
-                "unusable destination address",
-            )));
-        }
+        let ip = CanonicalIp::try_new(address.ip()).map_err(Failure::Address)?;
         if let Some(guard) = &self.options.guard {
             guard
-                .check(address.ip())
+                .check(ip)
                 .await
                 .map_err(|error| Failure::Address(Error::wrapped(Kind::Denied, error)))?;
         }
@@ -165,7 +197,7 @@ impl Client {
     }
 
     fn live(&self) -> Result<Option<Arc<Connection>>, Error> {
-        if *self.closed.borrow() {
+        if self.is_closed() {
             return Err(closed());
         }
         Ok(self
@@ -192,7 +224,7 @@ impl Client {
             _ = closing.wait_for(|closed| *closed) => return Err(closed()),
         };
         let mut cached = self.cache();
-        if *self.closed.borrow() {
+        if self.is_closed() {
             drop(cached);
             fresh.close_flushed().await;
             return Err(closed());
@@ -211,23 +243,35 @@ impl Client {
         }
     }
 
-    pub async fn send(
-        &self,
-        request: &http::Request<()>,
-        body: &[Bytes],
-    ) -> Result<Response, Error> {
+    pub async fn send<B>(&self, request: http::Request<B>) -> Result<Response, Error>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Source>,
+    {
+        let (parts, body) = request.into_parts();
+        let head = http::Request::from_parts(parts, ());
         let connection = self.connection().await?;
-        match Arc::clone(&connection).send(request.clone(), body).await {
-            Err(error) if error.kind() == Kind::Unprocessed => {
+        match Arc::clone(&connection)
+            .send_retryable(head.clone(), body)
+            .await
+        {
+            Ok(response) => Ok(response),
+            Err(SendOutcome::Unprocessed {
+                body: Some(body), ..
+            }) => {
                 self.forget(&connection);
                 let fresh = self.connection().await?;
-                fresh.send(request.clone(), body).await
+                fresh
+                    .send_retryable(head, body)
+                    .await
+                    .map_err(SendOutcome::into_error)
             }
-            outcome => outcome,
+            Err(other) => Err(other.into_error()),
         }
     }
 
     fn begin_close(&self) -> [Option<quinn::Endpoint>; 2] {
+        self.closed_flag.store(true, Ordering::Release);
         self.closed.send_replace(true);
         let connection = self.cache().take();
         if let Some(connection) = connection {

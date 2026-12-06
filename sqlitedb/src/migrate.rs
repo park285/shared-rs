@@ -106,7 +106,7 @@ fn apply_in_transaction(
     let applied = read_ledger(&transaction)?;
     check_ledger(&applied, migrations)?;
     if applied.len() < migrations.len() {
-        let applied_at = gotext::time::unix_milli(SystemTime::now());
+        let applied_at = unix_millis_now();
         for (version, migration) in (1_i64..).zip(migrations).skip(applied.len()) {
             record(&transaction, version, migration, applied_at)?;
         }
@@ -212,5 +212,15 @@ fn restore_foreign_keys(connection: &Connection) -> Result<(), Error> {
         Err(Error::Settings(format!(
             "foreign_keys={enforced} after migration"
         )))
+    }
+}
+
+fn unix_millis_now() -> i64 {
+    match SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(duration) => i64::try_from(duration.as_millis()).unwrap_or(i64::MAX),
+        Err(error) => {
+            let millis = i64::try_from(error.duration().as_millis()).unwrap_or(i64::MAX);
+            millis.saturating_neg()
+        }
     }
 }

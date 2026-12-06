@@ -5,12 +5,12 @@ use tempfile::TempDir;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-use super::{count, exec, hold_snapshot, open, options, query};
+use super::{count, db_path, exec, hold_snapshot, open, options, query};
 use crate::db::OPTIMIZE_SQL;
 use crate::gate::Priority;
 use crate::maintenance::OPTIMIZE_INTERVAL;
 use crate::writer::Writer;
-use crate::{Db, Error, Migration, Options, WriteError, WriteOptions};
+use crate::{Db, Error, Migration, Options, Owner, WriteError, WriteOptions};
 
 const TABLE: &str = "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER NOT NULL) STRICT;
 CREATE INDEX t_v ON t (v);";
@@ -24,7 +24,7 @@ const MORE_ROWS: &str =
     "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 190)
 INSERT INTO t (v) SELECT i % 7 FROM n;";
 
-async fn analyzed_rows(db: &Db) -> u64 {
+async fn analyzed_rows(db: &Db<Owner>) -> u64 {
     let stat: String = query(
         db,
         "SELECT stat FROM sqlite_stat1 WHERE idx = 't_v'".to_owned(),
@@ -36,7 +36,7 @@ async fn analyzed_rows(db: &Db) -> u64 {
         .expect("row estimate")
 }
 
-async fn optimize(db: &Db) {
+async fn optimize(db: &Db<Owner>) {
     db.inner
         .exclusive(Priority::Normal, |writer| writer.optimize(OPTIMIZE_SQL))
         .await
@@ -46,12 +46,13 @@ async fn optimize(db: &Db) {
 #[tokio::test]
 async fn open_analyzes_tables_that_lack_statistics() {
     let dir = TempDir::new().expect("dir");
-    let options = options(&dir);
-    let first = open(&options).await;
+    let path = db_path(&dir);
+    let opts = options();
+    let first = open(&path, &opts).await;
     exec(&first, TABLE).await;
     exec(&first, HUNDRED_ROWS).await;
     first.close().await.expect("close");
-    let reopened = open(&options).await;
+    let reopened = open(&path, &opts).await;
     assert_eq!(analyzed_rows(&reopened).await, 100);
     reopened.close().await.expect("close");
 }
@@ -59,8 +60,8 @@ async fn open_analyzes_tables_that_lack_statistics() {
 #[tokio::test]
 async fn migrate_analyzes_new_indexes() {
     let dir = TempDir::new().expect("dir");
-    let db = open(&options(&dir)).await;
-    db.migrate(vec![
+    let db = open(&db_path(&dir), &options()).await;
+    db.migrate(&[
         Migration::new(
             "0001_create.sql",
             "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER NOT NULL) STRICT;
@@ -78,7 +79,7 @@ INSERT INTO t (v) SELECT i % 7 FROM n;",
 #[tokio::test]
 async fn periodic_optimize_reanalyzes_tables_only_readers_query() {
     let dir = TempDir::new().expect("dir");
-    let db = open(&options(&dir)).await;
+    let db = open(&db_path(&dir), &options()).await;
     exec(&db, TABLE).await;
     exec(&db, TEN_ROWS).await;
     optimize(&db).await;
@@ -93,7 +94,7 @@ async fn periodic_optimize_reanalyzes_tables_only_readers_query() {
 #[tokio::test]
 async fn periodic_checkpoint_does_not_wait_for_readers() {
     let dir = TempDir::new().expect("dir");
-    let db = Arc::new(open(&options(&dir)).await);
+    let db = Arc::new(open(&db_path(&dir), &options()).await);
     exec(
         &db,
         "CREATE TABLE t (v INTEGER) STRICT; INSERT INTO t VALUES (1)",
@@ -119,11 +120,11 @@ async fn periodic_checkpoint_does_not_wait_for_readers() {
 #[tokio::test(start_paused = true)]
 async fn idle_connections_are_closed() {
     let dir = TempDir::new().expect("dir");
-    let options = Options {
+    let opts = Options {
         connection_max_idle: Duration::from_millis(20),
-        ..options(&dir)
+        ..options()
     };
-    let db = open(&options).await;
+    let db = open(&db_path(&dir), &opts).await;
     exec(&db, "CREATE TABLE t (v INTEGER) STRICT").await;
     count(&db, "t").await;
     let before = (db.inner.writer.is_open(), db.inner.readers.open_count());
@@ -136,7 +137,7 @@ async fn idle_connections_are_closed() {
 #[tokio::test(start_paused = true)]
 async fn maintenance_analyzes_tables_hourly() {
     let dir = TempDir::new().expect("dir");
-    let db = open(&options(&dir)).await;
+    let db = open(&db_path(&dir), &options()).await;
     exec(&db, TABLE).await;
     exec(&db, HUNDRED_ROWS).await;
     tokio::time::sleep(OPTIMIZE_INTERVAL + Duration::from_secs(1)).await;
@@ -146,7 +147,7 @@ async fn maintenance_analyzes_tables_hourly() {
 
 type Written = tokio::task::JoinHandle<Result<(), WriteError<rusqlite::Error>>>;
 
-fn spawn_write(db: &Arc<Db>, value: i64, entered: Option<oneshot::Sender<()>>) -> Written {
+fn spawn_write(db: &Arc<Db<Owner>>, value: i64, entered: Option<oneshot::Sender<()>>) -> Written {
     let db = Arc::clone(db);
     tokio::spawn(async move {
         db.write(WriteOptions::default(), move |transaction| {
@@ -161,7 +162,7 @@ fn spawn_write(db: &Arc<Db>, value: i64, entered: Option<oneshot::Sender<()>>) -
     })
 }
 
-async fn waiting(db: &Db, waiters: usize) {
+async fn waiting(db: &Db<Owner>, waiters: usize) {
     while db.inner.gate.waiting() < waiters {
         tokio::task::yield_now().await;
     }
@@ -170,11 +171,12 @@ async fn waiting(db: &Db, waiters: usize) {
 #[tokio::test]
 async fn close_skips_maintenance_queued_behind_writes() {
     let dir = TempDir::new().expect("dir");
-    let options = Options {
+    let path = db_path(&dir);
+    let opts = Options {
         checkpoint_interval: Duration::from_millis(100),
-        ..options(&dir)
+        ..options()
     };
-    let db = Arc::new(open(&options).await);
+    let db = Arc::new(open(&path, &opts).await);
     exec(&db, TABLE).await;
     let (entered, started) = oneshot::channel();
     let holder = spawn_write(&db, 0, Some(entered));
@@ -190,7 +192,7 @@ async fn close_skips_maintenance_queued_behind_writes() {
         ));
     }
     holder.await.expect("holder").expect("held write");
-    let reopened = open(&options).await;
+    let reopened = open(&path, &opts).await;
     assert_eq!((refused, count(&reopened, "t").await), (3, 1));
     reopened.close().await.expect("close reopened");
 }
@@ -198,14 +200,16 @@ async fn close_skips_maintenance_queued_behind_writes() {
 #[tokio::test]
 async fn a_writer_reopened_after_idle_does_not_recreate_a_deleted_database() {
     let dir = TempDir::new().expect("dir");
-    let options = options(&dir);
-    let db = open(&options).await;
+    let path = db_path(&dir);
+    let db = open(&path, &options()).await;
     exec(&db, TABLE).await;
     db.inner.writer.sweep(Duration::ZERO);
-    for suffix in ["", "-wal", "-shm"] {
-        let mut file = options.path.clone().into_os_string();
-        file.push(suffix);
-        let _ = std::fs::remove_file(file);
+    for target in [
+        path.as_path().to_path_buf(),
+        path.sibling("-wal"),
+        path.sibling("-shm"),
+    ] {
+        let _ = std::fs::remove_file(target);
     }
     let written = db
         .write(WriteOptions::default(), |transaction| {
@@ -213,7 +217,7 @@ async fn a_writer_reopened_after_idle_does_not_recreate_a_deleted_database() {
         })
         .await;
     assert!(
-        matches!(written, Err(WriteError::NotStarted(_))) && !options.path.exists(),
+        matches!(written, Err(WriteError::NotStarted(_))) && !path.as_path().exists(),
         "{written:?}"
     );
     let _ = db.close().await;

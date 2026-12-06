@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use flate2::read::GzDecoder;
-use time::OffsetDateTime;
+use jiff::Timestamp;
 
 use super::super::archive::move_and_prune;
 use super::super::backup::Names;
@@ -13,7 +13,8 @@ use super::super::maintenance::{Plan, compress};
 use super::clock;
 
 fn stamp(ago: Duration) -> String {
-    Names::of("bot.log").backup(OffsetDateTime::from(clock() - ago))
+    let ts = Timestamp::try_from(clock() - ago).expect("timestamp");
+    Names::of("bot.log").backup(ts)
 }
 
 fn plan(dir: &Path, max_backups: u64, compress: bool) -> Plan {
@@ -22,7 +23,7 @@ fn plan(dir: &Path, max_backups: u64, compress: bool) -> Plan {
         max_backups,
         max_age_days: 1,
         compress,
-        clock,
+        clock: std::sync::Arc::new(clock as fn() -> std::time::SystemTime),
     }
 }
 
@@ -195,6 +196,6 @@ fn the_age_cutoff_follows_the_clock() {
     let cutoff = plan(Path::new("/tmp"), 1, false).cutoff().expect("cutoff");
     assert_eq!(
         cutoff,
-        OffsetDateTime::from(clock() - Duration::from_hours(24))
+        Timestamp::try_from(clock() - Duration::from_hours(24)).expect("timestamp")
     );
 }

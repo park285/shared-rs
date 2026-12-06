@@ -19,9 +19,9 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
-use std::time::SystemTime;
 
-use time::UtcOffset;
+use bytes::Bytes;
+use jiff::tz::TimeZone;
 use tracing::Level;
 use tracing::subscriber::SetGlobalDefaultError;
 use tracing_subscriber::Registry;
@@ -30,13 +30,14 @@ use tracing_subscriber::layer::{Layered, SubscriberExt};
 use file::{FileLane, FileQueue, Settings};
 use layer::Lanes;
 use maintenance::{Plan, Trigger};
-use record::{Fields, Header};
+use record::{Entry, Header, JsonMerger, encode_integer};
 use state::{Counters, Stamp};
 use stdout::{CLOSE_TIMEOUT, StdoutLane, Stopped};
 
 pub use layer::JsonLayer;
 pub use perm::PermError;
 pub use redact::redact_diagnostic;
+pub use state::{Clock, SystemClock};
 pub use zone::ZoneError;
 
 const ARCHIVE_DIR: &str = "archive";
@@ -81,6 +82,7 @@ pub struct Stats {
     pub stdout_dropped: u64,
     pub stdout_truncated: u64,
     pub file_write_failed: u64,
+    pub file_dropped: u64,
 }
 
 pub fn stats() -> Stats {
@@ -89,85 +91,73 @@ pub fn stats() -> Stats {
         .map_or_else(Stats::default, |counters| counters.snapshot())
 }
 
-fn summary_line(stamp: &Stamp, msg: &str, dropped: u64, truncated: u64) -> Vec<u8> {
+fn summary_line(stamp: &Stamp, msg: &str, dropped: u64, truncated: u64) -> Bytes {
     let time = stamp.text();
-    let mut fields = Fields::new(stamp.policy);
-    fields.number("dropped", &dropped);
-    fields.number("truncated", &truncated);
+    let (d_val, d_slot) = encode_integer("dropped", dropped, stamp.policy);
+    let (t_val, t_slot) = encode_integer("truncated", truncated, stamp.policy);
+    let entries = [
+        Entry {
+            name: "dropped",
+            value: d_val,
+            capture: d_slot,
+        },
+        Entry {
+            name: "truncated",
+            value: t_val,
+            capture: t_slot,
+        },
+    ];
+    let mut merger = JsonMerger::new(stamp.policy, record::Capture::default());
+    merger.insert_entries(&entries);
+    let (obj, _) = merger.finish();
     let header = Header {
         time: &time,
         level: "WARN",
         source: None,
         msg,
     };
-    header.line(&[&fields])
+    header.line(&obj)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error(
+        "{ENABLE}: invalid log config: size={max_size_mb} backups={max_backups} age_days={max_age_days}"
+    )]
     InvalidConfig {
         max_size_mb: u64,
         max_backups: u64,
         max_age_days: u64,
     },
-    Zone(ZoneError),
+    #[error("{ENABLE}: resolve log time zone")]
+    Zone(#[from] ZoneError),
+    #[error("{ENABLE}: prepare log dir {}", path.display())]
     PrepareDir {
         path: PathBuf,
+        #[source]
         source: PermError,
     },
+    #[error("{ENABLE}: prepare log file {}", path.display())]
     PrepareFile {
         path: PathBuf,
+        #[source]
         source: PermError,
     },
-    Spawn(io::Error),
-    Install(SetGlobalDefaultError),
-}
-
-impl std::fmt::Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::InvalidConfig {
-                max_size_mb,
-                max_backups,
-                max_age_days,
-            } => write!(
-                f,
-                "{ENABLE}: invalid log config: size={max_size_mb} backups={max_backups} age_days={max_age_days}"
-            ),
-            Self::Zone(_) => write!(f, "{ENABLE}: resolve log time zone"),
-            Self::PrepareDir { path, .. } => {
-                write!(f, "{ENABLE}: prepare log dir {}", path.display())
-            }
-            Self::PrepareFile { path, .. } => {
-                write!(f, "{ENABLE}: prepare log file {}", path.display())
-            }
-            Self::Spawn(_) => write!(f, "{ENABLE}: start log thread"),
-            Self::Install(_) => f.write_str("install global log subscriber"),
-        }
-    }
-}
-
-impl std::error::Error for Error {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::InvalidConfig { .. } => None,
-            Self::Zone(error) => Some(error),
-            Self::PrepareDir { source, .. } | Self::PrepareFile { source, .. } => Some(source),
-            Self::Spawn(error) => Some(error),
-            Self::Install(error) => Some(error),
-        }
-    }
+    #[error("{ENABLE}: start log thread")]
+    Spawn(#[source] io::Error),
+    #[error("install global log subscriber")]
+    Install(#[from] SetGlobalDefaultError),
 }
 
 pub struct Builder {
     config: Config,
     stdout: Box<dyn Write + Send>,
-    clock: fn() -> SystemTime,
-    offset: Option<UtcOffset>,
+    clock: Arc<dyn Clock>,
+    zone: Option<TimeZone>,
 }
 
 impl std::fmt::Debug for Builder {
@@ -175,7 +165,8 @@ impl std::fmt::Debug for Builder {
         formatter
             .debug_struct("Builder")
             .field("config", &self.config)
-            .field("offset", &self.offset)
+            .field("clock", &self.clock)
+            .field("zone", &self.zone)
             .finish_non_exhaustive()
     }
 }
@@ -185,8 +176,8 @@ impl Builder {
         Self {
             config: config.clone(),
             stdout: Box::new(io::stdout()),
-            clock: SystemTime::now,
-            offset: None,
+            clock: Arc::new(SystemClock),
+            zone: None,
         }
     }
 
@@ -197,14 +188,14 @@ impl Builder {
     }
 
     #[must_use]
-    pub fn clock(mut self, clock: fn() -> SystemTime) -> Self {
-        self.clock = clock;
+    pub fn clock(mut self, clock: impl Clock) -> Self {
+        self.clock = Arc::new(clock);
         self
     }
 
     #[must_use]
-    pub const fn offset(mut self, offset: UtcOffset) -> Self {
-        self.offset = Some(offset);
+    pub fn time_zone(mut self, zone: TimeZone) -> Self {
+        self.zone = Some(zone);
         self
     }
 
@@ -222,13 +213,13 @@ impl Builder {
     }
 
     pub fn build(self) -> Result<(Subscriber, Guard), Error> {
-        let offset = match self.offset {
-            Some(offset) => offset,
-            None => zone::local_offset(env::var_os("TZ")).map_err(Error::Zone)?,
+        let zone = match self.zone.as_ref() {
+            Some(zone) => zone.clone(),
+            None => zone::local_zone(env::var_os("TZ").as_deref())?,
         };
         let stamp = Stamp {
-            clock: self.clock,
-            offset,
+            clock: Arc::clone(&self.clock),
+            zone,
             policy: self.config.policy,
         };
         let max = max_level(self.config.level);
@@ -252,7 +243,7 @@ impl Builder {
         let limits = Limits::of(&self.config)?;
         let paths = Paths::of(dir, &self.config.file);
         paths.prepare()?;
-        let lanes = FileLanes::start(self, &paths, limits, stamp)?;
+        let lanes = FileLanes::start(self, &paths, limits, stamp.clone())?;
         let layer = JsonLayer {
             max,
             stamp,
@@ -327,7 +318,7 @@ impl Paths {
         })
     }
 
-    fn plan(&self, limits: Limits, compress: bool, clock: fn() -> SystemTime) -> Plan {
+    fn plan(&self, limits: Limits, compress: bool, clock: Arc<dyn Clock>) -> Plan {
         Plan {
             path: self.file.clone(),
             max_backups: limits.backups,
@@ -338,16 +329,34 @@ impl Paths {
     }
 
     fn announce(&self, layer: &JsonLayer) {
-        let mut fields = Fields::new(layer.stamp.policy);
-        fields.text("path", &self.file.to_string_lossy());
-        fields.text(
-            "archive_dir",
-            &clean(&self.dir.join(ARCHIVE_DIR)).to_string_lossy(),
-        );
-        fields.number("async_stdout", &true);
         if !layer.emits(Level::INFO) {
             return;
         }
+        let policy = layer.stamp.policy;
+        let path_text = self.file.to_string_lossy();
+        let archive_text = clean(&self.dir.join(ARCHIVE_DIR))
+            .to_string_lossy()
+            .into_owned();
+        let (p_val, p_slot) = record::encode_text("path", &path_text, policy);
+        let (a_val, a_slot) = record::encode_text("archive_dir", &archive_text, policy);
+        let (b_val, b_slot) = record::encode_bool("async_stdout", true, policy);
+        let entries = [
+            Entry {
+                name: "path",
+                value: p_val,
+                capture: p_slot,
+            },
+            Entry {
+                name: "archive_dir",
+                value: a_val,
+                capture: a_slot,
+            },
+            Entry {
+                name: "async_stdout",
+                value: b_val,
+                capture: b_slot,
+            },
+        ];
         let time = layer.stamp.text();
         let source = record::source_text(Some(file!()), Some(line!()));
         let header = Header {
@@ -356,7 +365,10 @@ impl Paths {
             source: source.as_deref(),
             msg: STARTUP,
         };
-        layer.emit(&header, &[&fields]);
+        let mut merger = JsonMerger::new(policy, header.capture());
+        merger.insert_entries(&entries);
+        let (obj, capture) = merger.finish();
+        layer.emit(&header, &obj, &capture);
     }
 }
 
@@ -429,7 +441,7 @@ struct FileLanes {
 impl FileLanes {
     fn start(builder: Builder, paths: &Paths, limits: Limits, stamp: Stamp) -> Result<Self, Error> {
         let counters = Arc::new(Counters::default());
-        let plan = paths.plan(limits, builder.config.compress, builder.clock);
+        let plan = paths.plan(limits, builder.config.compress, Arc::clone(&builder.clock));
         let worker = maintenance::spawn(plan).map_err(Error::Spawn)?;
         let file = Arc::new(
             FileQueue::start(FileLane::new(Settings {
@@ -441,8 +453,9 @@ impl FileLanes {
             }))
             .map_err(Error::Spawn)?,
         );
-        let (stdout, stopped) = StdoutLane::start(builder.stdout, Arc::clone(&counters), stamp)
-            .map_err(Error::Spawn)?;
+        let (stdout, stopped) =
+            StdoutLane::start(builder.stdout, Arc::clone(&counters), stamp.clone())
+                .map_err(Error::Spawn)?;
         Ok(Self {
             stdout: Arc::new(stdout),
             stopped,

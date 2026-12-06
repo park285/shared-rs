@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::LoadedProfile;
 use crate::tests::{load_workers, worker};
 
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Deserialize, PartialEq, Eq)]
 struct Sample {
     poll_interval_ms: i64,
     max_attempts: i32,
@@ -15,13 +15,13 @@ struct Sample {
     ignored: i32,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 struct Inner {
     a: i64,
     b: bool,
 }
 
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Deserialize, PartialEq, Eq)]
 struct Node {
     value: i64,
     next: Option<Box<Self>>,
@@ -31,12 +31,12 @@ fn one(settings: &str) -> LoadedProfile {
     load_workers(&[("inbox", worker(true, settings))]).unwrap()
 }
 
-fn decode<T: serde::de::DeserializeOwned + Serialize>(settings: &str) -> Result<T, crate::Error> {
+fn decode<T: serde::de::DeserializeOwned>(settings: &str) -> Result<T, crate::Error> {
     one(settings).decode_settings(|set| set.decode("inbox"))
 }
 
 #[test]
-fn keys_must_match_the_serialized_fields() {
+fn keys_must_match_the_deserialized_fields_without_serialize() {
     let decoded: Sample =
         decode(r#"{"poll_interval_ms":250,"max_attempts":3,"Untagged":true}"#).unwrap();
     assert_eq!(
@@ -94,12 +94,12 @@ fn every_profile_worker_is_decoded_exactly_once() {
     );
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 struct Holder<T> {
     value: T,
 }
 
-fn rejects_null<T: serde::de::DeserializeOwned + Serialize>() -> bool {
+fn rejects_null<T: serde::de::DeserializeOwned>() -> bool {
     decode::<Holder<T>>(r#"{"value":null}"#).is_err()
 }
 
@@ -122,7 +122,7 @@ fn null_requires_an_option_field() {
     assert!(decode::<Holder<Option<i64>>>("{}").is_err());
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 struct Nested {
     inner: Option<Inner>,
     items: Vec<Inner>,
@@ -184,7 +184,7 @@ fn nested_struct_positions_must_be_objects() {
 
 #[test]
 fn intentional_nulls_survive_through_options() {
-    #[derive(Debug, Deserialize, Serialize)]
+    #[derive(Debug, Deserialize)]
     struct Pointers {
         primary_timeout_ms: Option<i64>,
         inner: Option<Node>,
@@ -248,12 +248,18 @@ fn failures_name_the_worker_and_the_problem() {
     ]
     .map(|result| result.unwrap_err().to_string());
     assert_eq!(
-        failures,
+        failures[..3],
         [
             "workercontract: decode missing settings: worker is missing",
             "workercontract: decode alpha settings: worker was already decoded",
             r#"workercontract: worker settings: decoder worker set must match profile; missing ["zeta"]"#,
-            "workercontract: decode alpha settings: settings: missing field `value`",
         ]
     );
+    assert!(failures[3].starts_with("workercontract: decode alpha settings: settings:"));
+    assert!(failures[3].contains("unknown field `a`"));
+    let empty_err = one("{}")
+        .decode_settings(|set| set.decode::<Holder<i64>>("inbox"))
+        .unwrap_err()
+        .to_string();
+    assert!(empty_err.contains("missing field `value`"));
 }

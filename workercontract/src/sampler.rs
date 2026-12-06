@@ -3,13 +3,12 @@ mod tests;
 
 use std::future::Future;
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant};
 
-use gotext::time::unix_milli;
 use serde::Serialize;
 use tokio::time::{MissedTickBehavior, interval, timeout};
 
-use crate::millis;
+use crate::{SampleTime, millis, unix_milli};
 
 pub const QUEUE_SAMPLE_INTERVAL: Duration = Duration::from_secs(15);
 pub const QUEUE_SAMPLE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -46,6 +45,7 @@ enum Observation {
         depth: u64,
         oldest_queued_age_ms: u64,
         last_success_at_epoch_ms: i64,
+        last_success_mono: Instant,
     },
     Unavailable {
         last_success_at_epoch_ms: Option<i64>,
@@ -54,14 +54,15 @@ enum Observation {
 }
 
 impl QueueSnapshot {
-    pub fn current(values: QueueValues, observed_at: SystemTime) -> Self {
+    pub fn current(values: QueueValues, observed_at: SampleTime) -> Self {
         if values.depth == 0 && !values.oldest_queued_age.is_zero() {
             return Self::unavailable(QueueSnapshotErrorCode::Failed, None);
         }
         Self(Observation::Current {
             depth: values.depth,
             oldest_queued_age_ms: millis(values.oldest_queued_age),
-            last_success_at_epoch_ms: unix_milli(observed_at),
+            last_success_at_epoch_ms: unix_milli(observed_at.wall),
+            last_success_mono: observed_at.mono,
         })
     }
 
@@ -118,6 +119,15 @@ impl QueueSnapshot {
             Observation::Unavailable { error_code, .. } => Some(error_code),
         }
     }
+
+    pub(crate) const fn last_success_mono(self) -> Option<Instant> {
+        match self.0 {
+            Observation::Current {
+                last_success_mono, ..
+            } => Some(last_success_mono),
+            Observation::Unavailable { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -141,7 +151,7 @@ impl<S> QueueSampler<S> {
         *self.latest.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub async fn sample<F, E>(&self, now: SystemTime) -> QueueSnapshot
+    pub async fn sample<F, E>(&self, now: SampleTime) -> QueueSnapshot
     where
         S: Fn() -> F + Sync,
         F: Future<Output = Result<QueueValues, E>> + Send,
@@ -170,7 +180,7 @@ impl<S> QueueSampler<S> {
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             ticks.tick().await;
-            self.sample(SystemTime::now()).await;
+            self.sample(SampleTime::now()).await;
         }
     }
 }

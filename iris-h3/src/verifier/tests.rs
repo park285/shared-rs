@@ -8,7 +8,7 @@ use rustls::client::danger::ServerCertVerifier;
 use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
 
 use super::Verifier;
-use crate::{Kind, Roots, parse_roots};
+use crate::{Kind, QuicSettings, TrustAnchors, client_config, parse_trust_anchors};
 
 fn leaf_params(name: &str) -> CertificateParams {
     let mut params = CertificateParams::new(vec![name.to_owned()]).expect("leaf params");
@@ -31,19 +31,23 @@ fn issued(params: &CertificateParams) -> (String, CertificateDer<'static>) {
 
 fn verify(listed: &str, presented: &CertificateDer<'_>, name: &str) -> Result<(), rustls::Error> {
     verify_with(
-        &parse_roots(listed.as_bytes()).expect("roots"),
+        &parse_trust_anchors(listed.as_bytes()).expect("anchors"),
         presented,
         name,
     )
 }
 
 fn verify_with(
-    roots: &Roots,
+    anchors: &TrustAnchors,
     presented: &CertificateDer<'_>,
     name: &str,
 ) -> Result<(), rustls::Error> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let verifier = Verifier::new(roots, provider).expect("verifier");
+    let leaves = match anchors {
+        TrustAnchors::WebPki(_) => Vec::new(),
+        TrustAnchors::PinnedLeaves { leaves, .. } => leaves.clone(),
+    };
+    let verifier = Verifier::new(Arc::clone(anchors.store()), leaves, provider).expect("verifier");
     let name = ServerName::try_from(name.to_owned()).expect("server name");
     verifier
         .verify_server_cert(presented, &[], &name, &[], UnixTime::now())
@@ -106,21 +110,26 @@ fn an_unlisted_leaf_needs_a_listed_issuer() {
 #[test]
 fn a_bare_store_trusts_only_webpki_chains() {
     let (pem, der) = issued(&leaf_params("127.0.0.1"));
-    let store = Arc::clone(&parse_roots(pem.as_bytes()).expect("roots").store);
-    let roots = Roots::from(store);
-    assert_eq!(roots.len(), 1);
+    let store = Arc::clone(
+        parse_trust_anchors(pem.as_bytes())
+            .expect("anchors")
+            .store(),
+    );
+    let anchors = TrustAnchors::from(store);
+    assert_eq!(anchors.len(), 1);
     assert_eq!(
-        rejected(verify_with(&roots, &der, "127.0.0.1").expect_err("leaf only in store")),
+        rejected(verify_with(&anchors, &der, "127.0.0.1").expect_err("leaf only in store")),
         CertificateError::UnknownIssuer
     );
+    assert!(client_config(&anchors, QuicSettings::STACK).is_ok());
 }
 
 #[test]
-fn roots_from_der_trust_a_listed_leaf_like_pem_roots() {
+fn trust_anchors_from_der_trust_a_listed_leaf_like_pem_roots() {
     let (_, der) = issued(&leaf_params("127.0.0.1"));
-    let roots = Roots::from_der(vec![der.clone()]).expect("roots");
-    verify_with(&roots, &der, "127.0.0.1").expect("listed leaf from DER");
-    let empty = Roots::from_der(Vec::new()).map(|roots| roots.len());
+    let anchors = TrustAnchors::from_der(vec![der.clone()]).expect("anchors");
+    verify_with(&anchors, &der, "127.0.0.1").expect("listed leaf from DER");
+    let empty = TrustAnchors::from_der(Vec::new()).map(|anchors| anchors.len());
     assert!(
         matches!(&empty, Err(error) if error.kind() == Kind::Config),
         "{empty:?}"

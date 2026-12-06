@@ -1,13 +1,16 @@
 use std::fs;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
 use tempfile::TempDir;
 
 use crate::profile::load_profile_file;
 use crate::{
-    CapacityPolicy, DurationPolicy, Error, ExecutorProfile, Identity, LoadedProfile, QueueProfile,
+    AttemptTimeout, Error, ExecutorProfile, Identity, LoadedProfile, PositiveDuration,
+    QueueCapacity, QueueMaxAge, QueueProfile, SampleTime, unix_milli,
 };
 
 pub const CHATBOT_WORKERS: [&str; 5] =
@@ -18,6 +21,15 @@ pub const CHATBOT: Identity<'static> = Identity {
     worker_ids: &CHATBOT_WORKERS,
 };
 pub const VALID_HASH: &str = "aecfd614dca04ea45c3ea0f85db5d13d0f8a8b9a7c4f3b88e8a588afda617b02";
+
+fn epoch_time(millis: i64) -> Option<SystemTime> {
+    let offset = Duration::from_millis(millis.unsigned_abs());
+    if millis < 0 {
+        UNIX_EPOCH.checked_sub(offset)
+    } else {
+        UNIX_EPOCH.checked_add(offset)
+    }
+}
 
 pub fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -34,7 +46,18 @@ pub fn valid_profile_text() -> String {
 }
 
 pub fn at(millis: i64) -> SystemTime {
-    crate::epoch_time(millis).expect("representable time")
+    epoch_time(millis).expect("representable time")
+}
+
+pub fn sample_at(millis: i64) -> SampleTime {
+    const BASE_MS: i64 = -1_000_000_000;
+    static BASE_MONO: OnceLock<Instant> = OnceLock::new();
+    let base_mono = *BASE_MONO.get_or_init(Instant::now);
+    assert!(millis >= BASE_MS);
+    SampleTime::new(
+        at(millis),
+        base_mono + Duration::from_millis(millis.abs_diff(BASE_MS)),
+    )
 }
 
 pub fn write_file(dir: &TempDir, name: &str, contents: impl AsRef<[u8]>) -> PathBuf {
@@ -101,23 +124,23 @@ fn valid_fixture_loads_policies_hash_and_summary() {
         ExecutorProfile {
             enabled: true,
             configured_workers: 16,
-            attempt_timeout: DurationPolicy::Fixed(Duration::from_secs(120)),
+            attempt_timeout: AttemptTimeout::Fixed(PositiveDuration::from_millis(120_000).unwrap()),
         }
     );
     assert_eq!(
         workers["webhook_inbox"].queue,
         QueueProfile {
-            capacity: CapacityPolicy::Unbounded,
-            max_age: DurationPolicy::Fixed(Duration::from_secs(600)),
+            capacity: QueueCapacity::Unbounded,
+            max_age: QueueMaxAge::Fixed(PositiveDuration::from_millis(600_000).unwrap()),
         }
     );
     assert_eq!(
         workers["command"].executor.attempt_timeout,
-        DurationPolicy::PerJob
+        AttemptTimeout::PerJob
     );
     assert_eq!(
         workers["command"].queue.capacity,
-        CapacityPolicy::Bounded(100)
+        QueueCapacity::Bounded(NonZeroUsize::new(100).unwrap())
     );
     assert_eq!(
         serde_json::to_value(loaded.identity_summary()).unwrap(),
@@ -130,4 +153,12 @@ fn valid_fixture_loads_policies_hash_and_summary() {
             "workers": ["command", "compaction", "draw", "summary", "webhook_inbox"],
         })
     );
+}
+
+#[test]
+fn unix_milli_handles_positive_and_pre_epoch_floor() {
+    assert_eq!(unix_milli(UNIX_EPOCH), 0);
+    assert_eq!(unix_milli(UNIX_EPOCH + Duration::from_millis(1234)), 1234);
+    assert_eq!(unix_milli(UNIX_EPOCH - Duration::from_millis(1500)), -1500);
+    assert_eq!(unix_milli(UNIX_EPOCH - Duration::from_nanos(1)), -1);
 }

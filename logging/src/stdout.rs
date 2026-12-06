@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use super::json::{self, Dialect};
+use bytes::Bytes;
+
+use super::json;
 use super::record::Capture;
 use super::{Counters, Stamp, lock, summary_line};
 
@@ -16,7 +18,7 @@ pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 const LOST_LINES: &str = "async stdout writer lost lines";
 
 pub struct Queued {
-    pub bytes: Vec<u8>,
+    pub bytes: Bytes,
     pub truncated: bool,
 }
 
@@ -31,7 +33,7 @@ impl std::fmt::Debug for Queued {
 }
 
 impl Queued {
-    pub fn bounded(bytes: Vec<u8>, capture: impl FnOnce() -> Capture) -> Self {
+    pub fn bounded(bytes: Bytes, capture: &Capture) -> Self {
         if bytes.len() <= MAX_LINE_BYTES {
             return Self {
                 bytes,
@@ -39,23 +41,23 @@ impl Queued {
             };
         }
         Self {
-            bytes: truncated_line(bytes.len(), &capture()),
+            bytes: truncated_line(bytes.len(), capture),
             truncated: true,
         }
     }
 }
 
-pub fn truncated_line(original_bytes: usize, capture: &Capture) -> Vec<u8> {
+pub fn truncated_line(original_bytes: usize, capture: &Capture) -> Bytes {
     let mut out = format!("{{\"stdout_truncated\":true,\"stdout_original_bytes\":{original_bytes}")
         .into_bytes();
     for (key, value) in capture.texts() {
         out.extend_from_slice(b",\"");
         out.extend_from_slice(key.as_bytes());
         out.extend_from_slice(b"\":");
-        json::string(&mut out, value, Dialect::Stdout);
+        json::string(&mut out, value);
     }
     out.extend_from_slice(b"}\n");
-    out
+    Bytes::from(out)
 }
 
 #[derive(Debug)]

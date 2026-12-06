@@ -5,10 +5,12 @@ mod tests;
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use envutil::Env;
+use jsonv::RawJson;
 use serde::Serialize;
 
 pub use file::ProfileFileErrorCode;
@@ -25,6 +27,57 @@ pub struct Identity<'a> {
     pub service: &'a str,
     pub role: &'a str,
     pub worker_ids: &'a [&'a str],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("duration must be greater than zero")]
+pub struct ZeroDurationError;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PositiveDuration(Duration);
+
+impl PositiveDuration {
+    pub const fn new(duration: Duration) -> Option<Self> {
+        if duration.is_zero() {
+            None
+        } else {
+            Some(Self(duration))
+        }
+    }
+
+    pub const fn from_millis(ms: u64) -> Option<Self> {
+        if ms == 0 {
+            None
+        } else {
+            Some(Self(Duration::from_millis(ms)))
+        }
+    }
+
+    pub const fn from_nonzero_millis(ms: NonZeroU64) -> Self {
+        Self(Duration::from_millis(ms.get()))
+    }
+
+    pub const fn as_duration(self) -> Duration {
+        self.0
+    }
+
+    pub fn as_millis(self) -> u64 {
+        crate::millis(self.0)
+    }
+}
+
+impl From<PositiveDuration> for Duration {
+    fn from(value: PositiveDuration) -> Self {
+        value.0
+    }
+}
+
+impl TryFrom<Duration> for PositiveDuration {
+    type Error = ZeroDurationError;
+
+    fn try_from(value: Duration) -> Result<Self, Self::Error> {
+        Self::new(value).ok_or(ZeroDurationError)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,13 +98,42 @@ impl DurationMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DurationPolicy {
-    Fixed(Duration),
+pub enum AttemptTimeout {
+    Fixed(PositiveDuration),
+    PerJob,
+}
+
+impl AttemptTimeout {
+    pub const fn mode(self) -> DurationMode {
+        match self {
+            Self::Fixed(_) => DurationMode::Fixed,
+            Self::PerJob => DurationMode::PerJob,
+        }
+    }
+
+    pub const fn fixed(self) -> Option<PositiveDuration> {
+        match self {
+            Self::Fixed(duration) => Some(duration),
+            Self::PerJob => None,
+        }
+    }
+
+    pub const fn fixed_duration(self) -> Option<Duration> {
+        match self {
+            Self::Fixed(duration) => Some(duration.as_duration()),
+            Self::PerJob => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueMaxAge {
+    Fixed(PositiveDuration),
     PerJob,
     None,
 }
 
-impl DurationPolicy {
+impl QueueMaxAge {
     pub const fn mode(self) -> DurationMode {
         match self {
             Self::Fixed(_) => DurationMode::Fixed,
@@ -60,11 +142,17 @@ impl DurationPolicy {
         }
     }
 
-    pub const fn fixed(self) -> Option<Duration> {
-        if let Self::Fixed(duration) = self {
-            Some(duration)
-        } else {
-            None
+    pub const fn fixed(self) -> Option<PositiveDuration> {
+        match self {
+            Self::Fixed(duration) => Some(duration),
+            Self::PerJob | Self::None => None,
+        }
+    }
+
+    pub const fn fixed_duration(self) -> Option<Duration> {
+        match self {
+            Self::Fixed(duration) => Some(duration.as_duration()),
+            Self::PerJob | Self::None => None,
         }
     }
 }
@@ -85,12 +173,12 @@ impl CapacityMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CapacityPolicy {
-    Bounded(usize),
+pub enum QueueCapacity {
+    Bounded(NonZeroUsize),
     Unbounded,
 }
 
-impl CapacityPolicy {
+impl QueueCapacity {
     pub const fn mode(self) -> CapacityMode {
         match self {
             Self::Bounded(_) => CapacityMode::Bounded,
@@ -98,11 +186,17 @@ impl CapacityPolicy {
         }
     }
 
+    pub const fn bound(self) -> Option<NonZeroUsize> {
+        match self {
+            Self::Bounded(items) => Some(items),
+            Self::Unbounded => None,
+        }
+    }
+
     pub const fn items(self) -> Option<usize> {
-        if let Self::Bounded(items) = self {
-            Some(items)
-        } else {
-            None
+        match self {
+            Self::Bounded(items) => Some(items.get()),
+            Self::Unbounded => None,
         }
     }
 }
@@ -111,24 +205,24 @@ impl CapacityPolicy {
 pub struct ExecutorProfile {
     pub enabled: bool,
     pub configured_workers: usize,
-    pub attempt_timeout: DurationPolicy,
+    pub attempt_timeout: AttemptTimeout,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QueueProfile {
-    pub capacity: CapacityPolicy,
-    pub max_age: DurationPolicy,
+    pub capacity: QueueCapacity,
+    pub max_age: QueueMaxAge,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkerProfile {
     pub executor: ExecutorProfile,
     pub queue: QueueProfile,
-    settings: serde_json::Value,
+    settings: RawJson,
 }
 
 impl WorkerProfile {
-    pub(crate) const fn settings(&self) -> &serde_json::Value {
+    pub const fn raw_settings(&self) -> &RawJson {
         &self.settings
     }
 }
@@ -216,14 +310,11 @@ pub fn load_profile_from(identity: Identity<'_>, env: &Env) -> Result<LoadedProf
         .var_os(PROFILE_FILE_ENV)
         .filter(|path| !path.is_empty())
         .ok_or(Error::MissingProfileFile)?;
-    if padded(&path) {
+    if padded(path) {
         return Err(Error::PaddedProfileFile);
     }
     let source = env.var_os(PROFILE_SOURCE_FILE_ENV);
-    if source
-        .as_deref()
-        .is_some_and(|source| source.is_empty() || padded(source))
-    {
+    if source.is_some_and(|source| source.is_empty() || padded(source)) {
         return Err(Error::InvalidProfileSource);
     }
     let mut loaded = load_profile_file(PathBuf::from(path), identity)?;

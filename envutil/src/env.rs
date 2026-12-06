@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::num::IntErrorKind;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use crate::dotenv::{self, DotenvOptions};
-use crate::error::{Cause, Error, ValueKind};
-use crate::secret;
+use crate::error::Error;
+use crate::secret::{self, SecretString};
 
 #[cfg(test)]
 mod tests;
@@ -17,92 +18,106 @@ pub struct Env {
 
 impl fmt::Debug for Env {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut keys: Vec<&OsStr> = self.vars.keys().map(OsString::as_os_str).collect();
+        keys.sort_unstable();
         formatter
             .debug_struct("Env")
-            .field("vars", &self.vars.len())
+            .field("keys", &keys)
             .finish_non_exhaustive()
     }
 }
 
 impl Env {
     pub fn from_process() -> Self {
-        Self::from_vars(std::env::vars_os())
+        Self::from_pairs(std::env::vars_os())
     }
 
-    pub fn from_vars<K, V>(vars: impl IntoIterator<Item = (K, V)>) -> Self
+    pub fn from_pairs<K, V>(pairs: impl IntoIterator<Item = (K, V)>) -> Self
     where
         K: Into<OsString>,
         V: Into<OsString>,
     {
         Self {
-            vars: vars
+            vars: pairs
                 .into_iter()
                 .map(|(key, value)| (key.into(), value.into()))
                 .collect(),
         }
     }
 
-    pub fn load(options: DotenvOptions<'_>) -> Result<Self, Error> {
+    pub fn load(path: Option<&Path>, dotenv: DotenvOptions<'_>) -> Result<Self, Error> {
         let mut env = Self::from_process();
-        dotenv::apply(&mut env, options)?;
+        dotenv::apply(&mut env, path, dotenv)?;
         Ok(env)
     }
 
-    pub fn var_os(&self, key: &str) -> Option<OsString> {
-        self.vars.get(OsStr::new(key)).cloned()
+    pub fn var_os(&self, key: &str) -> Option<&OsStr> {
+        self.vars.get(OsStr::new(key)).map(OsString::as_os_str)
     }
 
-    pub fn get(&self, key: &str) -> Result<Option<String>, Error> {
-        Ok(self.trimmed(key)?.map(str::to_owned))
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.vars
+            .get(OsStr::new(key))
+            .and_then(|value| value.to_str())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
     }
 
-    pub fn int(&self, key: &str) -> Result<Option<i64>, Error> {
-        self.integer(key, ValueKind::Int)
+    pub fn require(&self, key: &str) -> Result<&str, Error> {
+        self.trimmed_utf8(key)?.ok_or_else(|| Error::Missing {
+            key: key.to_owned(),
+        })
     }
 
-    fn integer(&self, key: &str, kind: ValueKind) -> Result<Option<i64>, Error> {
-        let Some(value) = self.trimmed(key)? else {
+    pub fn parse<T: FromStr>(&self, key: &str) -> Result<Option<T>, Error> {
+        let Some(value) = self.trimmed_utf8(key)? else {
             return Ok(None);
         };
-        value
-            .parse()
-            .map(Some)
-            .map_err(|error: std::num::ParseIntError| {
-                let cause = match error.kind() {
-                    IntErrorKind::PosOverflow | IntErrorKind::NegOverflow => Cause::Range,
-                    _ => Cause::Syntax,
-                };
-                Error::Invalid {
-                    kind,
-                    key: key.to_owned(),
-                    cause,
-                }
-            })
+        value.parse::<T>().map(Some).map_err(|_| Error::Parse {
+            key: key.to_owned(),
+            kind: std::any::type_name::<T>(),
+        })
+    }
+
+    pub fn parse_or<T: FromStr>(&self, key: &str, default: T) -> Result<T, Error> {
+        Ok(self.parse(key)?.unwrap_or(default))
     }
 
     pub fn bool(&self, key: &str) -> Result<Option<bool>, Error> {
-        let Some(value) = self.trimmed(key)? else {
+        let Some(value) = self.trimmed_utf8(key)? else {
             return Ok(None);
         };
-        match value.to_lowercase().as_str() {
-            "1" | "true" | "yes" | "y" | "on" => Ok(Some(true)),
-            "0" | "false" | "no" | "n" | "off" => Ok(Some(false)),
-            _ => Err(Error::Invalid {
-                kind: ValueKind::Bool,
+        if matches_any_ignore_ascii_case(value, &["1", "true", "yes", "y", "on"]) {
+            Ok(Some(true))
+        } else if matches_any_ignore_ascii_case(value, &["0", "false", "no", "n", "off"]) {
+            Ok(Some(false))
+        } else {
+            Err(Error::Parse {
                 key: key.to_owned(),
-                cause: Cause::Syntax,
-            }),
+                kind: "bool",
+            })
         }
     }
 
-    pub fn string_or_secret_file(&self, key: &str) -> Result<Option<String>, Error> {
+    pub fn path(&self, key: &str) -> Option<PathBuf> {
+        let raw = self.var_os(key)?;
+        match raw.to_str() {
+            Some(text) => {
+                let trimmed = text.trim();
+                (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+            }
+            None => (!raw.is_empty()).then(|| PathBuf::from(raw)),
+        }
+    }
+
+    pub fn secret(&self, key: &str) -> Result<Option<SecretString>, Error> {
         let file_key = format!("{key}_FILE");
-        match (self.trimmed(key)?, self.trimmed(&file_key)?) {
-            (Some(_), Some(_)) => Err(Error::BothSet {
+        match (self.trimmed_utf8(key)?, self.path(&file_key)) {
+            (Some(_), Some(_)) => Err(Error::Conflict {
                 key: key.to_owned(),
             }),
-            (Some(value), None) => Ok(Some(value.to_owned())),
-            (None, Some(path)) => secret::read(&file_key, path).map(Some),
+            (Some(value), None) => Ok(Some(SecretString::new(value.to_owned()))),
+            (None, Some(path)) => secret::read(&file_key, &path).map(Some),
             (None, None) => Ok(None),
         }
     }
@@ -115,7 +130,7 @@ impl Env {
         self.vars.insert(key.into(), value.into());
     }
 
-    fn trimmed(&self, key: &str) -> Result<Option<&str>, Error> {
+    fn trimmed_utf8(&self, key: &str) -> Result<Option<&str>, Error> {
         let Some(value) = self.vars.get(OsStr::new(key)) else {
             return Ok(None);
         };
@@ -127,4 +142,10 @@ impl Env {
             .trim();
         Ok((!value.is_empty()).then_some(value))
     }
+}
+
+fn matches_any_ignore_ascii_case(value: &str, candidates: &[&str]) -> bool {
+    candidates
+        .iter()
+        .any(|candidate| value.eq_ignore_ascii_case(candidate))
 }

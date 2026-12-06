@@ -12,7 +12,7 @@ use rcgen::{
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 
-use crate::{Client, ClientOptions, QuicSettings, RecvBody, client_config, parse_roots};
+use crate::{Client, ClientOptions, QuicSettings, RecvBody, client_config, parse_trust_anchors};
 
 pub type H3Server = h3::server::Connection<h3_quinn::Connection, Bytes>;
 
@@ -111,8 +111,8 @@ pub fn client(authority: &str, address: SocketAddr) -> Client {
 }
 
 pub fn client_for(roots_pem: &str, address: SocketAddr, server_name: &str) -> Client {
-    let roots = parse_roots(roots_pem.as_bytes()).expect("roots");
-    let config = client_config(&roots, QuicSettings::STACK).expect("client config");
+    let anchors = parse_trust_anchors(roots_pem.as_bytes()).expect("anchors");
+    let config = client_config(&anchors, QuicSettings::STACK).expect("client config");
     Client::new(
         config,
         ClientOptions {

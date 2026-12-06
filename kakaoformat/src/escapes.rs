@@ -33,7 +33,7 @@ fn needs_escape(input: &str, index: usize, ch: char, state: LineState) -> bool {
     if ALWAYS_ESCAPED.contains(ch) || (state.line_blank && LINE_START_ESCAPED.contains(ch)) {
         return true;
     }
-    let next = input.as_bytes().get(index + 1).copied();
+    let next = input.as_bytes().get(index + ch.len_utf8()).copied();
     if ch == '<' {
         return next.is_some_and(|byte| byte != b' ');
     }
@@ -41,14 +41,4 @@ fn needs_escape(input: &str, index: usize, ch: char, state: LineState) -> bool {
         && !state.line_blank
         && state.digits
         && next.is_none_or(|byte| byte == b' ' || byte == b'\t')
-}
-
-pub fn markdown_escaped(input: &[u8], index: usize) -> bool {
-    input[..index]
-        .iter()
-        .rev()
-        .take_while(|&&byte| byte == b'\\')
-        .count()
-        % 2
-        != 0
 }

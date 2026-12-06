@@ -4,15 +4,13 @@ pub mod tests;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use bytes::Bytes;
-use gotext::time::unix_milli;
 use http::header::{CONTENT_TYPE, HeaderValue};
 use http::{Response, StatusCode};
 use serde::Serialize;
 
-use crate::checker::ProfileFileChecker;
+use crate::checker::{ProfileFileChecker, ProfileFileStatus};
 use crate::counters::{Counters, WorkerTotals};
 use crate::diagnostics::{
     DiagnosticsEnvelope, ExecutorDiagnostics, ProfileDiagnostics, QueueDiagnostics,
@@ -24,7 +22,7 @@ use crate::sampler::{
     QueueSnapshotStatus, QueueValues,
 };
 use crate::tracker::ExecutorSnapshot;
-use crate::{CONTRACT_VERSION, Error, RegistrationProblem, epoch_time};
+use crate::{CONTRACT_VERSION, Error, RegistrationProblem, SampleTime, unix_milli};
 
 pub const RUNTIME: &str = "rust";
 
@@ -228,7 +226,7 @@ pub struct Registry {
 }
 
 impl Registry {
-    pub fn diagnostics(&self, observed_at: SystemTime) -> DiagnosticsEnvelope {
+    pub fn diagnostics(&self, observed_at: SampleTime) -> DiagnosticsEnvelope {
         let file = self.checker.status();
         let profile = self.loaded.profile();
         let workers: BTreeMap<String, WorkerDiagnostics> = self
@@ -244,7 +242,7 @@ impl Registry {
             contract_version: CONTRACT_VERSION,
             service: profile.service.clone(),
             role: profile.role.clone(),
-            observed_at_epoch_ms: unix_milli(observed_at),
+            observed_at_epoch_ms: unix_milli(observed_at.wall),
             complete: workers.values().all(|worker| {
                 worker.executor.running_workers.is_some()
                     && worker.queue.snapshot_status == QueueSnapshotStatus::Current
@@ -260,7 +258,7 @@ impl Registry {
         }
     }
 
-    pub fn response(&self, observed_at: SystemTime) -> Result<Response<Bytes>, Error> {
+    pub fn response(&self, observed_at: SampleTime) -> Result<Response<Bytes>, Error> {
         let envelope = self.diagnostics(observed_at);
         let body = serde_json::to_vec(&envelope).map_err(Error::Encode)?;
         let mut response = Response::new(Bytes::from(body));
@@ -273,6 +271,14 @@ impl Registry {
         Ok(response)
     }
 
+    pub(crate) const fn loaded(&self) -> &LoadedProfile {
+        &self.loaded
+    }
+
+    pub(crate) fn file_status(&self) -> ProfileFileStatus {
+        self.checker.status()
+    }
+
     pub(crate) fn workers(&self) -> impl Iterator<Item = (&str, &WorkerProfile, &Registration)> {
         self.loaded
             .profile()
@@ -283,10 +289,10 @@ impl Registry {
     }
 }
 
-fn worker_diagnostics(
+pub fn worker_diagnostics(
     worker: &WorkerProfile,
     registration: &Registration,
-    observed_at: SystemTime,
+    observed_at: SampleTime,
 ) -> WorkerDiagnostics {
     WorkerDiagnostics {
         runtime: RUNTIME,
@@ -317,7 +323,7 @@ fn executor_diagnostics(
 fn queue_diagnostics(
     worker: &WorkerProfile,
     registration: &Registration,
-    observed_at: SystemTime,
+    observed_at: SampleTime,
 ) -> QueueDiagnostics {
     let snapshot = registration.queue.as_ref().map_or_else(
         || QueueSnapshot::current(QueueValues::default(), observed_at),
@@ -344,12 +350,11 @@ fn queue_diagnostics(
     }
 }
 
-fn stale(snapshot: QueueSnapshot, observed_at: SystemTime) -> bool {
+fn stale(snapshot: QueueSnapshot, observed_at: SampleTime) -> bool {
     let limit = QUEUE_SAMPLE_INTERVAL * 2 + QUEUE_SAMPLE_TIMEOUT;
     snapshot.status() == QueueSnapshotStatus::Current
         && snapshot
-            .last_success_at_epoch_ms()
-            .and_then(epoch_time)
-            .and_then(|success| observed_at.duration_since(success).ok())
+            .last_success_mono()
+            .and_then(|success| observed_at.mono.checked_duration_since(success))
             .is_some_and(|age| age > limit)
 }

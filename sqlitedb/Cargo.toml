@@ -1,6 +1,6 @@
 [package]
 name = "iris-shared-sqlitedb"
-version = "0.1.2"
+version = "0.2.0"
 description = "Hardened SQLite WAL connection, migration, and transaction helpers for iris-stack"
 edition.workspace = true
 rust-version.workspace = true
@@ -17,9 +17,9 @@ path = "src/lib.rs"
 
 [dependencies]
 aws-lc-rs.workspace = true
-gotext.workspace = true
 rusqlite = { workspace = true, features = ["hooks"] }
 rustix.workspace = true
+thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing.workspace = true
 
