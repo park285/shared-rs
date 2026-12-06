@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod tests;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Write};
@@ -441,7 +442,7 @@ fn total_samples(families: &mut Families, labels: &Labels, diagnostics: &WorkerD
 pub fn write_prometheus(writer: &mut impl Write, families: &[MetricFamily]) -> io::Result<()> {
     for family in families {
         write!(writer, "# HELP {} ", family.name)?;
-        write_escaped(writer, family.help, false)?;
+        writer.write_all(escape_help(family.help).as_bytes())?;
         writeln!(writer, "\n# TYPE {} {}", family.name, family.kind.as_str())?;
         for sample in &family.samples {
             writer.write_all(family.name.as_bytes())?;
@@ -456,7 +457,7 @@ fn write_labels(writer: &mut impl Write, labels: &Labels) -> io::Result<()> {
     let mut separator = '{';
     for (name, value) in labels {
         write!(writer, "{separator}{name}=\"")?;
-        write_escaped(writer, value, true)?;
+        writer.write_all(escape_label_value(value).as_bytes())?;
         writer.write_all(b"\"")?;
         separator = ',';
     }
@@ -467,17 +468,28 @@ fn write_labels(writer: &mut impl Write, labels: &Labels) -> io::Result<()> {
     }
 }
 
-fn write_escaped(writer: &mut impl Write, text: &str, quote: bool) -> io::Result<()> {
-    let mut rest = text;
-    while let Some(index) = rest.find(|ch| ch == '\\' || ch == '\n' || (quote && ch == '"')) {
-        writer.write_all(&rest.as_bytes()[..index])?;
-        let escaped: &[u8] = match rest.as_bytes()[index] {
-            b'\\' => b"\\\\",
-            b'\n' => b"\\n",
-            _ => b"\\\"",
-        };
-        writer.write_all(escaped)?;
-        rest = &rest[index + 1..];
+pub fn escape_help(text: &str) -> Cow<'_, str> {
+    escape(text, false)
+}
+
+pub fn escape_label_value(text: &str) -> Cow<'_, str> {
+    escape(text, true)
+}
+
+fn escape(text: &str, quote: bool) -> Cow<'_, str> {
+    let special = |ch: char| ch == '\\' || ch == '\n' || (quote && ch == '"');
+    let Some(first) = text.find(special) else {
+        return Cow::Borrowed(text);
+    };
+    let mut escaped = String::with_capacity(text.len() + 8);
+    escaped.push_str(&text[..first]);
+    for ch in text[first..].chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '\n' => escaped.push_str("\\n"),
+            '"' if quote => escaped.push_str("\\\""),
+            other => escaped.push(other),
+        }
     }
-    writer.write_all(rest.as_bytes())
+    Cow::Owned(escaped)
 }

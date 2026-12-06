@@ -60,10 +60,6 @@ impl Env {
         self.integer(key, ValueKind::Int)
     }
 
-    pub fn int64(&self, key: &str) -> Result<Option<i64>, Error> {
-        self.integer(key, ValueKind::Int64)
-    }
-
     fn integer(&self, key: &str, kind: ValueKind) -> Result<Option<i64>, Error> {
         let Some(value) = self.trimmed(key)? else {
             return Ok(None);

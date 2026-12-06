@@ -85,10 +85,8 @@ fn component(text: &str) -> Option<(u64, &str)> {
     }
     let (whole, rest) = leading_int(text)?;
     let has_whole = rest.len() != text.len();
-    let (fraction, scale, has_fraction, rest) = rest
-        .strip_prefix('.')
-        .map_or((0, 1.0, false, rest), leading_fraction);
-    if !has_whole && !has_fraction {
+    let (fraction, rest) = rest.strip_prefix('.').map_or(("", rest), leading_digits);
+    if !has_whole && fraction.is_empty() {
         return None;
     }
     let unit_end = rest
@@ -100,7 +98,7 @@ fn component(text: &str) -> Option<(u64, &str)> {
         return None;
     }
     let value = (whole * unit)
-        .checked_add(fraction_nanos(fraction, unit, scale))
+        .checked_add(fraction_nanos(fraction, unit))
         .filter(|value| *value <= LIMIT)?;
     Some((value, rest))
 }
@@ -117,34 +115,12 @@ fn leading_int(text: &str) -> Option<(u64, &str)> {
     Some((value, &text[digits..]))
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    clippy::cast_sign_loss,
-    reason = "Go time.ParseDuration은 소수 부분을 float64로 계산해 나노초 미만을 버린다: 같은 반올림과 버림을 따라야 나노초 값이 같다"
-)]
-fn fraction_nanos(fraction: u64, unit: u64, scale: f64) -> u64 {
-    if fraction == 0 {
-        return 0;
-    }
-    (fraction as f64 * (unit as f64 / scale)) as u64
+fn fraction_nanos(digits: &str, unit: u64) -> u64 {
+    digits.bytes().rev().fold(0, |carry, digit| {
+        (u64::from(digit - b'0') * unit + carry) / 10
+    })
 }
 
-fn leading_fraction(text: &str) -> (u64, f64, bool, &str) {
-    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
-    let (mut value, mut scale, mut overflow) = (0_u64, 1.0_f64, false);
-    for byte in text[..digits].bytes() {
-        if overflow || value > (LIMIT - 1) / 10 {
-            overflow = true;
-            continue;
-        }
-        let next = value * 10 + u64::from(byte - b'0');
-        if next > LIMIT {
-            overflow = true;
-            continue;
-        }
-        value = next;
-        scale *= 10.0;
-    }
-    (value, scale, digits > 0, &text[digits..])
+fn leading_digits(text: &str) -> (&str, &str) {
+    text.split_at(text.bytes().take_while(u8::is_ascii_digit).count())
 }

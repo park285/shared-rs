@@ -33,22 +33,14 @@ pub enum WriteError<E> {
     CommitUnknown(rusqlite::Error),
 }
 
-impl<E: fmt::Display> fmt::Display for WriteError<E> {
+impl<E> fmt::Display for WriteError<E> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NotStarted(error) => write!(formatter, "{error}"),
-            Self::Aborted(error) => write!(formatter, "sqlitedb: write rolled back: {error}"),
-            Self::Expired => {
-                formatter.write_str("sqlitedb: write rolled back: deadline passed before commit")
-            }
-            Self::RolledBack(error) => write!(formatter, "sqlitedb: write rolled back: {error}"),
-            Self::CommitUnknown(error) => {
-                write!(
-                    formatter,
-                    "sqlitedb: commit failed, outcome unknown: {error}"
-                )
-            }
-        }
+        formatter.write_str(match self {
+            Self::NotStarted(_) => "sqlitedb: write not started",
+            Self::Aborted(_) | Self::RolledBack(_) => "sqlitedb: write rolled back",
+            Self::Expired => "sqlitedb: write rolled back: deadline passed before commit",
+            Self::CommitUnknown(_) => "sqlitedb: commit failed, outcome unknown",
+        })
     }
 }
 

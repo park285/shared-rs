@@ -93,10 +93,17 @@ fn a_missing_file_is_not_readable() {
     assert_eq!(
         read(missing.to_str().expect("path")),
         Err(
-            r#"envutil: secret file: TOKEN_FILE path "/nonexistent/secret" is not readable: No such file or directory (os error 2)"#
+            r#"envutil: secret file: TOKEN_FILE path "/nonexistent/secret" is not readable"#
                 .to_owned()
         )
     );
+    let error = Env::from_vars([("TOKEN_FILE", "/nonexistent/secret")])
+        .string_or_secret_file("TOKEN")
+        .expect_err("missing");
+    let io = std::error::Error::source(&error)
+        .and_then(|source| source.downcast_ref::<std::io::Error>())
+        .map(std::io::Error::kind);
+    assert_eq!(io, Some(std::io::ErrorKind::NotFound));
 }
 
 #[test]

@@ -14,7 +14,7 @@ pub const BLOCKED_TOO_LARGE: &str = "***BLOCKED:value_too_large***";
 pub const BLOCKED_UNSUPPORTED: &str = "***BLOCKED:unsupported_type***";
 pub const BLOCKED_RESOLUTION: &str = "***BLOCKED:resolution_failed***";
 const ERROR_CHAIN_LIMIT: usize = 32;
-const MESSAGE: &str = "message";
+pub const MESSAGE: &str = "message";
 pub const CORRELATION_KEYS: [&str; 7] = [
     "time",
     "level",
@@ -82,6 +82,10 @@ pub struct Fields {
     groups: Vec<String>,
     bare: bool,
     pub policy: Policy,
+}
+
+pub fn grouped(key: &str) -> bool {
+    key.contains('.') && !key.split('.').any(str::is_empty)
 }
 
 pub fn group_path(key: &str) -> Vec<&str> {
@@ -198,25 +202,22 @@ impl Fields {
     }
 
     pub fn formatted(&mut self, key: &str, value: &dyn fmt::Debug) {
+        self.rendered(key, |text| write!(text, "{value:?}"));
+    }
+
+    pub fn error(&mut self, key: &str, error: &(dyn Error + 'static)) {
+        self.rendered(key, |text| chain(text, error));
+    }
+
+    fn rendered(&mut self, key: &str, render: impl FnOnce(&mut Bounded) -> fmt::Result) {
         let class = KeyClass::of(key, self.policy);
         if class == KeyClass::Masked {
             self.put_text(key, REDACTED);
             return;
         }
-        match bounded(|text| write!(text, "{value:?}")) {
+        match bounded(render) {
             Ok(text) if class.hides_rendered(&text) => self.put_text(key, REDACTED),
             Ok(text) => self.put_text(key, &redact_rendered(&text, self.policy)),
-            Err(blocked) => self.put_text(key, blocked),
-        }
-    }
-
-    pub fn error(&mut self, key: &str, error: &(dyn Error + 'static)) {
-        if KeyClass::of(key, self.policy) == KeyClass::Masked {
-            self.put_text(key, REDACTED);
-            return;
-        }
-        match bounded(|text| chain(text, error)) {
-            Ok(text) => self.put_text(key, &redact_diagnostic(&text)),
             Err(blocked) => self.put_text(key, blocked),
         }
     }

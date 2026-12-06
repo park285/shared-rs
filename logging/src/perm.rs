@@ -48,21 +48,6 @@ impl std::fmt::Display for PermError {
     }
 }
 
-impl PermError {
-    pub fn describe(&self, path: &Path) -> String {
-        let path = path.display();
-        match self {
-            Self::Symlink => format!("log path is a symlink: {path}"),
-            Self::NotDirectory => format!("log dir path is not directory: {path}"),
-            Self::Directory => format!("log path is directory: {path}"),
-            Self::NotRegular => format!("log path is not a regular file: {path}"),
-            Self::Changed => format!("log path changed during permission update: {path}"),
-            Self::Mode { got, want } => format!("log path {path}: mode {got:o}, want {want:o}"),
-            Self::Io(action, error) => format!("{action}: {error}"),
-        }
-    }
-}
-
 impl std::error::Error for PermError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {

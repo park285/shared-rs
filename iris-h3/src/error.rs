@@ -18,7 +18,7 @@ pub type Source = Box<dyn std::error::Error + Send + Sync>;
 #[derive(Debug)]
 pub struct Error {
     kind: Kind,
-    message: String,
+    context: Option<String>,
     source: Option<Source>,
 }
 
@@ -26,26 +26,24 @@ impl Error {
     pub(crate) fn new(kind: Kind, message: impl fmt::Display) -> Self {
         Self {
             kind,
-            message: message.to_string(),
+            context: Some(message.to_string()),
             source: None,
         }
     }
 
     pub(crate) fn wrapped(kind: Kind, source: impl Into<Source>) -> Self {
-        let source = source.into();
         Self {
             kind,
-            message: source.to_string(),
-            source: Some(source),
+            context: None,
+            source: Some(source.into()),
         }
     }
 
     pub(crate) fn caused(kind: Kind, context: &str, source: impl Into<Source>) -> Self {
-        let source = source.into();
         Self {
             kind,
-            message: format!("{context}: {source}"),
-            source: Some(source),
+            context: Some(context.to_owned()),
+            source: Some(source.into()),
         }
     }
 
@@ -56,7 +54,17 @@ impl Error {
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
+        f.write_str(self.context.as_deref().unwrap_or(match self.kind {
+            Kind::Config => "invalid h3 configuration",
+            Kind::Resolve => "resolve h3 address",
+            Kind::Unusable => "unusable h3 address",
+            Kind::Denied => "h3 dial denied",
+            Kind::TimedOut => "h3 timed out",
+            Kind::Protocol => "h3 protocol violation",
+            Kind::Unprocessed => "h3 request not processed",
+            Kind::Failed => "h3 request failed",
+            Kind::Closed => "h3 client closed",
+        }))
     }
 }
 

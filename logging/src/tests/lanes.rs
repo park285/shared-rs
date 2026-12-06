@@ -90,7 +90,7 @@ fn blank_file_names_name_the_log_dir_and_are_rejected() {
     assert!(
         error
             .to_string()
-            .starts_with("logging: enable file logging with stdout: prepare log file failed: "),
+            .starts_with("logging: enable file logging with stdout: prepare log file "),
         "{error}"
     );
     let cause = std::error::Error::source(&error).and_then(|source| source.downcast_ref());
@@ -258,6 +258,30 @@ fn errors_render_their_source_chain_and_are_redacted() {
     drop(guard);
     let line = file_lines(&path).swap_remove(1);
     assert!(line.ends_with(",\"msg\":\"\",\"error\":\"request failed: dial https://***REDACTED***@h/ token=***REDACTED***\",\"shown\":\"request failed\"}\n"), "{line}");
+}
+
+#[test]
+fn error_fields_are_masked_like_formatted_fields() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (subscriber, guard) = start(&config(dir.path()), &Sink::default());
+    let error = Failure(
+        "lookup failed",
+        Some(Box::new(Failure("room=lobby chat_id=7 key=abc", None))),
+    );
+    let rendered = "lookup failed: room=lobby chat_id=7 key=abc";
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::error!(error = &error as &(dyn std::error::Error + 'static), shown = %rendered);
+    });
+    let path = guard.path().expect("file lane").to_path_buf();
+    drop(guard);
+    let line = file_lines(&path).swap_remove(1);
+    let field = |name: &str| {
+        let start = line.find(&format!("\"{name}\":\"")).expect(name) + name.len() + 4;
+        let end = start + line[start..].find('"').expect("closing quote");
+        line[start..end].to_owned()
+    };
+    assert_eq!(field("error"), field("shown"), "{line}");
+    assert!(!field("error").contains("lobby"), "{line}");
 }
 
 struct Gate {

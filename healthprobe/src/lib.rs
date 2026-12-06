@@ -33,7 +33,7 @@ fn run_with(args: &[String], env: &Env, stdout: &mut dyn Write, stderr: &mut dyn
     };
     let settings = match Settings::from_env(env) {
         Ok(settings) => Arc::new(settings),
-        Err(error) => return cli::report(Err(Failure::failed(error.to_string())), stdout, stderr),
+        Err(error) => return cli::report(Err(Failure::failed(render(&error))), stdout, stderr),
     };
     let deadline = Instant::now() + CLI_TIMEOUT;
     let opened = Arc::clone(&settings);
@@ -42,7 +42,7 @@ fn run_with(args: &[String], env: &Env, stdout: &mut dyn Write, stderr: &mut dyn
         async move {
             probe::fetch(&target, key.as_ref(), &settings, deadline)
                 .await
-                .map_err(|error| format!("fetch URL: {error}"))
+                .map_err(|error| format!("fetch URL: {}", render(&error)))
         }
     };
     let outcome = runtime.block_on(async {
@@ -52,4 +52,15 @@ fn run_with(args: &[String], env: &Env, stdout: &mut dyn Write, stderr: &mut dyn
     });
     runtime.shutdown_background();
     cli::report(outcome, stdout, stderr)
+}
+
+fn render(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
 }

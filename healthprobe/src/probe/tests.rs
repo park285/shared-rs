@@ -120,10 +120,11 @@ async fn non_success_statuses_fail_and_redirects_are_not_followed() {
     for (status, code) in [("500 Internal Server Error", 500), ("302 Found", 302)] {
         let (base, _server) = serve_once(response(status, b"boom")).await;
         let target = format!("{base}/ready");
-        let error = fetch(&target, None, &plain(), soon())
-            .await
-            .expect_err("non-2xx")
-            .to_string();
+        let error = crate::render(
+            &fetch(&target, None, &plain(), soon())
+                .await
+                .expect_err("non-2xx"),
+        );
         assert_eq!(error, format!("{target} status: {code}"));
     }
 }
@@ -137,10 +138,11 @@ async fn bodies_are_capped_at_64_kib() {
         .expect("at limit");
     assert_eq!(body.len(), limit);
     let (base, _server) = serve_once(response("200 OK", &vec![b'a'; limit + 1])).await;
-    let error = fetch(&base, None, &plain(), soon())
-        .await
-        .expect_err("over limit")
-        .to_string();
+    let error = crate::render(
+        &fetch(&base, None, &plain(), soon())
+            .await
+            .expect_err("over limit"),
+    );
     assert_eq!(
         error,
         format!("read body {base}: healthprobe: response body exceeds limit")
@@ -152,10 +154,11 @@ async fn errors_name_the_target_without_its_userinfo() {
     let (base, _server) = serve_once(response("500 Internal Server Error", b"boom")).await;
     let shown = format!("{base}/ready");
     let target = shown.replacen("http://", "http://user:secret@", 1);
-    let error = fetch(&target, None, &plain(), soon())
-        .await
-        .expect_err("non-2xx")
-        .to_string();
+    let error = crate::render(
+        &fetch(&target, None, &plain(), soon())
+            .await
+            .expect_err("non-2xx"),
+    );
     assert_eq!(error, format!("{shown} status: 500"));
 }
 
@@ -206,10 +209,11 @@ async fn a_large_error_body_still_reports_the_status() {
     let limit = usize::try_from(BODY_LIMIT).expect("limit");
     let reply = response("500 Internal Server Error", &vec![b'a'; limit + 1]);
     let (base, _server) = serve_once(reply).await;
-    let error = fetch(&base, None, &plain(), soon())
-        .await
-        .expect_err("non-2xx")
-        .to_string();
+    let error = crate::render(
+        &fetch(&base, None, &plain(), soon())
+            .await
+            .expect_err("non-2xx"),
+    );
     assert_eq!(error, format!("{base} status: 500"));
 }
 
@@ -242,7 +246,6 @@ async fn a_refused_connection_keeps_its_io_error_as_the_source() {
         .await
         .expect_err("refused");
     let io = std::error::Error::source(&error)
-        .and_then(std::error::Error::source)
         .and_then(|source| source.downcast_ref::<std::io::Error>())
         .map(std::io::Error::kind);
     assert_eq!(io, Some(std::io::ErrorKind::ConnectionRefused));
@@ -256,10 +259,7 @@ async fn invalid_urls_are_rejected_before_any_request() {
         "http:///ready",
         "/ready",
     ] {
-        let error = fetch(raw, None, &plain(), soon())
-            .await
-            .expect_err(raw)
-            .to_string();
+        let error = crate::render(&fetch(raw, None, &plain(), soon()).await.expect_err(raw));
         assert!(error.starts_with("validate url: "), "{raw}: {error}");
     }
 }
@@ -271,10 +271,11 @@ async fn the_deadline_bounds_a_silent_server() {
         .expect("listen");
     let target = format!("http://{}/ready", listener.local_addr().expect("address"));
     let deadline = Instant::now() + Duration::from_millis(200);
-    let error = fetch(&target, None, &plain(), deadline)
-        .await
-        .expect_err("silent server")
-        .to_string();
+    let error = crate::render(
+        &fetch(&target, None, &plain(), deadline)
+            .await
+            .expect_err("silent server"),
+    );
     assert_eq!(error, format!("request {target}: deadline exceeded"));
     drop(listener);
 }
@@ -282,10 +283,11 @@ async fn the_deadline_bounds_a_silent_server() {
 #[tokio::test]
 async fn https_needs_a_ca_file_and_no_client_identity() {
     let target = "https://127.0.0.1:1/ready";
-    let missing = fetch(target, None, &plain(), soon())
-        .await
-        .expect_err("no CA")
-        .to_string();
+    let missing = crate::render(
+        &fetch(target, None, &plain(), soon())
+            .await
+            .expect_err("no CA"),
+    );
     assert_eq!(
         missing,
         "client: healthprobe: HEALTHCHECK_CA_CERT_FILE is required for https"
@@ -295,10 +297,11 @@ async fn https_needs_a_ca_file_and_no_client_identity() {
         "/nonexistent/ca.pem",
     )]))
     .expect("settings");
-    let error = fetch(target, None, &absent, soon())
-        .await
-        .expect_err("absent CA")
-        .to_string();
+    let error = crate::render(
+        &fetch(target, None, &absent, soon())
+            .await
+            .expect_err("absent CA"),
+    );
     assert!(
         error.starts_with("client: read H3 CA cert file: "),
         "{error}"
@@ -308,10 +311,11 @@ async fn https_needs_a_ca_file_and_no_client_identity() {
         "client.key",
     )]))
     .expect("settings");
-    let error = fetch(target, None, &identity, soon())
-        .await
-        .expect_err("mTLS")
-        .to_string();
+    let error = crate::render(
+        &fetch(target, None, &identity, soon())
+            .await
+            .expect_err("mTLS"),
+    );
     assert!(error.ends_with("are not supported"), "{error}");
 }
 
@@ -391,10 +395,11 @@ async fn https_trusts_the_certificate_named_by_the_ca_file_under_a_server_name()
         .await
         .expect("h3 health");
     assert_eq!(body, Bytes::from_static(b"ready"));
-    let error = fetch(&target, None, &settings, soon())
-        .await
-        .expect_err("no API key")
-        .to_string();
+    let error = crate::render(
+        &fetch(&target, None, &settings, soon())
+            .await
+            .expect_err("no API key"),
+    );
     assert_eq!(error, format!("{target} status: 401"));
     let _ = server.stop.send(());
     assert_eq!(server.serving.await.expect("serve"), Drained::Complete);

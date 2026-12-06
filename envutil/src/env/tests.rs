@@ -34,15 +34,6 @@ fn integers_follow_go_atoi_and_hide_the_value() {
             Ok(None),
         ]
     );
-    let wide = ["A", "D", "E"].map(|key| shown(env.int64(key)));
-    assert_eq!(
-        wide,
-        [
-            Ok(Some(42)),
-            Err("envutil: invalid int64 env D (invalid syntax)".to_owned()),
-            Err("envutil: invalid int64 env E (value out of range)".to_owned()),
-        ]
-    );
 }
 
 #[test]

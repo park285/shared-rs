@@ -105,12 +105,18 @@ fn an_unreadable_directory_fails_the_stat() {
         enable_key: None,
         path_key: Some(PATH_KEY),
     };
-    let outcome = apply(&mut env, options).map_err(|error| error.to_string());
+    let outcome = apply(&mut env, options).map_err(|error| {
+        let io = std::error::Error::source(&error)
+            .and_then(|source| source.downcast_ref::<std::io::Error>())
+            .map(std::io::Error::kind);
+        (error.to_string(), io)
+    });
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).expect("chmod");
     assert_eq!(
         outcome,
-        Err(format!(
-            "envutil: stat dotenv file failed path={path}: Permission denied (os error 13)"
+        Err((
+            format!("envutil: stat dotenv file failed path={path}"),
+            Some(std::io::ErrorKind::PermissionDenied)
         ))
     );
 }
@@ -172,7 +178,7 @@ fn unusable_content_is_refused() {
     assert_eq!(
         refused,
         [
-            Some("envutil: set env A from PATH: invalid argument".to_owned()),
+            Some("envutil: dotenv entry A contains a NUL byte path=PATH".to_owned()),
             Some("envutil: dotenv file is not valid UTF-8 path=PATH".to_owned()),
         ]
     );

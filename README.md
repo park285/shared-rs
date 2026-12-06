@@ -6,6 +6,13 @@ iris-stack Rust 서비스가 함께 쓰는 범용 크레이트 모음입니다. 
 
 소비자는 이 저장소의 크레이트를 Git 의존으로 가져옵니다. Cargo는 Git 출처를 URL과 ref 표기로 구분하므로, 한 소비자 그래프 안의 모든 shared-rs 크레이트(`iris-client`가 가져오는 것 포함)는 글자까지 같은 ref를 가리켜야 같은 크레이트가 두 벌 들어오지 않습니다.
 
+## 오류 표시 규칙
+
+모든 크레이트의 오류는 `Display`에 자기 층의 문맥만 쓰고 원인은 `source()`로 잇습니다. `iris_h3` 오류가 원인만 감쌀 때는 종류 이름(`h3 request failed`,
+`invalid h3 configuration` 등)을 표시합니다. 한 줄로 남기려면 `source()` 사슬을 `: `로 이어 씁니다. `logging`은 tracing 필드에
+`&dyn Error`로 넘긴 오류를 이렇게 이어 쓰므로, 오류는 `error = %error`가 아니라 `error = &error as &dyn std::error::Error`로 남깁니다.
+`sqlitedb::Error::Joined`는 모아 둔 오류마다 사슬 전체를 `; `로 이어 표시하고 `source()`는 없습니다.
+
 ## 빌드와 검사
 
 ```sh
@@ -64,16 +71,15 @@ Go 구현과 다른 점은 다음과 같습니다.
 | Go | Rust |
 |---|---|
 | `time.Duration.String`(음수 아닌 값) | `gotext::duration::format(Duration)` |
-| `time.ParseDuration` | `gotext::duration::parse(&str) -> Option<i64>`(나노초) |
+| `time.ParseDuration` | `gotext::duration::parse(&str) -> Option<i64>`(나노초, 소수 부분은 정확히 버림) |
 | `strconv.FormatFloat(f, 'g', -1, 64)` | `gotext::float::format_g`(`NaN`·`+Inf`·`-Inf` 포함) |
 | `encoding/json`의 float64 표기 | `gotext::float::format_json`(유한하지 않으면 `None`) |
 | `time.Time.UnixMilli` | `gotext::time::unix_milli(SystemTime) -> i64`(epoch 이전은 Go처럼 내림) |
 
-`gotext/testdata/go-oracle.tsv`는 Go 1.27.4가 만든 기록 16,233건(실수 g·JSON 표기 각 약 4천, Duration 표기 2천, 파싱 6천)이고, 시험이 모든 기록의 일치를 확인합니다.
-파싱 기록 중 3천 건은 소수 10자리 이상 입력이며, 그 절반은 정확한 정수 계산과 Go 결과가 1 ns 다른 값입니다. `ParseDuration`은 소수 부분을 Go처럼 float64로 계산해 같은 값을 냅니다.
-소수 부분이 2^63 근처에서 넘치는 경계 입력 15건도 있습니다. Go `leadingFraction`처럼 누적값이 `1<<63`을 넘을 때부터 남은 자릿수를 버립니다.
+`gotext/testdata/go-oracle.tsv`는 Go 1.27.4가 만든 기록 14,732건(실수 g·JSON 표기 각 약 4천, Duration 표기 2천, 파싱 4.6천)이고, 시험이 모든 기록의 일치를 확인합니다.
+`ParseDuration`은 소수 부분을 모든 자릿수의 정수 계산으로 구해 나노초 미만을 버립니다. Go는 float64로 계산해 소수 10자리 이상 입력 일부에서 1 ns 작은 값을 내므로, 그런 기록 1,501건은 Go 기록에서 뺐습니다.
 최단 자릿수는 Rust의 최단 표기와 같은 자릿수로 정확히 반올림한 표기 중 원래 값으로 돌아오는 쪽을 골라, Go처럼 동률이면 짝수 자릿수가 됩니다.
-기록과 별도로 무작위 52만 건(실수 20만 건씩, Duration 표기 10만, 파싱 2.4만)을 Go와 대조해 불일치가 없었습니다.
+기록과 별도로 무작위 50만 건(실수 20만 건씩, Duration 표기 10만)을 Go와 대조해 불일치가 없었습니다.
 
 ## jsonv
 
@@ -208,7 +214,7 @@ Go 구현과 다른 점은 다음과 같습니다. 같은 인자·환경 21가�
 | `WritePrometheus`, `ShapeProblems`, `Counters`, `ExecutorTracker` | `write_prometheus`, `shape_problems`, `Counters`, `ExecutorTracker`. `start_workers`·`begin_attempt`는 drop될 때 스스로 해제되는 `Workers`·`Attempt`를 돌려주므로, 취소·패닉으로 끝난 작업도 실행 중 수에 남지 않습니다 |
 
 `workercontract::Error`는 환경 변수, 프로필 파일, 프로필 내용, 설정 해석(`SettingsProblem`), 등록(`RegistrationProblem`), 봉인, 진단 인코딩 단계별
-variant로 나뉩니다. 표시 문구는 Go와 같고, 진단 인코딩 실패는 `source()`로 `serde_json::Error`를 돌려줍니다.
+variant로 나뉩니다. 진단 인코딩 실패는 `encode diagnostics`만 표시하고 원인 `serde_json::Error`는 `source()`로 돌려줍니다.
 
 `ProfileFileChecker::run`과 `QueueSampler::run`은 끝나지 않는 반복이므로 호출자가 작업으로 띄우고 종료할 때 멈춥니다.
 
@@ -307,17 +313,17 @@ Go `ErrResponseBodyTooLarge`의 `response body` 대신 `httputil: body exceeds l
 ## logging
 
 `logging/`은 hololive-bot과 chat-bot-go-kakao에 따로 있던 tracing 로거를 합친 크레이트입니다. Go `log/slog` JSON 핸들러와 같은 줄을 쓰고, 비밀 값을 가리며, 파일 회전·보관·압축을 합니다.
-서비스마다 다른 점은 `Policy`로 받습니다. `privacy_keys`는 값을 가릴 필드 이름(정규화한 이름)이고, `dotted_groups`는 `a.b` 같은 필드 이름을 Go `slog.Group`처럼 `{"a":{"b":…}}`로 쓸지 정합니다. 한 span의 필드는 Go `With(slog.Group(…))`처럼 같은 그룹끼리 한 객체로 모으고, span과 event에 같은 그룹이 따로 있으면 Go처럼 각각 씁니다.
+서비스마다 다른 점은 `Policy`로 받습니다. `privacy_keys`는 값을 가릴 필드 이름(정규화한 이름)이고, `dotted_groups`는 `a.b` 같은 필드 이름을 Go `slog.Group`처럼 `{"a":{"b":…}}`로 쓸지 정합니다. 한 span이나 한 event의 필드는 Go `With(slog.Group(…))`처럼 같은 그룹끼리 한 객체로 모아, 같은 그룹의 필드 사이에 다른 필드가 끼어도 키가 두 번 나오지 않습니다. span과 event에 같은 그룹이 따로 있으면 Go처럼 각각 씁니다.
 
 | 항목 | 동작 |
 |---|---|
 | `Config { level, dir, file, max_size_mb, max_backups, max_age_days, compress, policy }` | `dir`이 `None`이면 stdout에만 동기로 씁니다. 값이 있으면 파일 레인과 stdout 레인을 함께 씁니다. 회전 한도가 0이면 `Error::InvalidConfig`입니다. |
-| `install(&Config)`, `Builder::new(&Config)` | 전역 subscriber를 설치하거나(`install`) subscriber와 `Guard`를 돌려줍니다(`build`). 오류 문구는 Go `logging.go`처럼 원인을 이어 붙인 한 줄이고, `source()`는 그 원인을 돌려줍니다. |
+| `install(&Config)`, `Builder::new(&Config)` | 전역 subscriber를 설치하거나(`install`) subscriber와 `Guard`를 돌려줍니다(`build`). 오류 문구는 실패한 단계와 경로만 담고(`prepare log file PATH` 등) 원인(`PermError`, `io::Error`)은 `source()`로 돌려줍니다. |
 | 파일 레인 | 전용 스레드가 씁니다. 대기열은 256줄이고, 가득 차면 로그를 남기는 쪽이 기다리며 줄을 버리지 않습니다. 쓰기 실패는 `Stats::file_write_failed`로 셉니다. 대기열을 닫고 비우는 동안 새로 남긴 줄은 비우기가 끝난 뒤 써서 앞선 줄보다 먼저 기록되지 않습니다. |
 | stdout 레인 | 전용 스레드가 씁니다. 대기열 256줄이 차면 버리고 `stdout_dropped`로 세며, 64 KiB를 넘는 줄은 상관 필드만 남긴 요약으로 바꿉니다. |
 | `Guard` drop | stdout 레인을 최대 2초 기다리고, 그때까지 쓰지 못한 줄(쓰던 줄 포함)은 `stdout_dropped`에 더한 뒤 stdout 쓰기를 멈춥니다. 잃은 줄이 있으면 요약 줄을 파일에 남긴 뒤, 파일 대기열의 모든 줄이 쓰일 때까지 기다립니다. 파일 대기열 비우기에는 시간 상한이 없습니다. drop이 돌아왔을 때 앞선 줄이 모두 파일에 있다는 보장을 지키기 위한 결정이며, 디스크가 멈추면 drop을 부른 스레드(Tokio 작업 스레드일 수 있음)도 쓰기가 끝날 때까지 기다립니다. |
 | `redact_diagnostic(&str)` | 서비스 정책과 무관한 비밀 값(Bearer, URL 자격 증명, `token=` 등)을 가립니다. |
-| 시간대 | Go처럼 `TZ`(없으면 `/etc/localtime`)의 고정 오프셋을 씁니다. 시간대 파일은 막히지 않게(`O_NONBLOCK`) 열어 10 MiB 이하 정규 파일만 읽고, 심볼릭 링크는 따라갑니다. 읽지 못한 `/etc/localtime`은 Go처럼 UTC로 봅니다. POSIX TZ 규칙의 시·분·초에 부호가 붙으면 거부합니다. |
+| 시간대 | `TZ`(없으면 `/etc/localtime`)의 고정 오프셋을 씁니다. Go `time.Local`과 달리 일광 절약 시간 규칙은 다루지 않아, 시간대 파일의 마지막 POSIX 규칙에 일광 절약 시간이 있으면(`America/New_York` 등) `install`이 `Error::Zone`으로 실패합니다. UTC와 Asia/Seoul처럼 고정 오프셋인 시간대만 씁니다. 시간대 파일은 막히지 않게(`O_NONBLOCK`) 열어 10 MiB 이하 정규 파일만 읽고, 심볼릭 링크는 따라갑니다. 읽지 못한 `/etc/localtime`은 Go처럼 UTC로 봅니다. POSIX TZ 규칙의 시·분·초에 부호가 붙으면 거부합니다. |
 
 `Guard`를 drop하지 않고 프로세스가 끝나면(신호의 기본 동작으로 강제 종료, `process::exit`) 파일 대기열에 남은 줄을 잃을 수 있습니다.
 `logging/src/testdata/golden.jsonl`(hololive-bot 정책)과 `cbgk-golden.jsonl`(chat-bot-go-kakao 정책)은 두 Go 서비스가 기록한 줄이고, 시험은 각 정책으로 같은 이벤트를 다시 내어 바이트 단위로 비교합니다.
@@ -330,7 +336,7 @@ Go `ErrResponseBodyTooLarge`의 `response body` 대신 `httputil: body exceeds l
 | shared-go `envutil` | Rust |
 |---|---|
 | `LoadDotenv(DotenvOptions{LocalEnableKey, LocalPathKey})` | `Env::load(DotenvOptions { enable_key, path_key })` |
-| `String`, `IntE`·`Int64E`, `BoolE` | `Env::get`, `Env::int`·`Env::int64`(둘 다 i64이고 오류 문구의 종류만 `int`·`int64`로 다름), `Env::bool`. 비었거나 없으면 `None`이므로 Go의 기본값 인자는 호출자가 `unwrap_or`로 넘깁니다 |
+| `String`, `IntE`·`Int64E`, `BoolE` | `Env::get`, `Env::int`(i64, `Int64E`도 이쪽), `Env::bool`. 비었거나 없으면 `None`이므로 Go의 기본값 인자는 호출자가 `unwrap_or`로 넘깁니다 |
 | `StringOrSecretFile` | `Env::string_or_secret_file`(둘 다 없으면 `None`) |
 | `os.Getenv`, `os.LookupEnv` | `Env::var_os` |
 
@@ -342,7 +348,7 @@ dotenv는 정규 파일만 읽습니다. FIFO·장치는 막히지 않는 플래
 아래 차이 말고는 같았습니다.
 
 `envutil::Error`는 `NotUtf8`·`Invalid { kind, key, cause }`·`BothSet`·`SecretFile { problem }`·`Dotenv { problem }`으로 나뉘어 호출자가 원인별로
-분기할 수 있습니다. 표시 문구는 Go 문구 그대로이고, 파일을 열거나 읽다 난 실패는 `source()`로 `io::Error`를 돌려줍니다.
+분기할 수 있습니다. 파일을 열거나 읽다 난 실패는 `is not readable`, `open dotenv file PATH`처럼 단계만 표시하고 `io::Error`는 `source()`로 돌려줍니다.
 
 Go 구현과 다른 점은 다음과 같습니다.
 
