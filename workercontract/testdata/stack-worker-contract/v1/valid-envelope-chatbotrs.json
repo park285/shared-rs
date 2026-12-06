@@ -1,12 +1,12 @@
 {
   "contractVersion": 1,
-  "service": "chatbotgo",
+  "service": "chatbotrs",
   "role": "bot",
   "observedAtEpochMs": 1787126400000,
   "complete": false,
   "profile": {
-    "id": "chatbotgo-contract-fixture",
-    "hash": "834704e62a87663350d33991d585324b92b0080e2f0c5e2af7a1afb6645472e0",
+    "id": "chatbotrs-contract-fixture",
+    "hash": "aecfd614dca04ea45c3ea0f85db5d13d0f8a8b9a7c4f3b88e8a588afda617b02",
     "fileMatch": true,
     "fileCheckedAtEpochMs": 1787126399000,
     "fileErrorCode": null

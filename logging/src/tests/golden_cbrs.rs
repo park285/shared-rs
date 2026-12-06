@@ -10,13 +10,13 @@ use super::super::{Builder, redact_diagnostic};
 use super::{Sink, clock, config, file_lines, set_now, sha256_hex, without_source};
 use crate::{Config, Policy};
 
-const GOLDEN: &str = include_str!("../testdata/cbgk-golden.jsonl");
+const GOLDEN: &str = include_str!("../testdata/cbrs-golden.jsonl");
 const POLICY: Policy = Policy {
     privacy_keys: &["room", "thread_id", "session_thread_id"],
     dotted_groups: false,
 };
 
-fn cbgk_config(dir: &std::path::Path) -> Config {
+fn cbrs_config(dir: &std::path::Path) -> Config {
     Config {
         policy: POLICY,
         ..config(dir)
@@ -200,7 +200,7 @@ fn emit_chain(row: &Row) {
 fn replay(offset: i32, rows: &[&Row]) -> (Vec<String>, Vec<String>) {
     let dir = tempfile::tempdir().expect("tempdir");
     let sink = Sink::default();
-    let (subscriber, guard) = Builder::new(&cbgk_config(dir.path()))
+    let (subscriber, guard) = Builder::new(&cbrs_config(dir.path()))
         .stdout(sink.clone())
         .clock(clock)
         .offset(UtcOffset::from_whole_seconds(offset).expect("offset"))
@@ -244,7 +244,7 @@ fn check(row: &Row, file: &str, stdout: &str) -> Option<String> {
     let stdout_ok = row.stdout.as_ref().map_or(stdout == file, |expected| {
         *expected == without_source_bytes(stdout, file.len() - line.len())
     });
-    let source_ok = file.contains(",\"source\":\"tests/golden_cbgk.rs:");
+    let source_ok = file.contains(",\"source\":\"tests/golden_cbrs.rs:");
     (!(file_ok && stdout_ok && source_ok)).then(|| {
         format!(
             "{} file={file_ok} stdout={stdout_ok} source={source_ok} len={} {:?} / {:?}",

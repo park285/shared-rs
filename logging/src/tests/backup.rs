@@ -4,10 +4,10 @@ use super::super::backup::{Names, format_stamp, parse_stamp};
 
 #[test]
 fn names_split_at_the_last_extension_dot() {
-    let names = Names::of("bot-chatbotgo.log");
+    let names = Names::of("bot-chatbotrs.log");
     assert_eq!(
         names.backup(datetime!(2026-12-02 22:34:32.592 UTC)),
-        "bot-chatbotgo-2026-12-02T22-34-32.592.log"
+        "bot-chatbotrs-2026-12-02T22-34-32.592.log"
     );
     assert_eq!(
         Names::of("bot").backup(datetime!(2026-01-01 0:00 UTC)),

@@ -2,7 +2,7 @@ use super::super::Policy;
 use super::super::redact::{KeyClass, REDACTED, normalize_key, redact_diagnostic, redact_rendered};
 use super::POLICY;
 
-const CBGK: Policy = Policy {
+const CBRS: Policy = Policy {
     privacy_keys: &["room", "thread_id", "session_thread_id"],
     dotted_groups: false,
 };
@@ -142,15 +142,15 @@ fn diagnostics_redact_bearer_query_url_and_assignments() {
 #[test]
 fn privacy_keys_come_from_the_policy() {
     for key in ["Room", " THREAD-ID ", "session.thread.id", "target.room"] {
-        assert_eq!(KeyClass::of(key, CBGK), KeyClass::Masked, "{key:?}");
+        assert_eq!(KeyClass::of(key, CBRS), KeyClass::Masked, "{key:?}");
     }
     for key in ["Room-Name", "user.name", "chat_id"] {
-        assert_eq!(KeyClass::of(key, CBGK), KeyClass::Plain, "{key:?}");
+        assert_eq!(KeyClass::of(key, CBRS), KeyClass::Plain, "{key:?}");
         assert_eq!(KeyClass::of(key, POLICY), KeyClass::Masked, "{key:?}");
     }
     let rendered = r#"{"session_thread_id": "s1"}"#;
     assert_eq!(
-        redact_rendered(rendered, CBGK),
+        redact_rendered(rendered, CBRS),
         format!(r#"{{"session_thread_id": {REDACTED}}}"#)
     );
     assert_eq!(redact_rendered(rendered, POLICY), rendered);

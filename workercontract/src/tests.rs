@@ -13,11 +13,11 @@ use crate::{
 pub const CHATBOT_WORKERS: [&str; 5] =
     ["webhook_inbox", "command", "draw", "summary", "compaction"];
 pub const CHATBOT: Identity<'static> = Identity {
-    service: "chatbotgo",
+    service: "chatbotrs",
     role: "bot",
     worker_ids: &CHATBOT_WORKERS,
 };
-pub const VALID_HASH: &str = "834704e62a87663350d33991d585324b92b0080e2f0c5e2af7a1afb6645472e0";
+pub const VALID_HASH: &str = "aecfd614dca04ea45c3ea0f85db5d13d0f8a8b9a7c4f3b88e8a588afda617b02";
 
 pub fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -26,7 +26,7 @@ pub fn fixture(name: &str) -> PathBuf {
 }
 
 pub fn valid_profile_path() -> PathBuf {
-    fixture("valid-profile-chatbotgo.json")
+    fixture("valid-profile-chatbotrs.json")
 }
 
 pub fn valid_profile_text() -> String {
@@ -123,9 +123,9 @@ fn valid_fixture_loads_policies_hash_and_summary() {
         serde_json::to_value(loaded.identity_summary()).unwrap(),
         json!({
             "contractVersion": 1,
-            "service": "chatbotgo",
+            "service": "chatbotrs",
             "role": "bot",
-            "profileId": "chatbotgo-contract-fixture",
+            "profileId": "chatbotrs-contract-fixture",
             "profileHash": VALID_HASH,
             "workers": ["command", "compaction", "draw", "summary", "webhook_inbox"],
         })

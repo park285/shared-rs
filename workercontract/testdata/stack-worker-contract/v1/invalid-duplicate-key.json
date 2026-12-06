@@ -1,9 +1,9 @@
 {
   "contract_version": 1,
-  "service": "chatbotgo",
-  "service": "chatbotgo",
+  "service": "chatbotrs",
+  "service": "chatbotrs",
   "role": "bot",
-  "profile_id": "chatbotgo-contract-fixture",
+  "profile_id": "chatbotrs-contract-fixture",
   "workers": {
     "webhook_inbox": {
       "executor": {

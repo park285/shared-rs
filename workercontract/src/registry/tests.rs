@@ -90,7 +90,7 @@ pub fn fixture_registry() -> Registry {
 
 #[test]
 fn diagnostics_match_the_canonical_envelope() {
-    let text = std::fs::read_to_string(fixture("valid-envelope-chatbotgo.json")).unwrap();
+    let text = std::fs::read_to_string(fixture("valid-envelope-chatbotrs.json")).unwrap();
     let mut expected: Value = serde_json::from_str(&text).unwrap();
     for worker in expected["workers"].as_object_mut().unwrap().values_mut() {
         worker["runtime"] = Value::from("rust");

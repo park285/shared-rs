@@ -199,7 +199,7 @@ JSON 구조화 `tracing` 로거로 비밀 값 가림과 파일 회전·보관·�
 | `redact_diagnostic(&str)` | 서비스 정책과 무관한 비밀 값(Bearer, URL 자격 증명, `token=` 등)을 가립니다. |
 | 시간대 | `TZ`(없으면 `/etc/localtime`)의 고정 오프셋(UTC, Asia/Seoul 등)만 씁니다. 일광 절약 시간 규칙이 있으면 `install`이 `Error::Zone`으로 실패합니다. 시간대 파일은 `O_NONBLOCK`으로 10 MiB 이하 정규 파일만 읽으며 `/etc/localtime`을 읽지 못하면 UTC로 봅니다. |
 
-`Guard`를 drop하지 않고 프로세스가 끝나면(신호 강제 종료, `process::exit`) 파일 대기열에 남은 줄을 잃을 수 있습니다. `logging/src/testdata/golden.jsonl`과 `cbgk-golden.jsonl`로 두 서비스 정책의 바이트 단위 출력을 검증합니다.
+`Guard`를 drop하지 않고 프로세스가 끝나면(신호 강제 종료, `process::exit`) 파일 대기열에 남은 줄을 잃을 수 있습니다. `logging/src/testdata/golden.jsonl`과 `cbrs-golden.jsonl`로 두 서비스 정책의 바이트 단위 출력을 검증합니다.
 
 ## envutil (`iris-shared-envutil`)
 
