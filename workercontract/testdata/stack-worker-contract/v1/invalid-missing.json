@@ -1,6 +1,6 @@
 {
   "contract_version": 1,
-  "service": "chatbotgo",
+  "service": "chatbotrs",
   "role": "bot",
   "workers": {
     "webhook_inbox": {

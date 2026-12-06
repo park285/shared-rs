@@ -133,7 +133,7 @@ fn ranges_include_their_bounds() {
 fn identifiers_are_canonical() {
     let valid = valid_profile_text();
     let long = "a".repeat(64);
-    let id = |value: &str| valid.replacen("chatbotgo-contract-fixture", value, 1);
+    let id = |value: &str| valid.replacen("chatbotrs-contract-fixture", value, 1);
     assert!(load_text(&id(&long)).is_ok());
     for value in [
         format!("{long}a"),
