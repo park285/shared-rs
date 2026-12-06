@@ -3,8 +3,9 @@ mod tests;
 
 use std::fmt;
 use std::future::Future;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
+use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -12,8 +13,8 @@ use bytes::Bytes;
 use tokio::sync::watch;
 
 use crate::connection::{
-    ClientConfig, Connection, Response, client_endpoint, establish, handshake_deadline, start,
-    within,
+    CLOSE_FLUSH, ClientConfig, Connection, Response, client_endpoint, establish,
+    handshake_deadline, start, within,
 };
 use crate::dial::{Failure, race, resolve};
 use crate::error::{Error, Kind};
@@ -70,6 +71,17 @@ fn closed() -> Error {
     Error::new(Kind::Closed, "h3 client closed")
 }
 
+fn dial_host(host: &str) -> (&str, bool) {
+    if let Some(bare) = host
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        && Ipv6Addr::from_str(bare).is_ok()
+    {
+        return (bare, true);
+    }
+    (host, Ipv6Addr::from_str(host).is_ok())
+}
+
 impl Client {
     pub fn new(config: ClientConfig, options: ClientOptions) -> Self {
         Self {
@@ -103,13 +115,13 @@ impl Client {
     }
 
     async fn attempt(&self, address: SocketAddr) -> Result<Connection, Failure> {
+        if address.ip().to_canonical().is_unspecified() {
+            return Err(Failure::Address(Error::new(
+                Kind::Unusable,
+                "unusable destination address",
+            )));
+        }
         if let Some(guard) = &self.options.guard {
-            if address.ip().is_unspecified() {
-                return Err(Failure::Address(Error::new(
-                    Kind::Unusable,
-                    "unusable destination address",
-                )));
-            }
             guard
                 .check(address.ip())
                 .await
@@ -119,7 +131,7 @@ impl Client {
             .options
             .server_name
             .as_deref()
-            .unwrap_or(&self.options.host);
+            .unwrap_or_else(|| dial_host(&self.options.host).0);
         let endpoint = self.endpoint(address).map_err(|error| {
             if error.kind() == Kind::Closed {
                 Failure::Final(error)
@@ -141,8 +153,8 @@ impl Client {
     async fn dial(&self) -> Result<Connection, Error> {
         let deadline = handshake_deadline(self.options.handshake_timeout);
         within(deadline, async {
-            let host = &self.options.host;
-            let addresses = resolve(host, self.options.port, host.contains(':')).await?;
+            let (host, prefer_ipv6) = dial_host(&self.options.host);
+            let addresses = resolve(host, self.options.port, prefer_ipv6).await?;
             race(&addresses, |address| self.attempt(address)).await
         })
         .await
@@ -181,6 +193,8 @@ impl Client {
         };
         let mut cached = self.cache();
         if *self.closed.borrow() {
+            drop(cached);
+            fresh.close_flushed().await;
             return Err(closed());
         }
         *cached = Some(Arc::clone(&fresh));
@@ -213,15 +227,29 @@ impl Client {
         }
     }
 
-    pub async fn close(&self) {
+    fn begin_close(&self) -> [Option<quinn::Endpoint>; 2] {
         self.closed.send_replace(true);
         let connection = self.cache().take();
         if let Some(connection) = connection {
-            connection.close_flushed().await;
+            connection.close();
         }
         let endpoints = std::mem::take(&mut *self.endpoints());
-        for endpoint in endpoints.into_iter().flatten() {
+        for endpoint in endpoints.iter().flatten() {
             endpoint.close(0_u32.into(), b"");
         }
+        endpoints
+    }
+
+    pub async fn close(&self) {
+        let endpoints = self.begin_close();
+        for endpoint in endpoints.into_iter().flatten() {
+            let _ = tokio::time::timeout(CLOSE_FLUSH, endpoint.wait_idle()).await;
+        }
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let _ = self.begin_close();
     }
 }

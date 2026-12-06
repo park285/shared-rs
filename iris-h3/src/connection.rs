@@ -19,7 +19,7 @@ use crate::roots::Roots;
 use crate::verifier::Verifier;
 
 const ALPN_H3: &[u8] = b"h3";
-const CLOSE_FLUSH: Duration = Duration::from_millis(100);
+pub const CLOSE_FLUSH: Duration = Duration::from_millis(100);
 const MAX_RESPONSE_FIELD_SECTION_SIZE: u64 = 64 << 10;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

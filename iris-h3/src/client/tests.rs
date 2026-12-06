@@ -1,12 +1,12 @@
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::Arc;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use tokio::sync::Notify;
 
-use super::{Client, ClientOptions, DialGuard, GuardFuture};
+use super::{Client, ClientOptions, DialGuard, GuardFuture, dial_host};
+use crate::connection::start;
 use crate::testing::{
     H3Server, Pair, accept, client, only, pair, read_all, server_endpoint, server_endpoint_using,
 };
@@ -401,4 +401,256 @@ async fn close_ends_a_forgotten_connection_that_a_body_still_holds() {
     let closed = server.await.expect("server task");
     drop(held);
     assert!(closed, "the forgotten connection stayed open after close");
+}
+
+fn unguarded(authority: &str, host: &str, port: u16, server_name: Option<&str>) -> Client {
+    let roots = parse_roots(authority.as_bytes()).expect("roots");
+    let config = client_config(&roots, QuicSettings::STACK).expect("client config");
+    Client::new(
+        config,
+        ClientOptions {
+            host: host.to_owned(),
+            port,
+            server_name: server_name.map(str::to_owned),
+            guard: None,
+            handshake_timeout: Some(Duration::from_secs(2)),
+        },
+    )
+}
+
+#[derive(Default)]
+struct RecordingGuard {
+    seen: Mutex<Vec<IpAddr>>,
+}
+
+impl DialGuard for RecordingGuard {
+    fn check(&self, address: IpAddr) -> GuardFuture<'_> {
+        self.seen.lock().expect("seen").push(address);
+        Box::pin(std::future::ready(Err(
+            std::io::Error::other("denied").into()
+        )))
+    }
+}
+
+#[tokio::test]
+async fn unguarded_client_rejects_unspecified_addresses() {
+    let Pair { authority, .. } = pair();
+    let address = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 9));
+    for host in [
+        "0.0.0.0",
+        "::",
+        "[::]",
+        "::ffff:0.0.0.0",
+        "[::ffff:0.0.0.0]",
+        "::ffff:0:0",
+    ] {
+        let client = unguarded(&authority, host, address.port(), Some("localhost"));
+        let result = outcome(&client, address).await;
+        assert_eq!(result, Err(Kind::Unusable), "{host}");
+    }
+}
+
+#[test]
+fn dial_host_detects_ipv6_literals_with_or_without_brackets() {
+    let cases = [
+        ("[::1]", ("::1", true)),
+        ("::1", ("::1", true)),
+        ("[2001:db8::1]", ("2001:db8::1", true)),
+        ("2001:db8::1", ("2001:db8::1", true)),
+        ("127.0.0.1", ("127.0.0.1", false)),
+        ("localhost", ("localhost", false)),
+        ("example.com:443", ("example.com:443", false)),
+        ("[localhost]", ("[localhost]", false)),
+        ("[127.0.0.1]", ("[127.0.0.1]", false)),
+        ("[]", ("[]", false)),
+        ("[fe80::1%eth0]", ("[fe80::1%eth0]", false)),
+        ("[::1", ("[::1", false)),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(dial_host(input), expected, "{input}");
+    }
+}
+
+#[tokio::test]
+async fn bracketed_ipv6_host_resolves_without_brackets() {
+    let Pair { authority, .. } = pair();
+    let roots = parse_roots(authority.as_bytes()).expect("roots");
+    let config = client_config(&roots, QuicSettings::STACK).expect("client config");
+    let address = SocketAddr::from((Ipv6Addr::LOCALHOST, 443));
+    for (host, expected) in [
+        ("[::1]", IpAddr::V6(Ipv6Addr::LOCALHOST)),
+        (
+            "[2001:db8::1]",
+            "2001:db8::1".parse::<IpAddr>().expect("ipv6"),
+        ),
+    ] {
+        let guard = Arc::new(RecordingGuard::default());
+        let client = Client::new(
+            config.clone(),
+            ClientOptions {
+                host: host.to_owned(),
+                port: address.port(),
+                server_name: None,
+                guard: Some(Arc::clone(&guard) as Arc<dyn DialGuard>),
+                handshake_timeout: Some(Duration::from_secs(2)),
+            },
+        );
+        let result = outcome(&client, address).await;
+        assert_eq!(result, Err(Kind::Denied), "{host}");
+        assert_eq!(*guard.seen.lock().expect("seen"), vec![expected], "{host}");
+    }
+}
+
+#[tokio::test]
+async fn dropping_a_client_closes_its_connection_and_endpoints() {
+    let Pair {
+        authority,
+        certificate,
+        key,
+    } = pair();
+    let endpoint = server_endpoint(&certificate, &key);
+    let address = endpoint.local_addr().expect("address");
+    let server = tokio::spawn(async move {
+        let (quic, mut connection) = accept(&endpoint).await?;
+        respond(&mut connection).await?;
+        let reason = tokio::time::timeout(Duration::from_secs(2), quic.closed()).await;
+        Some(reason)
+    });
+    let client = client(&authority, address);
+    let response = client.send(&request(address), &[]).await.expect("response");
+    assert_eq!(read_all(response.body).await, b"");
+    let closed = client.closed.subscribe();
+    let cached_endpoint = client.endpoint(address).expect("endpoint");
+    let config = client.config.clone();
+    drop(client);
+    assert!(*closed.borrow());
+    assert!(matches!(
+        start(&cached_endpoint, &config, address, "localhost"),
+        Err(quinn::ConnectError::EndpointStopping)
+    ));
+    let reason = server.await.expect("server task");
+    assert!(
+        matches!(
+            reason,
+            Some(Ok(quinn::ConnectionError::ApplicationClosed(_)))
+        ),
+        "{reason:?}"
+    );
+}
+
+struct Gated {
+    entered: mpsc::SyncSender<()>,
+    release: Notify,
+}
+
+impl DialGuard for Gated {
+    fn check(&self, _: IpAddr) -> GuardFuture<'_> {
+        let _ = self.entered.try_send(());
+        Box::pin(async move {
+            self.release.notified().await;
+            Ok(())
+        })
+    }
+}
+
+type ClosedOutcome = Option<Result<quinn::ConnectionError, tokio::time::error::Elapsed>>;
+
+struct AcceptingServer {
+    address: SocketAddr,
+    accepted: mpsc::Receiver<()>,
+    handle: std::thread::JoinHandle<ClosedOutcome>,
+}
+
+fn spawn_accept_until_closed(certificate: String, key: String) -> AcceptingServer {
+    let (bound_tx, bound_rx) = mpsc::channel();
+    let (accepted_tx, accepted) = mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        runtime().block_on(async move {
+            let endpoint = server_endpoint(&certificate, &key);
+            bound_tx
+                .send(endpoint.local_addr().expect("address"))
+                .expect("bound");
+            let (quic, _connection) = accept(&endpoint).await?;
+            let _ = accepted_tx.send(());
+            Some(tokio::time::timeout(Duration::from_secs(2), quic.closed()).await)
+        })
+    });
+    AcceptingServer {
+        address: bound_rx.recv().expect("address"),
+        accepted,
+        handle,
+    }
+}
+
+fn guarded_client(authority: &str, address: SocketAddr, guard: Arc<dyn DialGuard>) -> Client {
+    let roots = parse_roots(authority.as_bytes()).expect("roots");
+    let config = client_config(&roots, QuicSettings::STACK).expect("client config");
+    Client::new(
+        config,
+        ClientOptions {
+            host: address.ip().to_string(),
+            port: address.port(),
+            server_name: Some("localhost".to_owned()),
+            guard: Some(guard),
+            handshake_timeout: Some(Duration::from_secs(2)),
+        },
+    )
+}
+
+fn spawn_connect(client: Arc<Client>) -> std::thread::JoinHandle<Result<(), Kind>> {
+    std::thread::spawn(move || {
+        runtime().block_on(async move {
+            tokio::time::timeout(Duration::from_secs(2), client.connection())
+                .await
+                .expect("connection returns")
+                .map(drop)
+                .map_err(|error| error.kind())
+        })
+    })
+}
+
+#[test]
+fn close_racing_with_post_dial_cache_store_closes_the_fresh_connection() {
+    let Pair {
+        authority,
+        certificate,
+        key,
+    } = pair();
+    let server = spawn_accept_until_closed(certificate, key);
+    let (entered_tx, entered_rx) = mpsc::sync_channel(1);
+    let guard = Arc::new(Gated {
+        entered: entered_tx,
+        release: Notify::new(),
+    });
+    let client = Arc::new(guarded_client(
+        &authority,
+        server.address,
+        Arc::clone(&guard) as _,
+    ));
+    let connecting = spawn_connect(Arc::clone(&client));
+    entered_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("guard entered");
+    let hold = client.cache();
+    guard.release.notify_one();
+    server
+        .accepted
+        .recv_timeout(Duration::from_secs(2))
+        .expect("server accepts");
+    std::thread::sleep(Duration::from_millis(50));
+    client.closed.send_replace(true);
+    drop(hold);
+    let dialed = connecting.join().expect("connect thread");
+    let reason = server.handle.join().expect("server thread");
+    assert_eq!(
+        (dialed, client.cache().is_none()),
+        (Err(Kind::Closed), true)
+    );
+    assert!(
+        matches!(
+            reason,
+            Some(Ok(quinn::ConnectionError::ApplicationClosed(_)))
+        ),
+        "{reason:?}"
+    );
 }
