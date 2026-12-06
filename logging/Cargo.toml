@@ -1,10 +1,19 @@
 [package]
-name = "logging"
-version = "0.1.0"
+name = "iris-shared-logging"
+version = "0.1.1"
+description = "Structured JSON tracing, privacy redaction, and rotating log helpers for iris-stack"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
 publish.workspace = true
+keywords = ["iris", "logging", "tracing", "rotation"]
+categories = ["development-tools::debugging"]
+
+[lib]
+name = "logging"
+path = "src/lib.rs"
 
 [dependencies]
 flate2.workspace = true

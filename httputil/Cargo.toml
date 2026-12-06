@@ -1,10 +1,19 @@
 [package]
-name = "httputil"
-version = "0.1.0"
+name = "iris-shared-httputil"
+version = "0.1.1"
+description = "Bounded HTTP body reader and constant-time comparison helpers for iris-stack"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
 publish.workspace = true
+keywords = ["iris", "http", "hyper", "bounded"]
+categories = ["network-programming"]
+
+[lib]
+name = "httputil"
+path = "src/lib.rs"
 
 [dependencies]
 aws-lc-rs.workspace = true

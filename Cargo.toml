@@ -6,7 +6,9 @@ resolver = "3"
 edition = "2024"
 rust-version = "1.100.1"
 license = "Apache-2.0"
-publish = false
+repository = "https://github.com/park285/shared-rs"
+readme = "README.md"
+publish = true
 
 [workspace.dependencies]
 aws-lc-rs = { version = "1.18.1", default-features = false, features = ["aws-lc-sys"] }
@@ -18,12 +20,12 @@ http-body = "1.1.0"
 http-body-util = "0.1.5"
 hyper = { version = "1.12.0", default-features = false }
 hyper-util = { version = "0.1.21", default-features = false }
-envutil = { path = "envutil" }
+envutil = { package = "iris-shared-envutil", version = "0.1.1", path = "envutil" }
 flate2 = "1.1.11"
-gotext = { path = "gotext" }
-httputil = { path = "httputil" }
-iris-h3 = { path = "iris-h3" }
-jsonv = { path = "jsonv" }
+gotext = { package = "iris-shared-gotext", version = "0.1.1", path = "gotext" }
+httputil = { package = "iris-shared-httputil", version = "0.1.1", path = "httputil" }
+iris-h3 = { package = "iris-shared-h3", version = "0.1.1", path = "iris-h3" }
+jsonv = { package = "iris-shared-jsonv", version = "0.1.1", path = "jsonv" }
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 regex = "1.13.2"
 pulldown-cmark = { version = "0.13.6", default-features = false }

@@ -1,10 +1,19 @@
 [package]
-name = "gotext"
-version = "0.1.0"
+name = "iris-shared-gotext"
+version = "0.1.1"
+description = "Go-compatible duration, float64, and Unix millisecond formatting helpers for iris-stack"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
 publish.workspace = true
+keywords = ["iris", "utf8", "text", "truncation"]
+categories = ["text-processing"]
+
+[lib]
+name = "gotext"
+path = "src/lib.rs"
 
 [lints]
 workspace = true
