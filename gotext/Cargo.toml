@@ -1,7 +1,7 @@
 [package]
 name = "iris-shared-gotext"
 version = "0.1.0"
-description = "UTF-8 safe truncation, byte-budget splitting, and text normalization helpers for iris-stack"
+description = "Go-compatible duration, float64, and Unix millisecond formatting helpers for iris-stack"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

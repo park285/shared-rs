@@ -1,7 +1,7 @@
 [package]
 name = "iris-shared-healthprobe"
 version = "0.1.0"
-description = "Bounded HTTP/1.1 and HTTP/3 health-probe client helpers for iris-stack"
+description = "Bounded HTTP/1.1 and HTTP/3 container health-probe runner for iris-stack"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
