@@ -1,6 +1,6 @@
 [package]
 name = "iris-shared-h3"
-version = "0.1.0"
+version = "0.1.1"
 description = "HTTP/3 over QUIC client and server transport for iris-stack"
 edition.workspace = true
 rust-version.workspace = true

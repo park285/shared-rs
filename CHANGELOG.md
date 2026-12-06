@@ -2,6 +2,15 @@
 
 ## 미출시
 
+## v0.1.1 - 2026-12-06
+
+- `crates.io` 패키지 안내를 반영해 `README.md`를 윤문하고 하위 크레이트 `Cargo.toml`의 `description`을 실제 공개 API에 맞게 정정함.
+- CI에서 변경된 크레이트와 그 역의존 범위만 검증하도록 경로·패키지 필터를 적용하고 `cargo-deny`·`verify-tools` 핀을 정본과 동기화함.
+
+## v0.1.0 - 2026-12-06
+
+- 10개 범용 크레이트를 `iris-shared-*` 이름으로 `crates.io`에 최초 게시함.
+
 - `iris_h3` 클라이언트가 응답 헤더를 64 KiB까지만 받음(계약 변경). h3 기본값은 한도가 없어 서버가 보낸 헤더를 크기와 관계없이 메모리에 올렸음. 이제 연결 설정에서 `SETTINGS_MAX_FIELD_SECTION_SIZE`를 알리고, 한도를 넘는 응답은 `Kind::Failed`로 실패함. 스택 서버(Iris, ChatBotGo)의 응답 헤더는 이 한도보다 훨씬 작음. Fallback delta: none.
 - CI와 `make rust`가 고정 Python 실행기 없이 시스템 `python3`로 게이트 스크립트를 실행함. `.python-version`, `scripts/ci/python-runner.sh`, `scripts/ci/python-runtime.sh`, `.github/actions/python-runtime`을 지움. 남은 Python은 `cargo-clippy-gate.py`와 메타 정본에서 동기화하는 `lexical-no-comments.py`뿐임. Fallback delta: none.
 - `logging`의 `dotted_groups` 정책에서 한 event 안의 같은 그룹 필드 사이에 다른 필드가 끼면(`http.method`, `room_id`, `http.path`) `"http"` 키가 두 번 나오던 것을 고침. span 필드처럼 그룹마다 처음 나온 자리에 모아 씀. 그룹을 쓰지 않는 정책의 줄과 두 Go golden은 그대로임. README 시간대 항목에 일광 절약 시간 규칙이 있는 시간대에서는 `install`이 `Error::Zone`으로 실패한다는 Go와 다른 점을 적음. Fallback delta: none.
