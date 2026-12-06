@@ -86,7 +86,7 @@ fn check(metadata: &Metadata) -> Result<(), SecretProblem> {
         return Err(SecretProblem::NotRegular);
     }
     let mode = metadata.mode() & 0o7777;
-    if mode & 0o7177 != 0 || mode & 0o400 == 0 {
+    if mode & 0o7137 != 0 || mode & 0o400 == 0 {
         return Err(SecretProblem::Permissions { mode });
     }
     if metadata.len() > MAX_SECRET_BYTES {
