@@ -1,10 +1,15 @@
 [package]
-name = "workercontract"
+name = "iris-shared-workercontract"
 version = "0.1.0"
+description = "Shared worker request, response, and status contracts for iris-stack"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
 publish.workspace = true
+keywords = ["iris", "worker", "contract", "ipc"]
+categories = ["api-bindings"]
 
 [lib]
 name = "workercontract"

@@ -1,10 +1,19 @@
 [package]
-name = "envutil"
+name = "iris-shared-envutil"
 version = "0.1.0"
+description = "Environment variable parsing, redaction, and secret-file helpers for iris-stack"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
 publish.workspace = true
+keywords = ["iris", "env", "config", "secrets"]
+categories = ["config"]
+
+[lib]
+name = "envutil"
+path = "src/lib.rs"
 
 [dependencies]
 rustix.workspace = true

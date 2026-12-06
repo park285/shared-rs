@@ -1,10 +1,19 @@
 [package]
-name = "jsonv"
+name = "iris-shared-jsonv"
 version = "0.1.0"
+description = "Canonical JSON validation and strict key-order utilities for iris-stack"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
 publish.workspace = true
+keywords = ["iris", "json", "canonical", "validation"]
+categories = ["encoding", "parser-implementations"]
+
+[lib]
+name = "jsonv"
+path = "src/lib.rs"
 
 [dev-dependencies]
 serde_json.workspace = true

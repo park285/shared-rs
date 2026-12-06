@@ -1,10 +1,15 @@
 [package]
-name = "iris-h3"
+name = "iris-shared-h3"
 version = "0.1.0"
+description = "HTTP/3 over QUIC transport helpers for iris-stack"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
 publish.workspace = true
+keywords = ["iris", "http3", "quic", "h3"]
+categories = ["network-programming"]
 
 [lib]
 name = "iris_h3"

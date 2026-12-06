@@ -1,10 +1,15 @@
 [package]
-name = "kakaoformat"
+name = "iris-shared-kakaoformat"
 version = "0.1.0"
+description = "Markdown-to-KakaoTalk plain-text formatting helpers for iris-stack"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
 publish.workspace = true
+keywords = ["iris", "kakaotalk", "markdown", "formatting"]
+categories = ["text-processing"]
 
 [lib]
 name = "kakaoformat"
