@@ -109,7 +109,7 @@ keep-alive 10초, idle 60초).
 
 | shared-go `transport/h3` | Rust |
 |---|---|
-| `NewClient`, `ClientOptions` | `iris_h3::client_config` + `Client::new(config, ClientOptions)`. 출처 하나에 연결 하나를 재사용하고, GOAWAY·`H3_REQUEST_REJECTED`로 처리되지 않은 요청은 새 연결로 한 번 다시 보냅니다. 동시에 연결이 필요해진 요청들은 dial을 하나씩 차례로 기다려, 앞선 dial이 성공하면 그 연결을 함께 쓰고 실패하면 다음 요청이 다시 dial합니다. 재연결은 주소 패밀리별 UDP endpoint를 다시 쓰고, 멈춘 endpoint(`EndpointStopping`)는 그 dial을 실패로 돌려준 뒤 버려 다음 dial이 새로 만듭니다. `close`는 캐시한 endpoint도 놓아 UDP 소켓을 풀고, 닫은 뒤에는 endpoint를 새로 만들지 않습니다. h3 드라이버가 끝난 연결은 닫힌 것으로 보고 새로 엽니다. 응답 본문 `RecvBody`는 `http_body::Body`를 구현합니다. |
+| `NewClient`, `ClientOptions` | `iris_h3::client_config` + `Client::new(config, ClientOptions)`. 출처 하나에 연결 하나를 재사용하고, GOAWAY·`H3_REQUEST_REJECTED`로 처리되지 않은 요청은 새 연결로 한 번 다시 보냅니다. 동시에 연결이 필요해진 요청들은 dial을 하나씩 차례로 기다려, 앞선 dial이 성공하면 그 연결을 함께 쓰고 실패하면 다음 요청이 다시 dial합니다. 재연결은 주소 패밀리별 UDP endpoint를 다시 쓰고, 멈춘 endpoint(`EndpointStopping`)는 그 dial을 실패로 돌려준 뒤 버려 다음 dial이 새로 만듭니다. `close`는 캐시한 endpoint도 놓아 UDP 소켓을 풀고, 닫은 뒤에는 endpoint를 새로 만들지 않습니다. h3 드라이버가 끝난 연결은 닫힌 것으로 보고 새로 엽니다. 응답 헤더는 64 KiB까지 받으며, 넘으면 그 요청은 `Kind::Failed`로 실패합니다. 응답 본문 `RecvBody`는 `http_body::Body`를 구현합니다. |
 | `NewServerWithTLSConfig`, `NewCertificateReloader` | `Server::bind(&ServerOptions)` + `serve(handler, shutdown) -> Drained` |
 | `runtime/httpserver.WithBodyReadTimeout` | `ServerOptions::body_read_timeout`. 기한이 지나면 본문 읽기가 `Kind::TimedOut`으로 실패합니다. |
 

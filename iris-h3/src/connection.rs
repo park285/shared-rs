@@ -20,6 +20,7 @@ use crate::verifier::Verifier;
 
 const ALPN_H3: &[u8] = b"h3";
 const CLOSE_FLUSH: Duration = Duration::from_millis(100);
+const MAX_RESPONSE_FIELD_SECTION_SIZE: u64 = 64 << 10;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct QuicSettings {
@@ -187,7 +188,9 @@ pub async fn establish(
     let (quic, mut driver, sender) = within(deadline, async {
         let quic = connecting.await.map_err(|error| connection_error(&error))?;
         negotiated_h3(&quic)?;
-        let (driver, sender) = h3::client::new(h3_quinn::Connection::new(quic.clone()))
+        let (driver, sender) = h3::client::builder()
+            .max_field_section_size(MAX_RESPONSE_FIELD_SECTION_SIZE)
+            .build(h3_quinn::Connection::new(quic.clone()))
             .await
             .map_err(failed)?;
         Ok((quic, driver, sender))
