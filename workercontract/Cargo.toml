@@ -1,6 +1,6 @@
 [package]
 name = "iris-shared-workercontract"
-version = "0.1.1"
+version = "0.1.2"
 description = "Stack Worker Contract v1 profile loader, diagnostics, and Prometheus metrics for iris-stack"
 edition.workspace = true
 rust-version.workspace = true
