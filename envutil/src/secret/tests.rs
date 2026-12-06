@@ -46,24 +46,34 @@ fn secret_string_redacts_debug() {
 }
 
 #[test]
-fn owner_only_files_are_read_and_trimmed() {
+fn owner_and_group_read_only_files_are_read_and_trimmed() {
     let dir = TempDir::new().expect("dir");
     let read_write = secret_file(&dir, "rw", &format!(" \t{SECRET}\r\n "), 0o600);
     let read_only = secret_file(&dir, "ro", SECRET, 0o400);
+    let shared_writable = secret_file(&dir, "group_rw", &format!(" {SECRET}\n"), 0o640);
+    let shared_readonly = secret_file(&dir, "group_ro", SECRET, 0o440);
     assert_eq!(
         [
             read_secret(&read_write).expect("rw"),
             read_secret(&read_only).expect("ro"),
+            read_secret(&shared_writable).expect("group_rw"),
+            read_secret(&shared_readonly).expect("group_ro"),
         ],
-        [SECRET.to_owned(), SECRET.to_owned()]
+        [
+            SECRET.to_owned(),
+            SECRET.to_owned(),
+            SECRET.to_owned(),
+            SECRET.to_owned(),
+        ]
     );
 }
 
 #[test]
-fn group_other_and_special_mode_bits_are_refused() {
+fn group_write_exec_other_and_special_mode_bits_are_refused() {
     let dir = TempDir::new().expect("dir");
     let modes = [
-        0o440, 0o640, 0o644, 0o700, 0o660, 0o610, 0o604, 0o602, 0o601, 0o4600, 0o2600, 0o1600,
+        0o644, 0o700, 0o660, 0o650, 0o610, 0o604, 0o602, 0o601, 0o4600, 0o2600, 0o1600, 0o4640,
+        0o2640, 0o1640,
     ];
     for mode in modes {
         let path = secret_file(&dir, &format!("m_{mode:o}"), SECRET, mode);
