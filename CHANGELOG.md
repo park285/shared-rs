@@ -2,6 +2,7 @@
 
 ## 미출시
 
+- `iris_h3` 클라이언트가 응답 헤더를 64 KiB까지만 받음(계약 변경). h3 기본값은 한도가 없어 서버가 보낸 헤더를 크기와 관계없이 메모리에 올렸음. 이제 연결 설정에서 `SETTINGS_MAX_FIELD_SECTION_SIZE`를 알리고, 한도를 넘는 응답은 `Kind::Failed`로 실패함. 스택 서버(Iris, ChatBotGo)의 응답 헤더는 이 한도보다 훨씬 작음. Fallback delta: none.
 - CI와 `make rust`가 고정 Python 실행기 없이 시스템 `python3`로 게이트 스크립트를 실행함. `.python-version`, `scripts/ci/python-runner.sh`, `scripts/ci/python-runtime.sh`, `.github/actions/python-runtime`을 지움. 남은 Python은 `cargo-clippy-gate.py`와 메타 정본에서 동기화하는 `lexical-no-comments.py`뿐임. Fallback delta: none.
 - `logging`의 `dotted_groups` 정책에서 한 event 안의 같은 그룹 필드 사이에 다른 필드가 끼면(`http.method`, `room_id`, `http.path`) `"http"` 키가 두 번 나오던 것을 고침. span 필드처럼 그룹마다 처음 나온 자리에 모아 씀. 그룹을 쓰지 않는 정책의 줄과 두 Go golden은 그대로임. README 시간대 항목에 일광 절약 시간 규칙이 있는 시간대에서는 `install`이 `Error::Zone`으로 실패한다는 Go와 다른 점을 적음. Fallback delta: none.
 - `logging` 가림이 이미 소문자·숫자·`_`로만 된 키(대부분의 tracing 필드 이름과 값 속 `key=` 앞 토큰)를 새 문자열 없이 비교함. 결과는 같고 이벤트마다 필드·구분자당 두 번씩 하던 할당이 줄어듦. Fallback delta: none.
