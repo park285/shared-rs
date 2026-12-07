@@ -6,7 +6,10 @@ use envutil::Env;
 use http::{HeaderValue, StatusCode};
 use http_body_util::Full;
 use iris_h3::{Drained, RequestBody, Server, ServerOptions};
-use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair};
+use rcgen::{
+    BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+    KeyUsagePurpose,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
@@ -379,22 +382,31 @@ async fn ready(request: http::Request<RequestBody>) -> http::Response<Full<Bytes
 }
 
 fn serve_h3(name: &str) -> H3 {
+    let mut ca_params = CertificateParams::new(Vec::<String>::new()).expect("CA params");
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+    let ca_key = KeyPair::generate().expect("CA key");
+    let ca = ca_params.self_signed(&ca_key).expect("CA certificate");
+    let issuer = Issuer::new(ca_params, ca_key);
+
     let mut params = CertificateParams::new(vec![name.to_owned()]).expect("params");
-    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    params.is_ca = IsCa::ExplicitNoCa;
     params.extended_key_usages = vec![
         ExtendedKeyUsagePurpose::ServerAuth,
         ExtendedKeyUsagePurpose::ClientAuth,
     ];
     let key = KeyPair::generate().expect("key");
-    let certificate = params.self_signed(&key).expect("certificate");
+    let certificate = params.signed_by(&key, &issuer).expect("certificate");
     let directory = tempfile::tempdir().expect("tempdir");
+    let ca_file = directory.path().join("ca.pem");
     let cert_file = directory.path().join("cert.pem");
     let key_file = directory.path().join("key.pem");
+    std::fs::write(&ca_file, ca.pem()).expect("write CA");
     std::fs::write(&cert_file, certificate.pem()).expect("write certificate");
     std::fs::write(&key_file, key.serialize_pem()).expect("write key");
     let server = Server::bind(&ServerOptions {
         address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
-        cert_file: cert_file.clone(),
+        cert_file,
         key_file,
         reload_interval: iris_h3::DEFAULT_RELOAD_INTERVAL,
         header_read_timeout: Duration::from_secs(10),
@@ -412,7 +424,7 @@ fn serve_h3(name: &str) -> H3 {
         address,
         stop,
         serving,
-        certificate: cert_file,
+        certificate: ca_file,
         _directory: directory,
     }
 }

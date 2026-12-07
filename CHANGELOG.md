@@ -2,6 +2,12 @@
 
 ## 미출시
 
+## v0.3.0 - 2026-12-07
+
+- `iris-h3`(`iris-shared-h3` `0.3.0`): `TrustAnchors::from_der(&[CertificateDer])` 및 `load_trust_anchors`·`parse_trust_anchors` 기본 경로가 `CA:TRUE` 및 `KeyUsage::key_cert_sign()`을 만족하는 CA 인증서만 `WebPki` 루트 저장소에 적재하도록 강화하고(기존 자체서명 리프 고정 호출은 `PinnedLeaves` 전용 API 사용 필요, 공개 API·동작 변경), `PinnedLeaves` 비CA 리프 검증과 빈 앵커(`Verifier::new`) 거부 및 critical `BasicConstraints` 검사를 보강함.
+- `healthprobe`(`iris-shared-healthprobe` `0.3.0`): `iris-shared-h3` `0.3.0` 의존성으로 갱신하고 `ClientError::Tls` 공개 경계를 정렬함.
+- `logging`(`iris-shared-logging` `0.2.1`): `FileLedger` 기반 파일 레인 유실·미정산 추적, `FileQueue`/`StdoutLane` `Drop` 정리, `abandon()` 이후 조기 루프 종료, `shuttle` 동시성 모델을 도입해 스레드 누수·종료 후 쓰기·이중 집계를 차단함. Fallback delta: none.
+
 ## v0.2.1 - 2026-12-07
 
 - `envutil`(`iris-shared-envutil` `0.2.1`): `root:<service>-runtime` 그룹 읽기 시크릿 파일 계약(`0440`·`0640`)을 수용하도록 `secret::check` 권한 마스크를 `0o7177`에서 `0o7137`로 교정하고, setuid·setgid·sticky(`0o7000`)와 소유자 실행(`0o0100`), 그룹 쓰기·실행(`0o0030`), 기타(`0o0007`) 차단은 유지함. Fallback delta: none.
@@ -18,12 +24,3 @@
 - `healthprobe`: `http::Uri` 기반 `TargetUrl`과 `/?#` 경계 마스킹 `redact_raw_target`(기존 `#`·공백 URL 호스트 파괴 버그 수정), `ClientPool`, `CliCommand`, `ExitCode`를 도입하고 mTLS 거부 가드를 유지함.
 - `sqlitedb`: `"/"`를 거부하는 `DbPath`, `Db<Owner>` / `Db<Attached>` type-state(`migrate` 컴파일 타임 분리), lock-free `AtomicBool` 인터럽트 가드를 도입하고 `Options::validate()` 5종 불변식을 보존함.
 - `workercontract`: `exact.rs`를 삭제하고 `jsonv::Syntax::STRICT_EXACT`·`RawJson` 단일 패스 디코딩, `PositiveDuration`·`AttemptTimeout`·`QueueMaxAge`·`QueueCapacity` ADT, RAII `AttemptGuard`/`WorkerGuard`, `SampleTime` 단조 시계 staleness 판정, 계약 20종 메트릭 전부를 출력하는 zero-alloc 스트리밍 `Registry::write_prometheus`로 전환함. Fallback delta: none.
-
-## v0.1.2 - 2026-12-06
-
-- `iris-h3`에서 미지정 주소 거부·IPv6 브래킷 판별·close 경합 및 Drop 정리를 보강함(`#16`).
-
-## v0.1.1 - 2026-12-06
-
-- `crates.io` 패키지 안내를 반영해 `README.md`를 윤문하고 하위 크레이트 `Cargo.toml`의 `description`을 실제 공개 API에 맞게 정정함.
-- CI에서 변경된 크레이트와 그 역의존 범위만 검증하도록 경로·패키지 필터를 적용하고 `cargo-deny`·`verify-tools` 핀을 정본과 동기화함.

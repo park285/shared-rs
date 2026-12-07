@@ -1,6 +1,6 @@
 [package]
 name = "iris-shared-logging"
-version = "0.2.0"
+version = "0.2.1"
 description = "Structured JSON tracing, privacy redaction, and rotating log helpers for iris-stack"
 edition.workspace = true
 rust-version.workspace = true
@@ -33,6 +33,9 @@ jsonv.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+
+[target.'cfg(shuttle)'.dev-dependencies]
+shuttle = "0.9.11"
 
 [lints]
 workspace = true

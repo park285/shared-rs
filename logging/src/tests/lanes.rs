@@ -329,7 +329,9 @@ fn full_stdout_queue_drops_lines_and_reports_the_loss() {
         open.send(()).ok();
     }
     let path = guard.path().expect("file lane").to_path_buf();
+    let counters = guard.counters().expect("counters");
     drop(guard);
+    let file_dropped = usize::try_from(counters.snapshot().file_dropped).expect("file dropped");
     let stdout = written.lines();
     assert_eq!(stdout.len() as u64, (sent + 1) as u64 - dropped + 1);
     let summary = format!(
@@ -337,10 +339,12 @@ fn full_stdout_queue_drops_lines_and_reports_the_loss() {
     );
     assert!(stdout.last().expect("summary").ends_with(&summary));
     let file = file_lines(&path);
-    assert_eq!(file.len(), sent + 2);
-    assert!(file.last().expect("summary").ends_with(&format!(
-        "\"msg\":\"stdout lane write failed\",\"dropped\":{dropped},\"truncated\":0}}\n"
-    )));
+    assert_eq!(file.len() + file_dropped, sent + 2);
+    if file_dropped == 0 {
+        assert!(file.last().expect("summary").ends_with(&format!(
+            "\"msg\":\"stdout lane write failed\",\"dropped\":{dropped},\"truncated\":0}}\n"
+        )));
+    }
 }
 
 #[test]
