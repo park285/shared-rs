@@ -10,6 +10,7 @@ mod redact;
 mod span;
 mod state;
 mod stdout;
+mod sync;
 #[cfg(test)]
 mod tests;
 mod zone;
@@ -17,8 +18,10 @@ mod zone;
 use std::env;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::thread::JoinHandle;
+use std::sync::{Arc, OnceLock};
+
+use sync::thread::JoinHandle;
+use sync::{Mutex, MutexGuard, PoisonError};
 
 use bytes::Bytes;
 use jiff::tz::TimeZone;
@@ -414,16 +417,21 @@ pub struct Guard {
 }
 
 impl Guard {
-    #[cfg(test)]
+    #[cfg(all(test, not(shuttle)))]
     pub(crate) fn stats(&self) -> Stats {
         self.lanes
             .as_ref()
             .map_or_else(Stats::default, |lanes| lanes.counters.snapshot())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(shuttle)))]
     pub(crate) fn path(&self) -> Option<&Path> {
         self.lanes.as_ref().map(|lanes| lanes.file.path())
+    }
+
+    #[cfg(all(test, not(shuttle)))]
+    pub(crate) fn counters(&self) -> Option<Arc<Counters>> {
+        self.lanes.as_ref().map(|lanes| Arc::clone(&lanes.counters))
     }
 }
 
@@ -434,6 +442,7 @@ struct FileLanes {
     file: Arc<FileQueue>,
     trigger: Arc<Trigger>,
     maintenance: Option<JoinHandle<()>>,
+    maintenance_stopped: Stopped,
     counters: Arc<Counters>,
     stamp: Stamp,
 }
@@ -462,6 +471,7 @@ impl FileLanes {
             file,
             trigger: worker.trigger,
             maintenance: Some(worker.handle),
+            maintenance_stopped: worker.stopped,
             counters,
             stamp,
         })
@@ -485,8 +495,17 @@ impl Drop for FileLanes {
             self.file.send(line);
         }
         self.file.close();
+        let file_stats = self.counters.snapshot();
+        if file_stats.file_dropped != 0 || file_stats.file_write_failed != 0 {
+            eprintln!(
+                "file log lane closed with losses: dropped={} write_failed={}",
+                file_stats.file_dropped, file_stats.file_write_failed
+            );
+        }
         self.trigger.close();
-        if let Some(handle) = self.maintenance.take() {
+        if let Some(handle) = self.maintenance.take()
+            && self.maintenance_stopped.wait(CLOSE_TIMEOUT)
+        {
             handle.join().ok();
         }
     }

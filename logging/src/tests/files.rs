@@ -123,14 +123,20 @@ fn lines_larger_than_the_file_limit_fail_and_are_counted() {
 }
 
 #[test]
-fn an_existing_file_at_the_limit_rotates_on_the_first_write() {
+fn an_existing_file_rotates_only_when_exceeding_max_bytes() {
     let dir = tempfile::tempdir().expect("tempdir");
     fs::write(dir.path().join("bot.log"), line(b'o', 95)).expect("seed");
     let (lane, _, path) = lane(dir.path(), 100);
     lane.write(&line(b'n', 5));
-    assert_eq!(fs::read(&path).expect("read"), line(b'n', 5));
+    let mut expected = line(b'o', 95);
+    expected.extend_from_slice(&line(b'n', 5));
+    assert_eq!(fs::read(&path).expect("read exact"), expected);
+    assert_eq!(names(dir.path()), ["bot.log"]);
+
+    lane.write(&line(b'r', 1));
+    assert_eq!(fs::read(&path).expect("read rotated"), line(b'r', 1));
     let backup = dir.path().join("bot-2023-11-14T22-13-20.000.log");
-    assert_eq!(fs::read(backup).expect("read"), line(b'o', 95));
+    assert_eq!(fs::read(backup).expect("read backup"), expected);
 }
 
 #[test]

@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use bytes::Bytes;
-use http_body_util::Empty;
+use http_body_util::{Empty, Full};
 use tokio::sync::Notify;
 
 use super::{CanonicalIp, Client, ClientOptions, DialGuard, GuardFuture, dial_host};
@@ -230,6 +230,7 @@ async fn a_stopped_endpoint_is_replaced_on_the_next_dial() {
     client
         .endpoint(address)
         .expect("endpoint")
+        .1
         .close(0_u32.into(), b"");
     let first = outcome(&client, address).await;
     let second = outcome(&client, address).await;
@@ -246,7 +247,7 @@ async fn a_stopped_endpoint_is_replaced_on_the_next_dial() {
 async fn close_releases_the_cached_endpoints() {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 9));
     let client = client(&pair().authority, address);
-    client.endpoint(address).expect("endpoint");
+    let _ = client.endpoint(address).expect("endpoint");
     client.close().await;
     let reopened = client
         .endpoint(address)
@@ -520,7 +521,7 @@ async fn dropping_a_client_closes_its_connection_and_endpoints() {
     let response = client.send(request(address)).await.expect("response");
     assert_eq!(read_all(response.body).await, b"");
     let closed = client.closed.subscribe();
-    let cached_endpoint = client.endpoint(address).expect("endpoint");
+    let (_, cached_endpoint) = client.endpoint(address).expect("endpoint");
     let config = client.config.clone();
     drop(client);
     assert!(*closed.borrow());
@@ -667,4 +668,67 @@ fn canonical_ip_unmaps_ipv4_and_rejects_unspecified() {
         let error = CanonicalIp::try_new(ip).expect_err(raw);
         assert_eq!(error.kind(), Kind::Unusable);
     }
+}
+
+#[tokio::test]
+async fn forget_ignores_an_older_connection_after_replacement() {
+    let Pair {
+        authority,
+        certificate,
+        key,
+    } = pair();
+    let endpoint = server_endpoint(&certificate, &key);
+    let address = endpoint.local_addr().expect("address");
+    let server = tokio::spawn(async move {
+        let mut accepted = Vec::new();
+        for _ in 0..2 {
+            let (quic, connection) = accept(&endpoint).await.expect("accept");
+            accepted.push((quic, connection));
+        }
+        accepted
+    });
+    let client = client(&authority, address);
+    let stale = client.connection().await.expect("first connection");
+    client.forget(&stale);
+    let fresh = client.connection().await.expect("replacement connection");
+    assert!(!Arc::ptr_eq(&stale, &fresh));
+    client.forget(&stale);
+    let current = client.connection().await.expect("cached replacement");
+    assert!(Arc::ptr_eq(&fresh, &current));
+    client.close().await;
+    drop(server.await.expect("server"));
+}
+
+#[tokio::test]
+async fn goaway_after_open_stream_does_not_retry_request_with_body() {
+    let Pair {
+        authority,
+        certificate,
+        key,
+    } = pair();
+    let endpoint = server_endpoint(&certificate, &key);
+    let address = endpoint.local_addr().expect("address");
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let server_accepted = Arc::clone(&accepted);
+    let server = tokio::spawn(async move {
+        let (_quic, mut first) = accept(&endpoint).await.expect("accept first");
+        let resolver = first.accept().await.expect("accept").expect("request");
+        let (_, mut stream) = resolver.resolve_request().await.expect("resolve");
+        server_accepted.fetch_add(1, Ordering::Relaxed);
+        first.shutdown(0).await.expect("goaway");
+        stream.stop_stream(h3::error::Code::H3_INTERNAL_ERROR);
+        let second = tokio::time::timeout(Duration::from_millis(200), accept(&endpoint)).await;
+        assert!(second.is_err(), "opened stream must not redial and retry");
+    });
+    let client = client(&authority, address);
+    let mut request = http::Request::new(Full::new(Bytes::from_static(b"payload")));
+    *request.method_mut() = http::Method::POST;
+    *request.uri_mut() = format!("https://localhost:{}/", address.port())
+        .parse()
+        .expect("uri");
+    let error = client.send(request).await.expect_err("stream reset");
+    assert_eq!(error.kind(), Kind::Failed);
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    client.close().await;
+    server.await.expect("server");
 }

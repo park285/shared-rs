@@ -1,3 +1,5 @@
+#![cfg(not(shuttle))]
+
 mod backup;
 mod files;
 mod groups;

@@ -1,5 +1,7 @@
 use std::io::Write;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use crate::sync::Mutex;
 
 use bytes::Bytes;
 use tracing::level_filters::LevelFilter;

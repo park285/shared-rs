@@ -23,7 +23,7 @@ hyper-util = { version = "0.1.21", default-features = false }
 envutil = { package = "iris-shared-envutil", version = "0.2.1", path = "envutil" }
 flate2 = "1.1.11"
 httputil = { package = "iris-shared-httputil", version = "0.2.0", path = "httputil" }
-iris-h3 = { package = "iris-shared-h3", version = "0.2.0", path = "iris-h3" }
+iris-h3 = { package = "iris-shared-h3", version = "0.3.0", path = "iris-h3" }
 itoa = "1.0.19"
 jiff = { version = "1.1.0", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-always"] }
 jsonv = { package = "iris-shared-jsonv", version = "0.2.0", path = "jsonv" }
@@ -53,6 +53,7 @@ unused_must_use = "deny"
 missing_debug_implementations = "deny"
 unused_qualifications = "warn"
 elided_lifetimes_in_paths = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(shuttle)'] }
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }

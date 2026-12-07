@@ -15,6 +15,9 @@ pub use client::{CanonicalIp, Client, ClientOptions, DialGuard, GuardError, Guar
 pub use connection::{ClientConfig, Connection, QuicSettings, RecvBody, Response, client_config};
 pub use dial::{candidates, connect, resolve};
 pub use error::{Error, Kind};
-pub use roots::{TrustAnchors, load_trust_anchors, parse_trust_anchors};
+pub use roots::{
+    TrustAnchors, load_pinned_trust_anchors, load_trust_anchors, parse_pinned_trust_anchors,
+    parse_trust_anchors,
+};
 pub use server::{Drained, RemoteAddr, RequestBody, Server, ServerOptions};
 pub use verifier::Verifier;

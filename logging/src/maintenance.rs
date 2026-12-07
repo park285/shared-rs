@@ -4,9 +4,11 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
-use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::sync::Arc;
+
+use crate::sync::Mutex;
+use crate::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use crate::sync::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use flate2::Compression;
@@ -15,6 +17,7 @@ use jiff::Timestamp;
 
 use super::backup::Names;
 use super::file::base_name;
+use super::stdout::Stopped;
 use super::{COMPRESS_SUFFIX, Clock, archive, dir_of, lock};
 
 pub const PERIOD: Duration = Duration::from_hours(1);
@@ -49,19 +52,25 @@ pub struct Plan {
 pub struct Worker {
     pub trigger: Arc<Trigger>,
     pub handle: JoinHandle<()>,
+    pub stopped: Stopped,
 }
 
 pub fn spawn(plan: Plan) -> io::Result<Worker> {
     let (sender, receiver) = mpsc::sync_channel(1);
+    let (stopped, waiter) = mpsc::sync_channel(1);
     let handle = thread::Builder::new()
         .name("log-maintenance".to_owned())
-        .spawn(move || run(&receiver, &plan))?;
+        .spawn(move || {
+            run(&receiver, &plan);
+            stopped.try_send(()).ok();
+        })?;
     let trigger = Trigger {
         sender: Mutex::new(Some(sender)),
     };
     Ok(Worker {
         trigger: Arc::new(trigger),
         handle,
+        stopped: Stopped::from_receiver(waiter),
     })
 }
 

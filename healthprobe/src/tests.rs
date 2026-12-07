@@ -6,7 +6,10 @@ use std::time::Duration;
 
 use envutil::Env;
 use quinn::crypto::rustls::QuicServerConfig;
-use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair};
+use rcgen::{
+    BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+    KeyUsagePurpose,
+};
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 
 use super::{ExitCode, run_main, run_with};
@@ -83,13 +86,20 @@ fn silent_quic_server(
     name: &str,
     directory: &std::path::Path,
 ) -> (SocketAddr, std::path::PathBuf, ClosedBy) {
+    let mut ca_params = CertificateParams::new(Vec::<String>::new()).expect("CA params");
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+    let ca_key = KeyPair::generate().expect("CA key");
+    let ca = ca_params.self_signed(&ca_key).expect("CA certificate");
+    let issuer = Issuer::new(ca_params, ca_key);
+
     let mut params = CertificateParams::new(vec![name.to_owned()]).expect("params");
-    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    params.is_ca = IsCa::ExplicitNoCa;
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     let key = KeyPair::generate().expect("key");
-    let certificate = params.self_signed(&key).expect("certificate");
-    let cert_file = directory.join("cert.pem");
-    std::fs::write(&cert_file, certificate.pem()).expect("write certificate");
+    let certificate = params.signed_by(&key, &issuer).expect("certificate");
+    let cert_file = directory.join("ca.pem");
+    std::fs::write(&cert_file, ca.pem()).expect("write CA");
     let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
     ))

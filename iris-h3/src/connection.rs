@@ -136,13 +136,25 @@ fn connection_error(error: &quinn::ConnectionError) -> Error {
     Error::wrapped(kind, error.clone())
 }
 
-fn stream_error(error: StreamError) -> Error {
+fn open_stream_error(error: StreamError) -> Error {
     let unprocessed = match &error {
         StreamError::RemoteClosing { .. } => true,
         StreamError::RemoteTerminate { code, .. } => *code == Code::H3_REQUEST_REJECTED,
         _ => false,
     };
     let kind = if unprocessed {
+        Kind::Unprocessed
+    } else {
+        Kind::Failed
+    };
+    Error::wrapped(kind, error)
+}
+
+fn after_open_stream_error(error: StreamError) -> Error {
+    let kind = if matches!(
+        &error,
+        StreamError::RemoteTerminate { code, .. } if *code == Code::H3_REQUEST_REJECTED
+    ) {
         Kind::Unprocessed
     } else {
         Kind::Failed
@@ -305,7 +317,7 @@ impl RecvBody {
             }
             Poll::Ready(Err(error)) => {
                 self.stage = RecvStage::Done;
-                Poll::Ready(Some(Err(stream_error(error))))
+                Poll::Ready(Some(Err(after_open_stream_error(error))))
             }
         }
     }
@@ -323,7 +335,7 @@ impl RecvBody {
             }
             Poll::Ready(Err(error)) => {
                 self.stage = RecvStage::Done;
-                Poll::Ready(Some(Err(stream_error(error))))
+                Poll::Ready(Some(Err(after_open_stream_error(error))))
             }
         }
     }
@@ -408,13 +420,13 @@ where
         if let Err(error) = send_request_frame(&mut send_stream, frame).await {
             return match error {
                 StreamError::RemoteTerminate { .. } => Ok(()),
-                other => Err(stream_error(other)),
+                other => Err(after_open_stream_error(other)),
             };
         }
     }
     match send_stream.finish().await {
         Ok(()) | Err(StreamError::RemoteTerminate { .. }) => Ok(()),
-        Err(error) => Err(stream_error(error)),
+        Err(error) => Err(after_open_stream_error(error)),
     }
 }
 
@@ -422,7 +434,10 @@ async fn recv_response_head(
     recv_stream: &mut ClientRecvStream,
 ) -> Result<http::response::Parts, Error> {
     loop {
-        let response = recv_stream.recv_response().await.map_err(stream_error)?;
+        let response = recv_stream
+            .recv_response()
+            .await
+            .map_err(after_open_stream_error)?;
         if !response.status().is_informational() {
             return Ok(response.into_parts().0);
         }
@@ -523,14 +538,22 @@ impl Connection {
         let mut sender = self.sender.clone();
         let stream = match sender.send_request(request).await {
             Ok(stream) => stream,
-            Err(error) => return Err(SendOutcome::from_error(stream_error(error), Some(body))),
+            Err(error) => {
+                return Err(SendOutcome::from_error(
+                    open_stream_error(error),
+                    Some(body),
+                ));
+            }
         };
         let (mut send_stream, mut recv_stream) = stream.split();
         if body.is_end_stream() {
             if let Err(error) = send_stream.finish().await
                 && !matches!(error, StreamError::RemoteTerminate { .. })
             {
-                return Err(SendOutcome::from_error(stream_error(error), Some(body)));
+                return Err(SendOutcome::from_error(
+                    after_open_stream_error(error),
+                    Some(body),
+                ));
             }
             let head = recv_response_head(&mut recv_stream)
                 .await

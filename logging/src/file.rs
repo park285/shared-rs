@@ -2,10 +2,12 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
-use std::sync::mpsc::{self, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::sync::Arc;
+
+use crate::sync::Mutex;
+use crate::sync::atomic::Ordering;
+use crate::sync::mpsc::{self, SyncSender};
+use crate::sync::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -14,6 +16,7 @@ use jiff::Timestamp;
 use super::backup::Names;
 use super::maintenance::Trigger;
 use super::perm::{self, FILE_MODE};
+use super::stdout::{CLOSE_TIMEOUT, Stopped};
 use super::{ARCHIVE_DIR, COMPRESS_SUFFIX, Clock, Counters, dir_of, lock};
 
 #[cfg(test)]
@@ -25,64 +28,127 @@ pub const FILE_QUEUE_DEPTH: usize = 256;
 type Sender = SyncSender<Bytes>;
 
 #[derive(Debug)]
+struct FileLedger {
+    sender: Option<Sender>,
+    unsettled: u64,
+    abandoned: bool,
+}
+
+#[derive(Debug)]
 pub struct FileQueue {
     lane: Arc<FileLane>,
-    sender: Mutex<Option<Sender>>,
+    ledger: Arc<Mutex<FileLedger>>,
     writer: Mutex<Option<JoinHandle<()>>>,
+    stopped: Stopped,
 }
 
 impl FileQueue {
     pub fn start(lane: FileLane) -> io::Result<Self> {
         let lane = Arc::new(lane);
         let (sender, receiver) = mpsc::sync_channel::<Bytes>(FILE_QUEUE_DEPTH);
-        let owned = Arc::clone(&lane);
+        let (stopped, waiter) = mpsc::sync_channel(1);
+        let ledger = Arc::new(Mutex::new(FileLedger {
+            sender: Some(sender),
+            unsettled: 0,
+            abandoned: false,
+        }));
+        let owned_lane = Arc::clone(&lane);
+        let owned_ledger = Arc::clone(&ledger);
         let writer = thread::Builder::new()
             .name("log-file".to_owned())
-            .spawn(move || {
-                for line in receiver {
-                    owned.write(&line);
-                }
-            })?;
+            .spawn(move || run_writer(&owned_lane, &owned_ledger, &receiver, &stopped))?;
         Ok(Self {
             lane,
-            sender: Mutex::new(Some(sender)),
+            ledger,
             writer: Mutex::new(Some(writer)),
+            stopped: Stopped::from_receiver(waiter),
         })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(shuttle)))]
     pub fn path(&self) -> &Path {
         self.lane.path()
     }
 
     pub fn send(&self, line: Bytes) {
-        let sender = lock(&self.sender).clone();
-        let Some(sender) = sender else {
-            drop(lock(&self.writer));
-            self.lane.write(&line);
-            return;
+        let mut ledger = lock(&self.ledger);
+        let accepted = if !ledger.abandoned
+            && let Some(sender) = ledger.sender.as_ref()
+            && sender.try_send(line).is_ok()
+        {
+            ledger.unsettled += 1;
+            true
+        } else {
+            false
         };
-        match sender.try_send(line) {
-            Ok(()) => {}
-            Err(TrySendError::Full(_)) => {
-                self.lane
-                    .counters
-                    .file_dropped
-                    .fetch_add(1, Ordering::Relaxed);
-            }
-            Err(TrySendError::Disconnected(line)) => {
-                drop(lock(&self.writer));
-                self.lane.write(&line);
-            }
+        drop(ledger);
+        if !accepted {
+            self.lane
+                .counters
+                .file_dropped
+                .fetch_add(1, Ordering::Relaxed);
         }
     }
 
     pub fn close(&self) {
         let mut writer = lock(&self.writer);
-        drop(lock(&self.sender).take());
+        drop(lock(&self.ledger).sender.take());
         if let Some(writer) = writer.take() {
-            writer.join().ok();
+            if self.stopped.wait(CLOSE_TIMEOUT) {
+                writer.join().ok();
+            } else {
+                self.abandon();
+            }
         }
+    }
+
+    fn abandon(&self) {
+        let mut ledger = lock(&self.ledger);
+        if ledger.abandoned {
+            return;
+        }
+        ledger.abandoned = true;
+        let dropped = std::mem::take(&mut ledger.unsettled);
+        drop(ledger);
+        if dropped > 0 {
+            self.lane
+                .counters
+                .file_dropped
+                .fetch_add(dropped, Ordering::Relaxed);
+        }
+    }
+}
+
+fn run_writer(
+    lane: &FileLane,
+    ledger: &Mutex<FileLedger>,
+    receiver: &mpsc::Receiver<Bytes>,
+    stopped: &SyncSender<()>,
+) {
+    for line in receiver {
+        if !write_and_settle(lane, ledger, &line) {
+            break;
+        }
+    }
+    stopped.try_send(()).ok();
+}
+
+fn write_and_settle(lane: &FileLane, ledger: &Mutex<FileLedger>, bytes: &[u8]) -> bool {
+    if lock(ledger).abandoned {
+        return false;
+    }
+    lane.write(bytes);
+    let mut guard = lock(ledger);
+    if guard.abandoned {
+        return false;
+    }
+    guard.unsettled = guard.unsettled.saturating_sub(1);
+    true
+}
+
+impl Drop for FileQueue {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -158,9 +224,9 @@ impl FileLane {
         } else {
             false
         };
-        if active.size + length > self.max_bytes {
+        if active.size.saturating_add(length) > self.max_bytes {
             active.size = current_size(active)?;
-            if active.size + length > self.max_bytes {
+            if active.size.saturating_add(length) > self.max_bytes {
                 self.rotate(active)?;
                 maintain = true;
             }
@@ -180,7 +246,7 @@ impl FileLane {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return self.open_new(active),
             Err(error) => return Err(error),
         };
-        if observed.len() + length >= self.max_bytes {
+        if observed.len().saturating_add(length) > self.max_bytes {
             return self.rotate(active);
         }
         match open_append(&self.path, &observed) {

@@ -23,8 +23,10 @@ use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinHandle;
 
 use super::{Drained, RequestBody, Server, ServerOptions};
-use crate::testing::{Files, Pair, client, client_for, files, only, pair, pair_for, read_all};
-use crate::{Error, Kind, parse_trust_anchors};
+use crate::testing::{Files, Pair, client, files, only, pair, pair_for, read_all};
+use crate::{
+    Error, Kind, QuicSettings, client_config, parse_pinned_trust_anchors, parse_trust_anchors,
+};
 
 struct Running {
     address: SocketAddr,
@@ -244,7 +246,18 @@ async fn reload_intervals_past_the_clock_range_are_refused() {
 async fn a_leaf_listed_as_its_own_root_is_trusted_for_an_ip_name() {
     let identity = pair_for("127.0.0.1");
     let running = start(&identity, echo);
-    let client = client_for(&identity.certificate, running.address, "127.0.0.1");
+    let anchors = parse_pinned_trust_anchors(identity.certificate.as_bytes()).expect("anchors");
+    let config = client_config(&anchors, QuicSettings::STACK).expect("client config");
+    let client = crate::Client::new(
+        config,
+        crate::ClientOptions {
+            host: running.address.ip().to_string(),
+            port: running.address.port(),
+            server_name: Some("127.0.0.1".to_owned()),
+            guard: None,
+            handshake_timeout: Some(Duration::from_secs(2)),
+        },
+    );
     let response = client
         .send(post(running.address, "/listed"))
         .await

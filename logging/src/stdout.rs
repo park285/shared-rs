@@ -1,9 +1,10 @@
 use std::io::{self, Write};
 use std::mem;
-use std::sync::atomic::Ordering;
-use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::sync::{Arc, Mutex};
-use std::thread;
+use std::sync::Arc;
+
+use crate::sync::atomic::Ordering;
+use crate::sync::mpsc::{self, Receiver, SyncSender};
+use crate::sync::{Mutex, thread};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -74,11 +75,21 @@ pub struct StdoutLane {
 }
 
 #[derive(Debug)]
-pub struct Stopped(Receiver<()>);
+pub struct Stopped(Mutex<Receiver<()>>);
 
 impl Stopped {
+    #[cfg(not(all(test, shuttle)))]
+    pub const fn from_receiver(receiver: Receiver<()>) -> Self {
+        Self(Mutex::new(receiver))
+    }
+
+    #[cfg(all(test, shuttle))]
+    pub fn from_receiver(receiver: Receiver<()>) -> Self {
+        Self(Mutex::new(receiver))
+    }
+
     pub fn wait(&self, timeout: Duration) -> bool {
-        self.0.recv_timeout(timeout).is_ok()
+        lock(&self.0).recv_timeout(timeout).is_ok()
     }
 }
 
@@ -105,7 +116,7 @@ impl StdoutLane {
             .name("log-stdout".to_owned())
             .spawn(move || writer.run(&receiver, &stopped))?;
         let lane = Self { ledger, counters };
-        Ok((lane, Stopped(waiter)))
+        Ok((lane, Stopped::from_receiver(waiter)))
     }
 
     pub fn send(&self, line: Queued) {
@@ -134,6 +145,12 @@ impl StdoutLane {
         self.counters
             .stdout_dropped
             .fetch_add(unsettled, Ordering::Relaxed);
+    }
+}
+
+impl Drop for StdoutLane {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
