@@ -91,7 +91,7 @@ jobs:
                 dir_set[jsonv]=1
                 dir_set[workercontract]=1
                 ;;
-              healthprobe/* | kakaoformat/* | logging/* | sqlitedb/* | workercontract/*)
+              cache/* | healthprobe/* | kakaoformat/* | logging/* | sqlitedb/* | workercontract/*)
                 dir_set[${path%%/*}]=1
                 ;;
               *)

@@ -1,5 +1,5 @@
 [workspace]
-members = ["envutil", "healthprobe", "httputil", "iris-h3", "jsonv", "kakaoformat", "logging", "sqlitedb", "workercontract"]
+members = ["cache", "envutil", "healthprobe", "httputil", "iris-h3", "jsonv", "kakaoformat", "logging", "sqlitedb", "workercontract"]
 resolver = "3"
 
 [workspace.package]

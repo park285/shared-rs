@@ -8,6 +8,7 @@
 
 | crates.io 패키지 | 라이브러리 이름 | 역할 |
 |---|---|---|
+| `iris-shared-cache` | `cache` | zero-`unsafe` SIEVE 축출 캐시, 동기·비동기 SingleFlight 요청 병합, 스코프 세대 펜스 |
 | `iris-shared-envutil` | `envutil` | 불변 환경 스냅샷, `SecretString`, `FromStr` 파싱, dotenv 로더 |
 | `iris-shared-healthprobe` | `healthprobe` | 컨테이너 HTTP/1.1·HTTP/3 상태 확인 실행기(`TargetUrl`, `ClientPool`, `ExitCode`) |
 | `iris-shared-httputil` | `httputil` | `checked_add` 제한 본문 읽기와 HMAC 블라인딩 상수 시간 비교 |
@@ -39,8 +40,9 @@ bash scripts/ci/verify-tools.sh scan
 
 `make rust`는 `cargo fmt` 확인, clippy 게이트, `cargo test --workspace --locked`를 실행합니다. `make rust-audit`는 `cargo audit`와 `cargo deny`를 실행합니다.
 
-## 크레이트별 v0.2 설계 요약
+## 크레이트별 설계 요약
 
+- **`cache`**: 인덱스 슬랩 기반 zero-`unsafe` `SieveCache`(건수·바이트·단일 항목 상한, `Admit::{Evict, OnlyIfRoom}`, TTL 만료, `retain`/`retain_into`/`purge_expired_into`/`evict_one`, `EvictionReport`), 읽기 락 무경합 `ConcurrentSieveCache`(`RwLock` + Test-and-Set `AtomicBool`), `SyncFlight`(std) 및 `tokio` feature의 `SingleFlight`(`CancelPolicy::{DetachOnCancel, AbortWhenAbandoned}`, `WaitLimit::{Timeout, Deadline}`, `retain`, 패닉/취소 격리), `Generations`(SIEVE 기반 고정 상한 `written` 추적과 FNV-1a 64-stripe `commit` 펜스)를 제공합니다.
 - **`envutil`**: `zeroize::Zeroizing<String>` 기반 `SecretString`(복제·평문 비교 금지, `Debug` 마스킹), `rustix::fs::open` 단일 오픈과 `0o7777` 권한 검사, 제네릭 `Env::parse<T: FromStr>`와 `Env::path`·`Env::secret`, `thiserror::Error`를 제공합니다.
 - **`jsonv`**: `Syntax::STRICT`와 `Syntax::STRICT_EXACT` 단일 패스 파서·`serde::Deserializer` 및 `RawJson`을 제공합니다.
 - **`httputil`**: `OnceLock<hmac::Key>` 랜덤 키로 HMAC-SHA256 블라인딩 후 `subtle::ConstantTimeEq`를 수행하는 `constant_time_eq`와 `checked_add`·단일 청크 무복사 빠른 경로를 지원하는 `read_limited`를 제공합니다.

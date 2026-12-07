@@ -1,0 +1,614 @@
+#![cfg(not(shuttle))]
+
+use std::collections::{HashMap, VecDeque};
+use std::hash::Hash;
+use std::time::{Duration, Instant};
+
+use super::{Admit, EvictionReport, InsertOptions, Limits, Removed, SieveCache};
+
+fn assert_invariants<K: Clone + Eq + Hash + std::fmt::Debug, V>(cache: &SieveCache<K, V>) {
+    let active = cache.slots.iter().filter(|slot| slot.is_some()).count();
+    let within_bytes = cache
+        .limits
+        .max_bytes
+        .is_none_or(|max| cache.bytes() <= max);
+    let hand_valid = cache.hand.is_none_or(|hand| cache.slots[hand].is_some());
+    assert_eq!(
+        (
+            active,
+            active + cache.free.len(),
+            cache.len() <= cache.limits.max_entries,
+            within_bytes,
+            hand_valid,
+        ),
+        (cache.index.len(), cache.slots.len(), true, true, true)
+    );
+    assert_list_invariants(cache);
+}
+
+fn collect_forward<K: Clone + Eq + Hash + std::fmt::Debug, V>(
+    cache: &SieveCache<K, V>,
+) -> (Vec<usize>, usize) {
+    let mut forward = Vec::with_capacity(cache.len());
+    let mut total_bytes = 0usize;
+    let mut cursor = cache.head;
+    while let Some(id) = cursor {
+        let slot = cache.slots[id].as_ref().expect("head chain slot present");
+        assert_eq!(cache.index.get(&slot.key), Some(&id));
+        total_bytes += slot.weight;
+        forward.push(id);
+        cursor = slot.next;
+    }
+    (forward, total_bytes)
+}
+
+fn assert_list_invariants<K: Clone + Eq + Hash + std::fmt::Debug, V>(cache: &SieveCache<K, V>) {
+    let (forward, total_bytes) = collect_forward(cache);
+    let mut backward = Vec::with_capacity(cache.len());
+    let mut back_cursor = cache.tail;
+    while let Some(id) = back_cursor {
+        let slot = cache.slots[id].as_ref().expect("tail chain slot present");
+        backward.push(id);
+        back_cursor = slot.prev;
+    }
+    backward.reverse();
+    assert_eq!(
+        (forward.len(), total_bytes, forward),
+        (cache.len(), cache.bytes(), backward)
+    );
+}
+
+const fn next_rand(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
+}
+
+#[test]
+fn entry_and_byte_limits_track_eviction_reasons() {
+    let mut cache = SieveCache::new(Limits::with_bytes(2, 250));
+    let s1 = cache
+        .insert_with("a", 1, InsertOptions::weighted(80))
+        .stored;
+    let s2 = cache
+        .insert_with("b", 2, InsertOptions::weighted(80))
+        .stored;
+    let hit_a = cache.get("a").copied();
+    let by_count = cache.insert_with("c", 3, InsertOptions::weighted(80));
+    let after_count = (cache.get("b").copied(), cache.get("a").copied());
+    let by_bytes = cache.insert_with("d", 4, InsertOptions::weighted(200));
+    assert_eq!(
+        (
+            s1,
+            s2,
+            hit_a,
+            by_count.evicted,
+            after_count,
+            by_bytes.evicted,
+            cache.len(),
+            cache.bytes(),
+        ),
+        (
+            true,
+            true,
+            Some(1),
+            EvictionReport {
+                by_count: 1,
+                by_bytes: 0,
+                expired: 0,
+                bytes: 80,
+            },
+            (None, Some(1)),
+            EvictionReport {
+                by_count: 0,
+                by_bytes: 2,
+                expired: 0,
+                bytes: 160,
+            },
+            1,
+            200,
+        )
+    );
+    assert_invariants(&cache);
+}
+
+#[test]
+fn zero_weight_and_oversized_entries_are_rejected() {
+    let mut disabled = SieveCache::new(Limits::entries(0));
+    let disabled_ok = !disabled.insert("a", 1).stored && disabled.is_full();
+
+    let mut cache = SieveCache::new(Limits::with_bytes(4, 100).with_max_entry_bytes(60));
+    let results = [
+        cache
+            .insert_with("zero", 0, InsertOptions::weighted(0))
+            .stored,
+        cache
+            .insert_with("over_entry", 1, InsertOptions::weighted(61))
+            .stored,
+        cache
+            .insert_with("over_total", 2, InsertOptions::weighted(101))
+            .stored,
+        cache
+            .insert_with("ok", 3, InsertOptions::weighted(60))
+            .stored,
+    ];
+    assert_eq!(
+        (disabled_ok, results, cache.len(), cache.bytes()),
+        (true, [false, false, false, true], 1, 60)
+    );
+    assert_invariants(&cache);
+}
+
+#[test]
+fn overflowing_weight_evicts_instead_of_wrapping_total_bytes() {
+    let mut cache = SieveCache::new(Limits::entries(4));
+    let first = cache.insert_with("a", 1, InsertOptions::weighted(usize::MAX));
+    let rejected_room = cache.insert_with("b", 2, InsertOptions::only_if_room(1));
+    let second = cache.insert_with("b", 2, InsertOptions::weighted(1));
+    assert_eq!(
+        (
+            first.stored,
+            rejected_room.stored,
+            second.stored,
+            second.evicted.by_bytes,
+            cache.len(),
+            cache.bytes(),
+        ),
+        (true, false, true, 1, 1, 1)
+    );
+    assert_invariants(&cache);
+}
+
+#[test]
+fn only_if_room_keeps_existing_entries_and_handles_replacement() {
+    let mut cache = SieveCache::new(Limits::with_bytes(2, 100));
+    let s1 = cache
+        .insert_with("a", 1, InsertOptions::only_if_room(60))
+        .stored;
+    let s2 = cache
+        .insert_with("b", 2, InsertOptions::only_if_room(60))
+        .stored;
+    let s3 = cache
+        .insert_with("c", 3, InsertOptions::only_if_room(40))
+        .stored;
+    let full = cache.is_full();
+    let reject_grow = cache
+        .insert_with("a", 4, InsertOptions::only_if_room(70))
+        .stored;
+    let kept = cache.peek("a").copied();
+    let replaced = cache.insert_with("a", 5, InsertOptions::only_if_room(50));
+    assert_eq!(
+        (
+            [s1, s2, s3, full, reject_grow],
+            kept,
+            replaced.stored,
+            replaced.replaced,
+            cache.len(),
+            cache.bytes(),
+            cache.peek("a").copied(),
+        ),
+        (
+            [true, false, true, true, false],
+            Some(1),
+            true,
+            true,
+            2,
+            90,
+            Some(5)
+        )
+    );
+    assert_invariants(&cache);
+}
+
+#[test]
+fn ttl_expiration_prefers_expired_before_live_and_cleans_on_lookup() {
+    let start = Instant::now();
+    let later = start + Duration::from_secs(90);
+    let mut cache = SieveCache::new(Limits::with_ttl(2, Duration::from_secs(60)));
+    let _ = cache.insert_at("old".to_owned(), 1, start);
+    let _ = cache.insert_at("live".to_owned(), 2, later);
+    let outcome = cache.insert_at("new".to_owned(), 3, later);
+    let live_vals = (
+        cache.get_at("live", later).copied(),
+        cache.get_at("new", later).copied(),
+    );
+    let expired_at = later + Duration::from_secs(60);
+    let peek_none = cache.peek_at("live", expired_at).is_none();
+    let len_after_peek = cache.len();
+    let quiet_none = cache.peek_quiet_at("live", expired_at).is_none();
+    let len_after_quiet = cache.len();
+    let get_none = cache.get_at("new", expired_at).is_none();
+    assert_eq!(
+        (
+            outcome.stored,
+            outcome.evicted.expired,
+            outcome.evicted.total_evicted(),
+            live_vals,
+            peek_none,
+            len_after_peek,
+            quiet_none,
+            len_after_quiet,
+            get_none,
+            cache.len(),
+        ),
+        (true, 1, 0, (Some(2), Some(3)), true, 2, true, 1, true, 0)
+    );
+    assert_invariants(&cache);
+}
+
+#[test]
+fn only_if_room_reclaims_expired_entries_before_rejecting() {
+    let start = Instant::now();
+    let later = start + Duration::from_secs(61);
+    let mut cache =
+        SieveCache::new(Limits::with_bytes(1, 100).with_opt_ttl(Some(Duration::from_secs(60))));
+    let first = cache.insert_with("old", 1, InsertOptions::only_if_room(80).at(start));
+    let second = cache.insert_with("fresh", 2, InsertOptions::only_if_room(80).at(later));
+    assert_eq!(
+        (
+            first.stored,
+            second.stored,
+            second.evicted.expired,
+            second.evicted.bytes,
+            cache.get_at("fresh", later).copied(),
+        ),
+        (true, true, 1, 80, Some(2))
+    );
+    assert_invariants(&cache);
+}
+
+#[test]
+fn overwritten_key_refreshes_position_and_does_not_double_count_bytes() {
+    let mut cache = SieveCache::new(Limits::with_bytes(2, 100));
+    let _ = cache.insert_with("a", 1, InsertOptions::weighted(40));
+    let _ = cache.insert_with("b", 2, InsertOptions::weighted(40));
+    let updated = cache.insert_with("a", 3, InsertOptions::weighted(50));
+    let mid = (cache.len(), cache.bytes());
+    let third = cache.insert_with("c", 4, InsertOptions::weighted(40));
+    assert_eq!(
+        (
+            updated.stored,
+            updated.replaced,
+            mid,
+            third.stored,
+            cache.peek("a").copied(),
+            cache.peek("b").copied(),
+            cache.peek("c").copied(),
+        ),
+        (true, true, (2, 90), true, Some(3), None, Some(4))
+    );
+    assert_invariants(&cache);
+}
+
+#[test]
+fn sieve_retains_hot_entries_during_one_shot_scan_and_quiet_peek() {
+    let mut cache = SieveCache::new(Limits::entries(3));
+    for (key, value) in [("hot", 1), ("a", 2), ("b", 3)] {
+        let _ = cache.insert(key, value);
+    }
+    let touch_hot = cache.get("hot").copied();
+    let quiet_a = (cache.peek("a").copied(), cache.peek_quiet("a").copied());
+    let _ = cache.insert("c", 4);
+    let after_scan = (cache.peek("hot").copied(), cache.peek("a").copied());
+    let _ = cache.get("b");
+    let _ = cache.get("c");
+    let _ = cache.get("hot");
+    let wrap = cache.insert("d", 5).stored;
+    assert_eq!(
+        (touch_hot, quiet_a, after_scan, wrap, cache.len()),
+        (Some(1), (Some(2), Some(2)), (Some(1), None), true, 3)
+    );
+    assert_invariants(&cache);
+}
+
+#[test]
+fn retain_and_clear_preserve_slab_invariants() {
+    let mut cache = SieveCache::new(Limits::with_bytes(10, 1000));
+    for file in 0..3_usize {
+        let _ = cache.insert_with((1_u64, file), file, InsertOptions::weighted(10));
+        let _ = cache.insert_with((2_u64, file), file, InsertOptions::weighted(20));
+    }
+    let removed = cache.retain(|(generation, _), _| *generation != 1);
+    let after_retain = (
+        cache.len(),
+        cache.bytes(),
+        cache.peek(&(1, 0)).copied(),
+        cache.peek(&(2, 0)).copied(),
+    );
+    assert_invariants(&cache);
+
+    cache.clear();
+    let after_clear = (cache.is_empty(), cache.bytes());
+    assert_invariants(&cache);
+    let reused = cache
+        .insert_with((3, 0), 99, InsertOptions::weighted(50))
+        .stored;
+    assert_eq!(
+        (removed, after_retain, after_clear, reused),
+        (
+            Removed {
+                count: 3,
+                bytes: 30
+            },
+            (3, 60, None, Some(0)),
+            (true, 0),
+            true,
+        )
+    );
+    assert_invariants(&cache);
+}
+
+#[test]
+fn evict_one_and_into_collectors_return_removed_values() {
+    let start = Instant::now();
+    let later = start + Duration::from_secs(60);
+    let mut cache = SieveCache::new(Limits::with_ttl(4, Duration::from_secs(30)));
+    let _ = cache.insert_at("old", 1, start);
+    let _ = cache.insert_at("keep", 2, later);
+    let _ = cache.insert_at("drop", 3, later);
+
+    let mut expired = Vec::new();
+    let purged = cache.purge_expired_into(later, &mut expired);
+    let mut retained = Vec::new();
+    let pruned = cache.retain_into(|k, _| *k == "keep", &mut retained);
+    let _ = cache.insert_at("hot", 4, later);
+    let _ = cache.get_shared_at("hot", later);
+    let evicted = cache.evict_one();
+    assert_eq!(
+        (
+            purged.count,
+            expired,
+            pruned.count,
+            retained,
+            evicted,
+            cache.len()
+        ),
+        (1, vec![1], 1, vec![3], Some(2), 1)
+    );
+    assert_invariants(&cache);
+}
+
+#[test]
+fn randomized_operations_preserve_all_invariants() {
+    let mut cache =
+        SieveCache::new(Limits::with_bytes(32, 1024).with_opt_ttl(Some(Duration::from_secs(20))));
+    let base = Instant::now();
+    let mut rng = 0x51e7_cafe_1234_5678_u64;
+    for step in 0..4_000_u64 {
+        apply_random_step(&mut cache, &mut rng, base, step);
+        assert_invariants(&cache);
+    }
+}
+
+fn apply_random_step(cache: &mut SieveCache<u64, u64>, rng: &mut u64, base: Instant, step: u64) {
+    let now = base + Duration::from_secs(step / 50);
+    let key = next_rand(rng) % 80;
+    match next_rand(rng) % 6 {
+        0 | 1 => {
+            let weight = usize::try_from((next_rand(rng) % 120) + 1).expect("fits");
+            let admit = if next_rand(rng).is_multiple_of(4) {
+                Admit::OnlyIfRoom
+            } else {
+                Admit::Evict
+            };
+            let _ = cache.insert_with(key, step, InsertOptions::with_admit(weight, admit).at(now));
+        }
+        2 => {
+            let _ = cache.get_at(&key, now);
+        }
+        3 => {
+            let _ = cache.peek_quiet_at(&key, now);
+        }
+        4 => {
+            let _ = cache.remove(&key);
+        }
+        _ => {
+            let _ = cache.retain(|k, _| *k % 7 != 0);
+        }
+    }
+}
+
+struct LruRef {
+    cap: usize,
+    order: VecDeque<u64>,
+    map: HashMap<u64, u64>,
+}
+
+impl LruRef {
+    fn new(cap: usize) -> Self {
+        Self {
+            cap,
+            order: VecDeque::new(),
+            map: HashMap::new(),
+        }
+    }
+
+    fn access(&mut self, key: u64) -> bool {
+        if self.map.contains_key(&key) {
+            if let Some(pos) = self.order.iter().position(|k| *k == key) {
+                self.order.remove(pos);
+            }
+            self.order.push_back(key);
+            return true;
+        }
+        if self.map.len() >= self.cap
+            && let Some(old) = self.order.pop_front()
+        {
+            self.map.remove(&old);
+        }
+        self.order.push_back(key);
+        self.map.insert(key, key);
+        false
+    }
+}
+
+struct FifoRef {
+    cap: usize,
+    order: VecDeque<u64>,
+    map: HashMap<u64, u64>,
+}
+
+impl FifoRef {
+    fn new(cap: usize) -> Self {
+        Self {
+            cap,
+            order: VecDeque::new(),
+            map: HashMap::new(),
+        }
+    }
+
+    fn access(&mut self, key: u64) -> bool {
+        if self.map.contains_key(&key) {
+            return true;
+        }
+        if self.map.len() >= self.cap
+            && let Some(old) = self.order.pop_front()
+        {
+            self.map.remove(&old);
+        }
+        self.order.push_back(key);
+        self.map.insert(key, key);
+        false
+    }
+}
+
+fn build_zipf_scan_workload() -> Vec<u64> {
+    let mut trace = Vec::with_capacity(6_000);
+    let mut rng = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut scan_key = 10_000_u64;
+    for round in 0..40_u64 {
+        for _ in 0..80 {
+            let draw = next_rand(&mut rng) % 100;
+            let key = if draw < 70 {
+                next_rand(&mut rng) % 24
+            } else {
+                24 + (next_rand(&mut rng) % 80)
+            };
+            trace.push(key);
+        }
+        if round % 2 == 1 {
+            for _ in 0..64 {
+                trace.push(scan_key);
+                scan_key += 1;
+            }
+        }
+    }
+    trace
+}
+
+#[test]
+fn sieve_outperforms_lru_and_fifo_on_zipf_plus_oneshot_scan() {
+    let cap = 64;
+    let workload = build_zipf_scan_workload();
+    let mut sieve = SieveCache::new(Limits::entries(cap));
+    let mut lru = LruRef::new(cap);
+    let mut fifo = FifoRef::new(cap);
+    let (mut sieve_hits, mut lru_hits, mut fifo_hits) = (0usize, 0usize, 0usize);
+    for key in workload {
+        if sieve.get(&key).is_some() {
+            sieve_hits += 1;
+        } else {
+            let _ = sieve.insert(key, key);
+        }
+        lru_hits += usize::from(lru.access(key));
+        fifo_hits += usize::from(fifo.access(key));
+    }
+    assert!(
+        sieve_hits > lru_hits && sieve_hits > fifo_hits,
+        "expected SIEVE ({sieve_hits}) > LRU ({lru_hits}) and FIFO ({fifo_hits})"
+    );
+    assert_invariants(&sieve);
+}
+
+#[test]
+fn get_mut_marks_visited_and_expires_stale_entries() {
+    let base = Instant::now();
+    let mut cache = SieveCache::new(Limits::with_ttl(2, Duration::from_secs(10)));
+    let _ = cache.insert_at("a", 1usize, base);
+    let _ = cache.insert_at("b", 2usize, base);
+    if let Some(value) = cache.get_mut_at("a", base + Duration::from_secs(1)) {
+        *value = 10;
+    }
+    let _ = cache.insert_at("c", 3usize, base + Duration::from_secs(2));
+    assert_eq!(cache.peek_at("a", base + Duration::from_secs(2)), Some(&10));
+    assert_eq!(cache.peek_at("b", base + Duration::from_secs(2)), None);
+    assert_eq!(cache.get_mut_at("a", base + Duration::from_secs(10)), None);
+    assert_eq!(cache.len(), 1);
+    assert_invariants(&cache);
+}
+
+#[test]
+fn iter_and_values_mut_visit_only_live_slots() {
+    let mut cache = SieveCache::new(Limits::entries(3));
+    let _ = cache.insert("a", 1usize);
+    let _ = cache.insert("b", 2usize);
+    let _ = cache.insert("c", 3usize);
+    assert_eq!(cache.remove("b"), Some(2));
+    for value in cache.values_mut() {
+        *value *= 10;
+    }
+    let mut pairs = cache.iter().map(|(k, v)| (*k, *v)).collect::<Vec<_>>();
+    pairs.sort_unstable();
+    assert_eq!(pairs, vec![("a", 10), ("c", 30)]);
+    let mut vals = cache.values().copied().collect::<Vec<_>>();
+    vals.sort_unstable();
+    assert_eq!(vals, vec![10, 30]);
+    assert_invariants(&cache);
+}
+
+#[test]
+fn clone_preserves_sieve_visited_state_and_isolation() {
+    let mut cache = SieveCache::new(Limits::entries(2));
+    let _ = cache.insert("a", 1usize);
+    let _ = cache.insert("b", 2usize);
+    assert_eq!(cache.get("a"), Some(&1));
+
+    let mut cloned = cache.clone();
+    assert_invariants(&cloned);
+    let _ = cloned.insert("c", 3usize);
+    assert_eq!(cloned.peek("a"), Some(&1));
+    assert_eq!(cloned.peek("b"), None);
+    assert_eq!(cloned.peek("c"), Some(&3));
+    assert_eq!(cache.peek("b"), Some(&2));
+    assert_eq!(cache.peek("c"), None);
+    assert_invariants(&cache);
+    assert_invariants(&cloned);
+}
+
+#[test]
+fn expired_same_key_reinsert_reports_expired_consistently() {
+    let base = Instant::now();
+    let limits = Limits::with_ttl(2, Duration::from_secs(10));
+    let mut evicting = SieveCache::new(limits);
+    let mut room_only = SieveCache::new(limits);
+    let _ = evicting.insert_at("a", 1usize, base);
+    let _ = room_only.insert_at("a", 1usize, base);
+
+    let later = base + Duration::from_secs(10);
+    let out_evict = evicting.insert_at("a", 2usize, later);
+    let out_room = room_only.insert_with("a", 2usize, InsertOptions::only_if_room(0).at(later));
+    assert_eq!(
+        (
+            out_evict.stored,
+            out_evict.replaced,
+            out_evict.evicted.expired
+        ),
+        (true, false, 1)
+    );
+    assert_eq!(
+        (out_room.stored, out_room.replaced, out_room.evicted.expired),
+        (true, false, 1)
+    );
+    assert_invariants(&evicting);
+    assert_invariants(&room_only);
+}
+
+#[test]
+fn zero_max_entry_bytes_reports_is_full() {
+    let mut cache = SieveCache::<&str, usize>::new(Limits::entries(4).with_max_entry_bytes(0));
+    assert!(cache.is_full());
+    let outcome = cache.insert_with("a", 1, InsertOptions::weighted(1));
+    assert!(!outcome.stored);
+    assert_invariants(&cache);
+}
