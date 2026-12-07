@@ -1,0 +1,32 @@
+[package]
+name = "iris-shared-cache"
+version = "0.1.0"
+description = "SIEVE eviction cache, singleflight request coalescing, and generation fences for iris-stack"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+keywords = ["iris", "cache", "sieve", "singleflight"]
+categories = ["caching", "concurrency"]
+
+[lib]
+name = "cache"
+path = "src/lib.rs"
+
+[features]
+default = []
+tokio = ["dep:tokio"]
+
+[dependencies]
+tokio = { workspace = true, features = ["rt", "sync", "time"], optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time", "test-util"] }
+
+[target.'cfg(shuttle)'.dev-dependencies]
+shuttle = "0.9.11"
+
+[lints]
+workspace = true

@@ -570,6 +570,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "iris-shared-cache"
+version = "0.1.0"
+dependencies = [
+ "shuttle",
+ "tokio",
+]
+
+[[package]]
 name = "iris-shared-envutil"
 version = "0.2.1"
 dependencies = [
