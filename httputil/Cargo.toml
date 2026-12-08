@@ -20,7 +20,6 @@ aws-lc-rs.workspace = true
 bytes.workspace = true
 http-body.workspace = true
 http-body-util.workspace = true
-subtle.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

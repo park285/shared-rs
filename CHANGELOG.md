@@ -3,6 +3,7 @@
 ## 미출시
 
 - **Go lint 규칙 제거:** Go 퇴역에 따라 메타에서 동기화하던 ast-grep 규칙 `.ast-grep/rules/no-real-sleep-in-go-tests.yml`을 지웠습니다. Fallback delta: none.
+- `httputil`: `constant_time_eq`의 마지막 비교를 `subtle::ConstantTimeEq`에서 `aws_lc_rs::constant_time::verify_slices_are_equal`로 바꾸고 작업공간의 `subtle` 직접 의존을 지움. 공개 API와 비교 결과는 같음. Fallback delta: none.
 
 ## v0.3.1 - 2026-12-08
 
