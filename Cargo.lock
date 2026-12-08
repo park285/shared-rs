@@ -638,7 +638,6 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
- "subtle",
  "thiserror",
  "tokio",
 ]

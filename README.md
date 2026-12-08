@@ -45,7 +45,7 @@ bash scripts/ci/verify-tools.sh scan
 - **`cache`**: 인덱스 슬랩 기반 zero-`unsafe` `SieveCache`(건수·바이트·단일 항목 상한, `Admit::{Evict, OnlyIfRoom}`, TTL 만료, `retain`/`retain_into`/`purge_expired_into`/`evict_one`, `EvictionReport`), 읽기 락 무경합 `ConcurrentSieveCache`(`RwLock` + Test-and-Set `AtomicBool`), `SyncFlight`(std) 및 `tokio` feature의 `SingleFlight`(`CancelPolicy::{DetachOnCancel, AbortWhenAbandoned}`, `WaitLimit::{Timeout, Deadline}`, `retain`, 패닉/취소 격리), `Generations`(SIEVE 기반 고정 상한 `written` 추적과 FNV-1a 64-stripe `commit` 펜스)를 제공합니다.
 - **`envutil`**: `zeroize::Zeroizing<String>` 기반 `SecretString`(복제·평문 비교 금지, `Debug` 마스킹), `rustix::fs::open` 단일 오픈과 `0o7777` 권한 검사, 제네릭 `Env::parse<T: FromStr>`와 `Env::path`·`Env::secret`, `thiserror::Error`를 제공합니다.
 - **`jsonv`**: `Syntax::STRICT`와 `Syntax::STRICT_EXACT` 단일 패스 파서·`serde::Deserializer` 및 `RawJson`을 제공합니다.
-- **`httputil`**: `OnceLock<hmac::Key>` 랜덤 키로 HMAC-SHA256 블라인딩 후 `subtle::ConstantTimeEq`를 수행하는 `constant_time_eq`와 `checked_add`·단일 청크 무복사 빠른 경로를 지원하는 `read_limited`를 제공합니다.
+- **`httputil`**: `OnceLock<hmac::Key>` 랜덤 키로 HMAC-SHA256 블라인딩 후 `aws_lc_rs::constant_time::verify_slices_are_equal`로 비교하는 `constant_time_eq`와 `checked_add`·단일 청크 무복사 빠른 경로를 지원하는 `read_limited`를 제공합니다.
 - **`kakaoformat`**: `pulldown_cmark` 단일 패스 스트리밍 `render`, `escape_markdown`, `code_ranges`를 제공합니다.
 - **`logging`**: 단일 RFC 8259 JSON 형식(`TRACE`, `ryu`, `itoa`, 비유한 float `null`), span·event 중복 키 0건 병합, 논블로킹 `try_send(Bytes)` 파일 레인(`Stats::file_dropped`), `rustix::fs` 권한 검사, `jiff::tz::TimeZone` DST 지원, `Clock` 트레이트를 제공합니다.
 - **`iris-h3`**: `TrustAnchors::{WebPki, PinnedLeaves}`, `CanonicalIp`와 `DialGuard::check(&self, CanonicalIp)`, `http_body::Body` 제네릭 `Server::serve`(스트림 오류 시 `finish()` 대신 즉시 reset), 풀듀플렉스 `Client::send`를 제공합니다.

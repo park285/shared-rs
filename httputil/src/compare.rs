@@ -1,8 +1,8 @@
 use std::sync::OnceLock;
 
+use aws_lc_rs::constant_time::verify_slices_are_equal;
 use aws_lc_rs::hmac::{HMAC_SHA256, Key, sign};
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
-use subtle::ConstantTimeEq;
 
 #[cfg(test)]
 mod tests;
@@ -26,5 +26,5 @@ pub fn constant_time_eq(
     let key = blinding_key();
     let left_tag = sign(key, left.as_ref());
     let right_tag = sign(key, right.as_ref());
-    left_tag.as_ref().ct_eq(right_tag.as_ref()).into()
+    verify_slices_are_equal(left_tag.as_ref(), right_tag.as_ref()).is_ok()
 }
