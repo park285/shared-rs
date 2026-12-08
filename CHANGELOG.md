@@ -2,6 +2,8 @@
 
 ## 미출시
 
+- **Go lint 규칙 제거:** Go 퇴역에 따라 메타에서 동기화하던 ast-grep 규칙 `.ast-grep/rules/no-real-sleep-in-go-tests.yml`을 지웠습니다. Fallback delta: none.
+
 ## v0.3.1 - 2026-12-08
 
 - `cache`(`iris-shared-cache` `0.1.0`): zero-`unsafe` 인덱스 슬랩 `SieveCache`(건수·바이트·단일 항목 상한, `Admit::{Evict, OnlyIfRoom}`, TTL, `retain`/`retain_into`/`purge_expired_into`/`evict_one`, 원인별 `EvictionReport`), `RwLock` + Test-and-Set `AtomicBool` 기반 읽기 무경합 `ConcurrentSieveCache`, 동기 `SyncFlight` 및 `tokio` feature 기반 `SingleFlight`(`CancelPolicy::{DetachOnCancel, AbortWhenAbandoned}`, `WaitLimit::{Timeout, Deadline}`, `retain`, 패닉/취소 안전 정리), SIEVE 고정 상한 `written` 추적과 64-stripe `commit` 펜스를 갖춘 `Generations` 크레이트를 추가함. Fallback delta: none.
