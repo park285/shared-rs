@@ -114,7 +114,7 @@ fn oversized_headers_frame() -> Vec<u8> {
     frame
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_oversized_header_section_is_answered_and_finished_not_reset() {
     let identity = pair();
     let running = start_with(&identity, echo, Duration::from_secs(1), |options| {
