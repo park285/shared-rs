@@ -463,7 +463,7 @@ async fn early(_request: http::Request<RequestBody>) -> http::Response<Full<Byte
     reply(StatusCode::OK, "early")
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_complete_response_survives_the_server_ending_the_request_early() {
     let identity = pair();
     let running = start(&identity, early);
