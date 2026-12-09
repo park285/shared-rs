@@ -2,6 +2,7 @@
 
 ## 미출시
 
+- **Go 퇴역 잔재 정리:** 메타에서 동기화하는 ast-grep 규칙 `.ast-grep/rules/no-comments.yml`에서 Go 블록(`no-comments-go`)을 지웠습니다. `workercontract` 계약 fixture `valid-envelope-chatbotrs.json`의 `runtime`을 실제 출력과 같은 `"rust"`로 고치고, 시험이 그 값을 덮어쓰던 루프를 지웠습니다. `logging`의 경로 축약 시험 예시를 `.rs` 경로로 바꿨습니다. Fallback delta: none.
 - `iris-h3` 시험: 4MiB 본문을 조기 종료하는 서버로 보내는 `a_complete_response_survives_the_server_ending_the_request_early`와 크기 초과 헤더를 보내는 `an_oversized_header_section_is_answered_and_finished_not_reset`을 2-worker 멀티스레드 런타임에서 돌림. 단일 스레드에서는 송신 중 서버가 소켓을 읽지 못해 실행마다 루프백 UDP datagram 168건·24건이 수신 버퍼 부족으로 버려졌고, 빌드 호스트의 `HostUDPReceiveBufferErrors` 경보를 일으켰음. 바꾼 뒤 각 5회 실행에서 0건·0~4건. 개발 의존성 `tokio`에 `rt-multi-thread` 기능을 더함. 공개 API와 배포 crate는 바뀌지 않음. Fallback delta: none.
 
 ## v0.3.2 - 2026-12-09
