@@ -4,6 +4,7 @@
 
 - **Go 퇴역 잔재 정리:** 메타에서 동기화하는 ast-grep 규칙 `.ast-grep/rules/no-comments.yml`에서 Go 블록(`no-comments-go`)을 지웠습니다. `workercontract` 계약 fixture `valid-envelope-chatbotrs.json`의 `runtime`을 실제 출력과 같은 `"rust"`로 고치고, 시험이 그 값을 덮어쓰던 루프를 지웠습니다. `logging`의 경로 축약 시험 예시를 `.rs` 경로로 바꿨습니다. Fallback delta: none.
 - `iris-h3` 시험: 4MiB 본문을 조기 종료하는 서버로 보내는 `a_complete_response_survives_the_server_ending_the_request_early`와 크기 초과 헤더를 보내는 `an_oversized_header_section_is_answered_and_finished_not_reset`을 2-worker 멀티스레드 런타임에서 돌림. 단일 스레드에서는 송신 중 서버가 소켓을 읽지 못해 실행마다 루프백 UDP datagram 168건·24건이 수신 버퍼 부족으로 버려졌고, 빌드 호스트의 `HostUDPReceiveBufferErrors` 경보를 일으켰음. 바꾼 뒤 각 5회 실행에서 0건·0~4건. 개발 의존성 `tokio`에 `rt-multi-thread` 기능을 더함. 공개 API와 배포 crate는 바뀌지 않음. Fallback delta: none.
+- **전환 뒤 남은 검사·Go 모방 정리:** `scripts/ci/cargo-clippy-gate.py`의 파일 800줄 한도를 지우고 clippy와 `clippy::tests_outside_test_module` 검사만 남겼습니다. CI에서 지워진 `gotext/*` 경로 분기를 뺐습니다. `kakaoformat`의 링크 문구 비교가 Go `EqualFold`를 옮긴 `simple_fold` 대신 `to_lowercase()` 비교를 쓰고, 유니코드 대소문자 접힘 시험을 더했습니다. `healthprobe` CLI 시험은 usage 문구 전체 대신 종료 코드 2, 빈 stdout, `usage: healthcheck` 접두만 확인합니다. `logging`·`iris-h3` 시험의 Go 이름을 정리했습니다. 공개 API와 CLI 플래그, `iris-h3` `PinnedLeaves`는 그대로입니다. Fallback delta: none.
 
 ## v0.3.2 - 2026-12-09
 

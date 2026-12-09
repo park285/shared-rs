@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use pulldown_cmark::{Event, LinkType, Parser, Tag, TagEnd};
 
-use self::script::{ScriptStack, eq_fold, raw_inline_html};
+use self::script::{ScriptStack, raw_inline_html};
 use self::table::{MAX_TABLE_OUTPUT_LINES, TableOutput, TableState};
 use crate::parser_options;
 use crate::spacing::cleanup_spacing;
@@ -540,7 +540,7 @@ impl<'a> Renderer<'a> {
             self.push_inline(&link.label);
             return;
         }
-        if link.label.is_empty() || eq_fold(&link.label, &link.destination) {
+        if link.label.is_empty() || link.label.to_lowercase() == link.destination.to_lowercase() {
             self.push_inline(&link.destination);
         } else if link.destination.is_empty() {
             self.push_inline(&link.label);

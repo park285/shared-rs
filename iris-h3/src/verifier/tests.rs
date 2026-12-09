@@ -66,7 +66,7 @@ fn rejected(error: rustls::Error) -> CertificateError {
 }
 
 #[test]
-fn a_listed_leaf_is_trusted_like_go_roots() {
+fn a_listed_leaf_is_trusted_as_root() {
     let (pem, der) = issued(&leaf_params("127.0.0.1"));
     verify(&pem, &der, "127.0.0.1").expect("CA-issued leaf listed as root");
     let mut params = leaf_params("127.0.0.1");
