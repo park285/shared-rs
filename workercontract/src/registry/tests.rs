@@ -91,10 +91,7 @@ pub fn fixture_registry() -> Registry {
 #[test]
 fn diagnostics_match_the_canonical_envelope() {
     let text = std::fs::read_to_string(fixture("valid-envelope-chatbotrs.json")).unwrap();
-    let mut expected: Value = serde_json::from_str(&text).unwrap();
-    for worker in expected["workers"].as_object_mut().unwrap().values_mut() {
-        worker["runtime"] = Value::from("rust");
-    }
+    let expected: Value = serde_json::from_str(&text).unwrap();
     let actual = serde_json::to_value(fixture_registry().diagnostics(sample_at(OBSERVED))).unwrap();
     assert_eq!(actual, expected);
 }

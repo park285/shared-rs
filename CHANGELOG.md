@@ -2,6 +2,8 @@
 
 ## 미출시
 
+- **Go 퇴역 잔재 정리:** 메타에서 동기화하는 ast-grep 규칙 `.ast-grep/rules/no-comments.yml`에서 Go 블록(`no-comments-go`)을 지웠습니다. `workercontract` 계약 fixture `valid-envelope-chatbotrs.json`의 `runtime`을 실제 출력과 같은 `"rust"`로 고치고, 시험이 그 값을 덮어쓰던 루프를 지웠습니다. `logging`의 경로 축약 시험 예시를 `.rs` 경로로 바꿨습니다. Fallback delta: none.
+
 ## v0.3.2 - 2026-12-09
 
 - `httputil`(`iris-shared-httputil` `0.2.1`): `constant_time_eq`의 마지막 비교를 `subtle::ConstantTimeEq`에서 `aws_lc_rs::constant_time::verify_slices_are_equal`로 바꾸고 작업공간의 `subtle` 직접 의존을 지움. 공개 API와 비교 결과는 같음. Fallback delta: none.

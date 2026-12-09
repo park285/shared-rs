@@ -13,7 +13,7 @@
   },
   "workers": {
     "webhook_inbox": {
-      "runtime": "go",
+      "runtime": "rust",
       "executor": {
         "enabled": true,
         "configuredWorkers": 16,
@@ -55,7 +55,7 @@
       }
     },
     "command": {
-      "runtime": "go",
+      "runtime": "rust",
       "executor": {
         "enabled": true,
         "configuredWorkers": 10,
@@ -97,7 +97,7 @@
       }
     },
     "draw": {
-      "runtime": "go",
+      "runtime": "rust",
       "executor": {
         "enabled": true,
         "configuredWorkers": 2,
@@ -139,7 +139,7 @@
       }
     },
     "summary": {
-      "runtime": "go",
+      "runtime": "rust",
       "executor": {
         "enabled": true,
         "configuredWorkers": 4,
@@ -181,7 +181,7 @@
       }
     },
     "compaction": {
-      "runtime": "go",
+      "runtime": "rust",
       "executor": {
         "enabled": true,
         "configuredWorkers": 2,
