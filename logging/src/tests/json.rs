@@ -91,11 +91,11 @@ fn floats_use_ryu_and_non_finite_values_become_null() {
 
 #[test]
 fn source_keeps_the_last_two_path_segments() {
-    assert_eq!(last_segments("a/b/c/d.go"), "c/d.go");
-    assert_eq!(last_segments("c/d.go"), "c/d.go");
-    assert_eq!(last_segments("d.go"), "d.go");
-    assert_eq!(last_segments("/d.go"), "/d.go");
-    assert_eq!(last_segments("/x/d.go"), "x/d.go");
+    assert_eq!(last_segments("a/b/c/d.rs"), "c/d.rs");
+    assert_eq!(last_segments("c/d.rs"), "c/d.rs");
+    assert_eq!(last_segments("d.rs"), "d.rs");
+    assert_eq!(last_segments("/d.rs"), "/d.rs");
+    assert_eq!(last_segments("/x/d.rs"), "x/d.rs");
 }
 
 #[test]

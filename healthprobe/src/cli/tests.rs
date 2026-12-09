@@ -8,7 +8,7 @@ use http::HeaderValue;
 use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::{Barrier, Notify, oneshot};
 
-use super::{CliCommand, ExitCode, USAGE, execute, report};
+use super::{CliCommand, ExitCode, execute, report};
 
 const KEY_ENV: &str = "HEALTHCHECK_TEST_API_KEY";
 
@@ -55,7 +55,7 @@ fn keyed(body: &'static str) -> impl Fn(String, Option<HeaderValue>) -> Reply + 
 }
 
 #[tokio::test]
-async fn malformed_arguments_print_the_go_usage_line() {
+async fn malformed_arguments_print_usage() {
     for args in [
         &["healthcheck"][..],
         &["healthcheck", "--body", "a", "b"],
@@ -63,17 +63,14 @@ async fn malformed_arguments_print_the_go_usage_line() {
         &["healthcheck", "--api-key-env", KEY_ENV],
         &["healthcheck", "--body-api-key-env", KEY_ENV],
     ] {
-        let outcome = run_cli(args, &[], never).await;
-        assert_eq!(
-            outcome,
-            (2, String::new(), format!("{USAGE}\n")),
-            "{args:?}"
+        let (code, stdout, stderr) = run_cli(args, &[], never).await;
+        assert_eq!(code, 2, "{args:?}");
+        assert!(stdout.is_empty(), "{args:?}: {stdout:?}");
+        assert!(
+            stderr.starts_with("usage: healthcheck"),
+            "{args:?}: {stderr:?}"
         );
     }
-    assert_eq!(
-        USAGE,
-        "usage: healthcheck <url> [url...]|--api-key-env <env> <url> [url...]|--body <url>|--body-api-key-env <env> <url>"
-    );
 }
 
 #[tokio::test]

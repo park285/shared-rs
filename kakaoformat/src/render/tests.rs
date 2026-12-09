@@ -277,24 +277,23 @@ fn nesting_beyond_the_limit_stays_unrendered() {
 }
 
 #[test]
-fn link_labels_fold_case_like_go() {
-    let labels = [
-        "[µ](μ)",
-        "[ſ](s)",
-        "[ς](σ)",
-        "[İ](i\u{307})",
-        "[ı](i)",
-        "[\u{212a}](k)",
-        "[ᾳ](ᾼ)",
-        "[ß](ẞ)",
-        "[ß](ss)",
-        "[ǅ](ǆ)",
-    ]
-    .map(|input| !render(input).contains("( "));
-    assert_eq!(
-        labels,
-        [
-            true, true, true, false, false, true, true, true, false, true
-        ]
-    );
+fn link_labels_collapse_when_lowercase_matches_destination() {
+    for (input, want) in [
+        ("[Foo](foo)", "foo"),
+        (
+            "[HTTPS://EXAMPLE.COM/Path](https://example.com/path)",
+            "https://example.com/path",
+        ),
+        ("[İ](i\u{307})", "i\u{307}"),
+        ("[ß](ẞ)", "ẞ"),
+        ("[ǅ](ǆ)", "ǆ"),
+        (
+            "[Label](https://example.com)",
+            "Label( https://example.com )",
+        ),
+        ("[](https://example.com)", "https://example.com"),
+        ("[Label]()", "Label"),
+    ] {
+        assert_eq!(render(input), want, "{input:?}");
+    }
 }

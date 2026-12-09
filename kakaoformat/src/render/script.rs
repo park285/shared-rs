@@ -131,24 +131,3 @@ fn break_tag(value: &str) -> bool {
     let rest = rest.trim_start_matches([' ', '\t', '\n', '\r', '\x0c']);
     rest.is_empty() || rest == "/"
 }
-
-pub fn eq_fold(left: &str, right: &str) -> bool {
-    left.chars()
-        .map(simple_fold)
-        .eq(right.chars().map(simple_fold))
-}
-
-fn simple_fold(ch: char) -> char {
-    if matches!(ch, '\u{130}' | '\u{131}') {
-        return ch;
-    }
-    single(ch.to_uppercase()).map_or_else(
-        || single(ch.to_lowercase()).unwrap_or(ch),
-        |upper| single(upper.to_lowercase()).unwrap_or(upper),
-    )
-}
-
-fn single(mut chars: impl Iterator<Item = char>) -> Option<char> {
-    let first = chars.next()?;
-    chars.next().is_none().then_some(first)
-}

@@ -75,10 +75,6 @@ jobs:
                 dir_set[healthprobe]=1
                 dir_set[workercontract]=1
                 ;;
-              gotext/*)
-                dir_set[gotext]=1
-                dir_set[workercontract]=1
-                ;;
               httputil/*)
                 dir_set[httputil]=1
                 dir_set[healthprobe]=1
