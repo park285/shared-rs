@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::error::Error;
 use std::fmt::{self, Write as _};
 
@@ -104,9 +105,11 @@ impl JsonVal {
     }
 }
 
+type JsonMember = (Cow<'static, str>, JsonVal);
+
 #[derive(Clone, Debug, Default)]
 pub struct JsonObj {
-    entries: Vec<(String, JsonVal)>,
+    entries: Vec<JsonMember>,
 }
 
 #[derive(Clone, Debug)]
@@ -127,19 +130,20 @@ impl JsonMerger {
         }
     }
 
-    pub fn insert_entries(&mut self, entries: &[Entry]) {
+    pub fn insert_entries(&mut self, entries: impl IntoIterator<Item = Entry>) {
         for entry in entries {
             self.insert_one(entry);
         }
     }
 
-    fn insert_one(&mut self, entry: &Entry) {
+    fn insert_one(&mut self, entry: Entry) {
         if !self.policy.dotted_groups {
             if RESERVED_KEYS.contains(&entry.name) {
-                self.reserved.set_scalar(entry.name, &entry.value);
+                self.reserved
+                    .set_scalar(Cow::Borrowed(entry.name), entry.value);
             } else {
-                self.obj.set_scalar(entry.name, &entry.value);
                 self.capture.set(entry.name, &entry.capture);
+                self.obj.set_scalar(Cow::Borrowed(entry.name), entry.value);
             }
             return;
         }
@@ -148,10 +152,10 @@ impl JsonMerger {
             .first()
             .is_some_and(|head| RESERVED_KEYS.contains(head))
         {
-            self.reserved.set_path(&path, &entry.value);
+            self.reserved.set_path(&path, entry.value);
         } else {
-            self.obj.set_path(&path, &entry.value);
             self.capture.set(entry.name, &entry.capture);
+            self.obj.set_path(&path, entry.value);
         }
     }
 
@@ -175,8 +179,9 @@ impl JsonObj {
     fn attach_reserved(&mut self, reserved: Self) {
         let mut bucket = String::from("fields");
         loop {
-            let Some(index) = self.entries.iter().position(|(key, _)| key == &bucket) else {
-                self.entries.push((bucket, JsonVal::Object(reserved)));
+            let Some(index) = self.entries.iter().position(|(key, _)| **key == *bucket) else {
+                self.entries
+                    .push((Cow::Owned(bucket), JsonVal::Object(reserved)));
                 return;
             };
             if let JsonVal::Object(existing) = &mut self.entries[index].1 {
@@ -190,37 +195,36 @@ impl JsonObj {
     fn merge_object(&mut self, other: Self) {
         for (key, value) in other.entries {
             match value {
-                JsonVal::Raw(bytes) => self.set_scalar(&key, &bytes),
-                JsonVal::Object(nested) => self.merge_nested(&key, nested),
+                JsonVal::Raw(bytes) => self.set_scalar(key, bytes),
+                JsonVal::Object(nested) => self.merge_nested(key, nested),
             }
         }
     }
 
-    fn merge_nested(&mut self, key: &str, nested: Self) {
-        if let Some(index) = self.entries.iter().position(|(name, _)| name == key) {
+    fn merge_nested(&mut self, key: Cow<'static, str>, nested: Self) {
+        if let Some(index) = self.entries.iter().position(|(name, _)| *name == key) {
             if let JsonVal::Object(existing) = &mut self.entries[index].1 {
                 existing.merge_object(nested);
             } else {
                 self.entries[index].1 = JsonVal::Object(nested);
             }
         } else {
-            self.entries.push((key.to_owned(), JsonVal::Object(nested)));
+            self.entries.push((key, JsonVal::Object(nested)));
         }
     }
 
-    fn set_scalar(&mut self, key: &str, value: &[u8]) {
-        if let Some(index) = self.entries.iter().position(|(name, _)| name == key) {
-            self.entries[index].1 = JsonVal::Raw(value.to_vec());
+    fn set_scalar(&mut self, key: Cow<'static, str>, value: Vec<u8>) {
+        if let Some(index) = self.entries.iter().position(|(name, _)| *name == key) {
+            self.entries[index].1 = JsonVal::Raw(value);
         } else {
-            self.entries
-                .push((key.to_owned(), JsonVal::Raw(value.to_vec())));
+            self.entries.push((key, JsonVal::Raw(value)));
         }
     }
 
-    fn set_path(&mut self, path: &[&str], value: &[u8]) {
+    fn set_path(&mut self, path: &[&'static str], value: Vec<u8>) {
         match path {
             [] => {}
-            [leaf] => self.set_scalar(leaf, value),
+            [leaf] => self.set_scalar(Cow::Borrowed(leaf), value),
             [head, rest @ ..] => {
                 let child = self.ensure_child(head);
                 child.set_path(rest, value);
@@ -228,15 +232,15 @@ impl JsonObj {
         }
     }
 
-    fn ensure_child(&mut self, key: &str) -> &mut Self {
-        let pos = if let Some(index) = self.entries.iter().position(|(name, _)| name == key) {
+    fn ensure_child(&mut self, key: &'static str) -> &mut Self {
+        let pos = if let Some(index) = self.entries.iter().position(|(name, _)| *name == key) {
             if !matches!(self.entries[index].1, JsonVal::Object(_)) {
                 self.entries[index].1 = JsonVal::Object(Self::default());
             }
             index
         } else {
             self.entries
-                .push((key.to_owned(), JsonVal::Object(Self::default())));
+                .push((Cow::Borrowed(key), JsonVal::Object(Self::default())));
             self.entries.len() - 1
         };
         match &mut self.entries[pos].1 {
@@ -311,12 +315,12 @@ pub fn bounded(render: impl FnOnce(&mut Bounded) -> fmt::Result) -> Result<Strin
 pub fn encode_text(key: &str, value: &str, policy: Policy) -> (Vec<u8>, Slot) {
     let class = KeyClass::of(key, policy);
     if class == KeyClass::Masked {
-        return encoded_string(REDACTED);
+        return encoded_string(key, REDACTED);
     }
     if value.len() > VALUE_LIMIT {
-        return encoded_string(BLOCKED_TOO_LARGE);
+        return encoded_string(key, BLOCKED_TOO_LARGE);
     }
-    encoded_string(&class.sanitize(value))
+    encoded_string(key, &class.sanitize(value))
 }
 
 pub fn encode_rendered(
@@ -326,12 +330,12 @@ pub fn encode_rendered(
 ) -> (Vec<u8>, Slot) {
     let class = KeyClass::of(key, policy);
     if class == KeyClass::Masked {
-        return encoded_string(REDACTED);
+        return encoded_string(key, REDACTED);
     }
     match bounded(render) {
-        Ok(text) if class.hides_rendered(&text) => encoded_string(REDACTED),
-        Ok(text) => encoded_string(&redact_rendered(&text, policy)),
-        Err(blocked) => encoded_string(blocked),
+        Ok(text) if class.hides_rendered(&text) => encoded_string(key, REDACTED),
+        Ok(text) => encoded_string(key, &redact_rendered(&text, policy)),
+        Err(blocked) => encoded_string(key, blocked),
     }
 }
 
@@ -341,7 +345,7 @@ pub fn encode_error(key: &str, error: &(dyn Error + 'static), policy: Policy) ->
 
 pub fn encode_integer<I: itoa::Integer>(key: &str, value: I, policy: Policy) -> (Vec<u8>, Slot) {
     if KeyClass::of(key, policy) == KeyClass::Masked {
-        return encoded_string(REDACTED);
+        return encoded_string(key, REDACTED);
     }
     let mut out = Vec::new();
     json::integer(&mut out, value);
@@ -350,7 +354,7 @@ pub fn encode_integer<I: itoa::Integer>(key: &str, value: I, policy: Policy) -> 
 
 pub fn encode_bool(key: &str, value: bool, policy: Policy) -> (Vec<u8>, Slot) {
     if KeyClass::of(key, policy) == KeyClass::Masked {
-        return encoded_string(REDACTED);
+        return encoded_string(key, REDACTED);
     }
     let raw = if value {
         b"true".to_vec()
@@ -362,7 +366,7 @@ pub fn encode_bool(key: &str, value: bool, policy: Policy) -> (Vec<u8>, Slot) {
 
 pub fn encode_float(key: &str, value: f64, policy: Policy) -> (Vec<u8>, Slot) {
     if KeyClass::of(key, policy) == KeyClass::Masked {
-        return encoded_string(REDACTED);
+        return encoded_string(key, REDACTED);
     }
     let mut out = Vec::new();
     json::float(&mut out, value);
@@ -374,12 +378,15 @@ pub fn encode_bytes(key: &str, policy: Policy) -> (Vec<u8>, Slot) {
         KeyClass::Masked => REDACTED,
         KeyClass::Broad | KeyClass::Plain => BLOCKED_UNSUPPORTED,
     };
-    encoded_string(shown)
+    encoded_string(key, shown)
 }
 
-fn encoded_string(text: &str) -> (Vec<u8>, Slot) {
+fn encoded_string(key: &str, text: &str) -> (Vec<u8>, Slot) {
     let mut out = Vec::with_capacity(text.len() + 2);
     json::string(&mut out, text);
+    if !CORRELATION_KEYS.contains(&key) {
+        return (out, Slot::Other);
+    }
     let limited = &text[..text.floor_char_boundary(CORRELATION_LIMIT)];
     (out, Slot::Text(limited.to_owned()))
 }

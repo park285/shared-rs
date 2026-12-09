@@ -126,8 +126,12 @@ impl KeyClass {
     pub fn of(key: &str, policy: Policy) -> Self {
         let normalized = normalize_key(key);
         if is_masked(&normalized, policy) || masked_group(key, policy) {
-            Self::Masked
-        } else if normalize_key(key.rsplit_once('.').map_or(key, |(_, leaf)| leaf)) == BROAD_KEY {
+            return Self::Masked;
+        }
+        let leaf = key
+            .rsplit_once('.')
+            .map_or(normalized, |(_, leaf)| normalize_key(leaf));
+        if leaf == BROAD_KEY {
             Self::Broad
         } else {
             Self::Plain
