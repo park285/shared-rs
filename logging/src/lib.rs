@@ -111,7 +111,7 @@ fn summary_line(stamp: &Stamp, msg: &str, dropped: u64, truncated: u64) -> Bytes
         },
     ];
     let mut merger = JsonMerger::new(stamp.policy, record::Capture::default());
-    merger.insert_entries(&entries);
+    merger.insert_entries(entries);
     let (obj, _) = merger.finish();
     let header = Header {
         time: &time,
@@ -369,7 +369,7 @@ impl Paths {
             msg: STARTUP,
         };
         let mut merger = JsonMerger::new(policy, header.capture());
-        merger.insert_entries(&entries);
+        merger.insert_entries(entries);
         let (obj, capture) = merger.finish();
         layer.emit(&header, &obj, &capture);
     }

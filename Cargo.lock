@@ -631,7 +631,7 @@ dependencies = [
 
 [[package]]
 name = "iris-shared-httputil"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aws-lc-rs",
  "bytes",
@@ -662,7 +662,7 @@ dependencies = [
 
 [[package]]
 name = "iris-shared-logging"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "aws-lc-rs",
  "bytes",

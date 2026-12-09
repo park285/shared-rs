@@ -118,7 +118,7 @@ where
         };
         let mut merger = JsonMerger::new(policy, header.capture());
         merge_scope(&ctx, event, &mut merger);
-        merger.insert_entries(&event_entries);
+        merger.insert_entries(event_entries);
         let (obj, capture) = merger.finish();
         self.emit(&header, &obj, &capture);
     }
@@ -134,7 +134,7 @@ where
     for span in scope.from_root() {
         let ext = span.extensions();
         if let Some(fields) = ext.get::<SpanFields>() {
-            merger.insert_entries(&fields.entries);
+            merger.insert_entries(fields.entries.iter().cloned());
         }
     }
 }
