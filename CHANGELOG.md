@@ -2,6 +2,8 @@
 
 ## 미출시
 
+- **rustls 0.23.49:** `rustls`를 0.23.49로 올리고 `Cargo.toml` 하한도 같은 판으로 맞췄습니다. 0.23.45부터 TLS 1.3 서버가 HelloRetryRequest 뒤 `pre_shared_key`가 빠진 두 번째 ClientHello를 거부하던 회귀(rustls/rustls#3520)가 이 판에서 고쳐졌습니다. 이 판부터 TLS 1.3 클라이언트는 키 공유를 `X25519MLKEM768`과 `SECP384R1`로 보내고(이전 `X25519MLKEM768`·`X25519`), 서버는 클라이언트가 지원하는 그룹 가운데 가장 안전한 것을 고릅니다. 공개 API는 그대로입니다. Fallback delta: none.
+
 ## v0.3.3 - 2026-12-11
 
 - **의존성 갱신과 h3 패닉 수정:** `h3`를 0.0.9, `h3-quinn`을 0.0.12, `rusqlite`를 0.44로 올리고 호환 범위 의존성(`hyper` 1.13.1, `hyper-util` 0.1.22, `jiff` 1.1.1, `rcgen` 0.14.12 등)을 갱신했습니다. Fallback delta: none.
