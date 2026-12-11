@@ -1,6 +1,6 @@
 [package]
 name = "iris-shared-sqlitedb"
-version = "0.2.0"
+version = "0.3.0"
 description = "Hardened SQLite WAL connection, migration, and transaction helpers for iris-stack"
 edition.workspace = true
 rust-version.workspace = true

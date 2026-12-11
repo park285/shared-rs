@@ -100,18 +100,32 @@ fn prefixed(first: u8, prefix_bits: u32, value: usize, out: &mut Vec<u8>) {
     out.push(u8::try_from(rest).expect("seven bits"));
 }
 
-fn oversized_headers_frame() -> Vec<u8> {
+fn headers_frame(fields: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(fields.len()).expect("frame length") | 0x8000_0000;
+    let mut frame = vec![0x01];
+    frame.extend_from_slice(&length.to_be_bytes());
+    frame.extend_from_slice(fields);
+    frame
+}
+
+fn oversized_field_section_frame() -> Vec<u8> {
+    let mut fields = vec![0x00, 0x00];
+    for _ in 0..30_000 {
+        prefixed(0x20, 3, 5, &mut fields);
+        fields.extend_from_slice(b"x-big");
+        prefixed(0x00, 7, 0, &mut fields);
+    }
+    headers_frame(&fields)
+}
+
+fn headers_frame_past_the_encoded_limit() -> Vec<u8> {
     let value = vec![b'a'; (1 << 20) + 1];
     let mut fields = vec![0x00, 0x00];
     prefixed(0x20, 3, 5, &mut fields);
     fields.extend_from_slice(b"x-big");
     prefixed(0x00, 7, value.len(), &mut fields);
     fields.extend_from_slice(&value);
-    let length = u32::try_from(fields.len()).expect("frame length") | 0x8000_0000;
-    let mut frame = vec![0x01];
-    frame.extend_from_slice(&length.to_be_bytes());
-    frame.extend_from_slice(&fields);
-    frame
+    headers_frame(&fields)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -123,7 +137,7 @@ async fn an_oversized_header_section_is_answered_and_finished_not_reset() {
     let (_sender, quic, driving) = raw_client(&identity, running.address).await;
     let (mut oversized, mut answer) = quic.open_bi().await.expect("oversized stream");
     oversized
-        .write_all(&oversized_headers_frame())
+        .write_all(&oversized_field_section_frame())
         .await
         .expect("oversized headers");
     let read = tokio::time::timeout(Duration::from_secs(5), answer.read_to_end(4096))
@@ -131,6 +145,33 @@ async fn an_oversized_header_section_is_answered_and_finished_not_reset() {
         .expect("an answer before the deadline");
     let answered = read.expect("a finished 431 response, not a reset");
     assert_eq!(answered.first(), Some(&0x01), "{answered:?}");
+    driving.abort();
+    let _ = running.stop.send(());
+    running.serving.await.expect("serve");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_headers_frame_past_the_encoded_limit_closes_the_connection_before_decoding() {
+    let identity = pair();
+    let running = start_with(&identity, echo, Duration::from_secs(1), |options| {
+        options.header_read_timeout = Duration::from_secs(10);
+    });
+    let (_sender, quic, driving) = raw_client(&identity, running.address).await;
+    let (mut oversized, _answer) = quic.open_bi().await.expect("oversized stream");
+    let _ = oversized
+        .write_all(&headers_frame_past_the_encoded_limit())
+        .await;
+    let closed = tokio::time::timeout(Duration::from_secs(5), quic.closed())
+        .await
+        .expect("the connection closes before the deadline");
+    assert!(
+        matches!(
+            &closed,
+            quinn::ConnectionError::ApplicationClosed(close)
+                if close.error_code.into_inner() == Code::H3_EXCESSIVE_LOAD.value()
+        ),
+        "{closed:?}"
+    );
     driving.abort();
     let _ = running.stop.send(());
     running.serving.await.expect("serve");
