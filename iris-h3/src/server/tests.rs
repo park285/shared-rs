@@ -675,3 +675,52 @@ async fn post_quantum_only_and_classical_only_clients_complete_requests() {
     let _ = running.stop.send(());
     running.serving.await.expect("serve");
 }
+
+fn request_headers_frame(authority: &str) -> Vec<u8> {
+    let mut block = vec![0x00, 0x00, 0xD4, 0xD7, 0xC1, 0x50];
+    block.push(u8::try_from(authority.len()).expect("short authority"));
+    block.extend_from_slice(authority.as_bytes());
+    let mut frame = vec![0x01, u8::try_from(block.len()).expect("short header block")];
+    frame.extend_from_slice(&block);
+    frame
+}
+
+#[tokio::test]
+async fn a_data_frame_cut_short_by_fin_closes_the_connection_with_frame_error() {
+    let identity = pair();
+    let running = start(&identity, echo);
+    let quic = raw_quic(
+        &identity,
+        running.address,
+        rustls::crypto::aws_lc_rs::default_provider(),
+        quinn::TransportConfig::default(),
+    )
+    .await;
+    let (mut send, mut recv) = quic.open_bi().await.expect("bidirectional stream");
+    let mut wire = request_headers_frame(&format!("localhost:{}", running.address.port()));
+    wire.extend_from_slice(&[0x00, 0x16]);
+    send.write_all(&wire).await.expect("write");
+    send.finish().expect("finish");
+    let outcome = tokio::time::timeout(Duration::from_secs(5), recv.read_to_end(64 * 1024))
+        .await
+        .expect("the server answers the truncated frame");
+    let frame_error = quinn::VarInt::from_u32(0x106);
+    assert!(
+        matches!(
+            &outcome,
+            Err(quinn::ReadToEndError::Read(quinn::ReadError::ConnectionLost(
+                quinn::ConnectionError::ApplicationClosed(close)
+            ))) if close.error_code == frame_error
+        ),
+        "{outcome:?}"
+    );
+    let (mut sender, _quic, driving) = raw_client(&identity, running.address).await;
+    let mut stream = sender
+        .send_request(post_head(running.address, "/after"))
+        .await
+        .expect("request");
+    stream.finish().await.expect("finish");
+    let status = stream.recv_response().await.expect("response").status();
+    driving.abort();
+    assert_eq!(status, StatusCode::OK);
+}
