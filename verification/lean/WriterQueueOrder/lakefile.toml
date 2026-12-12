@@ -1,0 +1,6 @@
+name = "WriterQueueOrder"
+version = "0.1.0"
+defaultTargets = ["WriterQueueOrder"]
+
+[[lean_lib]]
+name = "WriterQueueOrder"

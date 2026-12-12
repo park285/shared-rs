@@ -18,6 +18,6 @@ if [[ "${FULL_PRE_PUSH:-false}" != "true" && -n "${BASE_SHA:-}" && -n "${HEAD_SH
 fi
 
 bash scripts/ci/verify-tools.sh scan
-bash scripts/ci/verify-tools.sh formal
+bash scripts/ci/verify-tools.sh formal --require tla/SqliteWriterGate --require tla/SqliteWriteOutcome --require lean/WriterQueueOrder
 make rust rust-audit
 echo "[pre-push] shared-rs gate passed"

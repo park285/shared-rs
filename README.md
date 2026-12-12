@@ -36,7 +36,10 @@ use logging::Config;
 make rust
 make rust-audit
 bash scripts/ci/verify-tools.sh scan
+bash scripts/ci/verify-tools.sh formal --require tla/SqliteWriterGate --require tla/SqliteWriteOutcome --require lean/WriterQueueOrder
 ```
+
+형식 검증은 [쓰기 권한 이전](verification/tla/SqliteWriterGate/COVERAGE.md), [커밋 결과](verification/tla/SqliteWriteOutcome/COVERAGE.md), [대기열 순서](verification/lean/WriterQueueOrder/COVERAGE.md)를 다룹니다. 각 문서에 가정과 대조 시험을 기록했습니다.
 
 `make rust`는 `cargo fmt` 확인, clippy 게이트, `cargo test --workspace --locked`를 실행합니다. `make rust-audit`는 `cargo audit`와 `cargo deny`를 실행합니다.
 

@@ -117,6 +117,10 @@ jobs:
           pkgs="$(printf '%s\n' "${!pkg_set[@]}" | sort | paste -sd' ' -)"
           echo "packages=${pkgs}" >> "${GITHUB_OUTPUT}"
 
+      - name: Formal verification
+        if: ${{ steps.detect.outputs.packages != 'none' }}
+        run: bash scripts/ci/verify-tools.sh formal --require tla/SqliteWriterGate --require tla/SqliteWriteOutcome --require lean/WriterQueueOrder
+
       - name: Install pinned Rust toolchain
         if: ${{ steps.detect.outputs.packages != 'none' }}
         run: |
