@@ -108,4 +108,50 @@ theorem history_spec (q : Queues) (actions : List Action) :
   | cons a rest ih =>
     simp only [run, ← step_spec q a, ← ih (step q a).2]
 
+def order (q : Queues) : List Nat := live q.1 ++ live q.2
+
+theorem grant_order (q : Queues) :
+    (grant q).1 = (order q).head? ∧ order (grant q).2 = (order q).tail := by
+  have eq := grant_spec q
+  simp only [Prod.mk.injEq, first, view] at eq
+  refine ⟨eq.1, ?_⟩
+  have back := eq.2
+  cases h : live q.1 <;> simp [h] at back <;> simp [order, h, back]
+
+def passes (q : Queues) (n : Nat) :=
+  run step q (List.replicate n Action.pass)
+
+theorem passes_spec (q : Queues) (n : Nat) :
+    (passes q n).1.filterMap id = (order q).take n ∧
+    order (passes q n).2 = (order q).drop n := by
+  induction n generalizing q with
+  | zero => simp [passes, run]
+  | succ n ih =>
+    have next := ih (grant q).2
+    have g := grant_order q
+    unfold passes at next ⊢
+    simp only [List.replicate_succ, run, step, List.filterMap_cons, next.1, next.2,
+      g.1, g.2]
+    cases h : order q <;> simp
+
+theorem finite_drain (q : Queues) :
+    (passes q (order q).length).1 = (order q).map some ∧
+    order (passes q (order q).length).2 = [] := by
+  suffices ∀ n, ∀ state, (order state).length = n →
+      (passes state n).1 = (order state).map some by
+    exact ⟨this _ q rfl, by rw [(passes_spec q _).2, List.drop_length]⟩
+  intro n
+  induction n with
+  | zero =>
+    intro state h
+    simp [passes, run, List.eq_nil_of_length_eq_zero h]
+  | succ n ih =>
+    intro state h
+    have g := grant_order state
+    have len : (order (grant state).2).length = n := by simp [g.2, h]
+    have tail := ih _ len
+    unfold passes at tail ⊢
+    simp only [List.replicate_succ, run, step, tail, g.1, g.2]
+    cases e : order state <;> simp_all
+
 end WriterQueueOrder
