@@ -1,11 +1,15 @@
 SHELL := /bin/bash
 unexport CDPATH
 
+PACKAGES := all
+CLIPPY_PACKAGE_ARGS = $(if $(filter all,$(PACKAGES)),,$(foreach package,$(PACKAGES),--package $(package)))
+RUST_PACKAGE_ARGS = $(if $(filter all,$(PACKAGES)),--workspace,$(foreach package,$(PACKAGES),-p $(package)))
+
 .PHONY: rust
 rust:
 	cargo fmt --all -- --check
-	python3 -I scripts/ci/cargo-clippy-gate.py .
-	cargo test --workspace --locked
+	python3 -I scripts/ci/cargo-clippy-gate.py . $(CLIPPY_PACKAGE_ARGS)
+	cargo test --locked $(RUST_PACKAGE_ARGS)
 
 .PHONY: rust-audit
 rust-audit:
