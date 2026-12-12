@@ -35,7 +35,7 @@ serde_json.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(shuttle)'.dev-dependencies]
-shuttle = "0.9.11"
+shuttle = "0.9.12"
 
 [lints]
 workspace = true
