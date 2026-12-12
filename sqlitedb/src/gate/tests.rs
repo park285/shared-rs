@@ -74,3 +74,66 @@ fn waiter_granted_then_dropped_passes_the_gate_on() {
     drop(waiter);
     assert_eq!((queued, gate.waiting(), gate.is_held()), (true, 0, false));
 }
+
+#[test]
+fn cancellation_schedules_preserve_priority_and_fifo() {
+    for schedule in 0..6_usize.pow(4) {
+        check_schedule(schedule);
+    }
+}
+
+fn check_schedule(schedule: usize) {
+    let gate = Arc::new(Gate::default());
+    let Poll::Ready(holder) = poll_once(pin!(gate.acquire(Priority::Normal))) else {
+        panic!("free gate");
+    };
+    let mut waiting = Vec::new();
+    for index in 0..4 {
+        let action = schedule / 6_usize.pow(index) % 6;
+        let normal = action < 3;
+        let priority = if normal {
+            Priority::Normal
+        } else {
+            Priority::High
+        };
+        let mut waiter = Box::pin(gate.acquire(priority));
+        assert!(poll_once(waiter.as_mut()).is_pending());
+        waiting.push((normal, index, action % 3, waiter));
+    }
+    waiting.retain(|(_, _, action, _)| *action != 0);
+    waiting.sort_by_key(|&(normal, index, _, _)| (normal, index));
+    drop(holder);
+    for (_, index, action, mut waiter) in waiting {
+        if action == 2 {
+            let Poll::Ready(permit) = poll_once(waiter.as_mut()) else {
+                panic!("schedule {schedule}, waiter {index} lost its grant");
+            };
+            drop(permit);
+        }
+        drop(waiter);
+    }
+    assert_eq!((gate.waiting(), gate.is_held()), (0, false), "{schedule}");
+}
+
+#[test]
+fn cancelled_grant_rechecks_priority_before_handoff() {
+    let gate = Arc::new(Gate::default());
+    let Poll::Ready(holder) = poll_once(pin!(gate.acquire(Priority::Normal))) else {
+        panic!("free gate");
+    };
+    let mut first = Box::pin(gate.acquire(Priority::Normal));
+    let mut next = pin!(gate.acquire(Priority::Normal));
+    assert!(poll_once(first.as_mut()).is_pending());
+    assert!(poll_once(next.as_mut()).is_pending());
+    drop(holder);
+    let mut urgent = pin!(gate.acquire(Priority::High));
+    assert!(poll_once(urgent.as_mut()).is_pending());
+    drop(first);
+    let Poll::Ready(permit) = poll_once(urgent.as_mut()) else {
+        panic!("high priority waiter was skipped");
+    };
+    assert!(poll_once(next.as_mut()).is_pending());
+    drop(permit);
+    assert!(poll_once(next.as_mut()).is_ready());
+    assert!(!gate.is_held());
+}

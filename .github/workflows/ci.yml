@@ -38,87 +38,30 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
           HEAD_SHA: ${{ github.sha }}
         run: |
+          [[ "$(git rev-parse HEAD)" == "$HEAD_SHA" ]] || exit 1
           if [[ "${EVENT_NAME}" == "workflow_dispatch" || "${EVENT_NAME}" == "push" ]]; then
-            echo "packages=all" >> "${GITHUB_OUTPUT}"
+            echo "scope=all" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
           base_ref="${PR_BASE}"
-          if [[ -z "${base_ref}" ]]; then
-            base_ref="${PUSH_BEFORE}"
-          fi
           if [[ -z "${base_ref}" || "${base_ref}" == "0000000000000000000000000000000000000000" ]] || ! git cat-file -e "${base_ref}^{commit}" 2>/dev/null; then
-            echo "packages=all" >> "${GITHUB_OUTPUT}"
+            echo "scope=all" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
-          mapfile -t changed < <(git diff --name-only "${base_ref}...${HEAD_SHA}")
-          if (( ${#changed[@]} == 0 )); then
-            echo "packages=none" >> "${GITHUB_OUTPUT}"
-            exit 0
-          fi
+          source scripts/ci/select-packages.sh
+          merge_base="$(git merge-base "${base_ref}" "${HEAD_SHA}")"
+          scope="$(select_rust_scope "${merge_base}" "${HEAD_SHA}")"
+          echo "scope=${scope}" >> "${GITHUB_OUTPUT}"
 
-          rust_all=false
-          declare -A dir_set=()
-          for path in "${changed[@]}"; do
-            if [[ "${path}" == *.md || "${path}" == docs/* || "${path}" == .gitignore || "${path}" == LICENSE ]]; then
-              continue
-            fi
-            if [[ "${path}" == .github/workflows/ci.yml ]]; then
-              echo "packages=all" >> "${GITHUB_OUTPUT}"
-              exit 0
-            fi
-            case "${path}" in
-              envutil/*)
-                dir_set[envutil]=1
-                dir_set[healthprobe]=1
-                dir_set[workercontract]=1
-                ;;
-              httputil/*)
-                dir_set[httputil]=1
-                dir_set[healthprobe]=1
-                ;;
-              iris-h3/*)
-                dir_set[iris-h3]=1
-                dir_set[healthprobe]=1
-                ;;
-              jsonv/*)
-                dir_set[jsonv]=1
-                dir_set[workercontract]=1
-                ;;
-              cache/* | healthprobe/* | kakaoformat/* | logging/* | sqlitedb/* | workercontract/*)
-                dir_set[${path%%/*}]=1
-                ;;
-              *)
-                rust_all=true
-                ;;
-            esac
-          done
-
-          if [[ "${rust_all}" == true ]]; then
-            echo "packages=all" >> "${GITHUB_OUTPUT}"
-            exit 0
-          fi
-          if (( ${#dir_set[@]} == 0 )); then
-            echo "packages=none" >> "${GITHUB_OUTPUT}"
-            exit 0
-          fi
-
-          declare -A pkg_set=()
-          for dir in "${!dir_set[@]}"; do
-            pkg="$(sed -n 's/^name *= *"\(.*\)"/\1/p' "${dir}/Cargo.toml" | head -n 1)"
-            if [[ -z "${pkg}" ]]; then
-              echo "packages=all" >> "${GITHUB_OUTPUT}"
-              exit 0
-            fi
-            pkg_set[${pkg}]=1
-          done
-          pkgs="$(printf '%s\n' "${!pkg_set[@]}" | sort | paste -sd' ' -)"
-          echo "packages=${pkgs}" >> "${GITHUB_OUTPUT}"
+      - name: Formal verification
+        id: formal
+        if: ${{ steps.detect.outputs.scope != 'none' }}
+        run: bash scripts/ci/verify-tools.sh formal --require tla/SqliteWriterGate --require tla/SqliteWriteOutcome --require lean/WriterQueueOrder
 
       - name: Install pinned Rust toolchain
-        if: ${{ steps.detect.outputs.packages != 'none' }}
+        if: ${{ steps.detect.outputs.scope != 'none' }}
         run: |
           channel="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
           if [[ -z "${channel}" ]]; then
@@ -129,21 +72,27 @@ jobs:
           rustup default "${channel}"
 
       - name: Rust crates
-        if: ${{ steps.detect.outputs.packages != 'none' }}
+        id: rust
+        if: ${{ steps.detect.outputs.scope != 'none' }}
         env:
-          PACKAGES: ${{ steps.detect.outputs.packages }}
+          SCOPE: ${{ steps.detect.outputs.scope }}
         run: |
-          if [[ "${PACKAGES}" == "all" ]]; then
-            make rust
-            exit 0
+          source scripts/ci/select-packages.sh
+          packages="$(resolve_rust_packages "$SCOPE")"
+          make rust PACKAGES="$packages"
+
+      - name: Require selected verification
+        if: always()
+        env:
+          DETECT_RESULT: ${{ steps.detect.outcome }}
+          SELECTED: ${{ steps.detect.outputs.scope }}
+          FORMAL_RESULT: ${{ steps.formal.outcome }}
+          RUST_RESULT: ${{ steps.rust.outcome }}
+        run: |
+          test "$DETECT_RESULT" = success
+          [[ -n "$SELECTED" ]]
+          if [[ "$SELECTED" == none ]]; then
+            test "$FORMAL_RESULT/$RUST_RESULT" = skipped/skipped
+          else
+            test "$FORMAL_RESULT/$RUST_RESULT" = success/success
           fi
-          read -r -a pkgs <<<"${PACKAGES}"
-          clippy_args=()
-          test_args=(--locked)
-          for pkg in "${pkgs[@]}"; do
-            clippy_args+=(--package "${pkg}")
-            test_args+=(-p "${pkg}")
-          done
-          cargo fmt --all -- --check
-          python3 -I scripts/ci/cargo-clippy-gate.py . "${clippy_args[@]}"
-          cargo test "${test_args[@]}"

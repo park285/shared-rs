@@ -2,6 +2,10 @@
 
 ## 미출시
 
+## v0.3.4 - 2026-12-12
+
+- `iris-shared-workercontract` 0.2.1에서 설정을 해석하지 못한 작업자를 성공으로 집계하지 않습니다. SQLite의 쓰기 순서와 중단 시 결과를 검증하는 모델과 증명을 추가했습니다.
+- `workercontract`에서 큐 조회가 겹쳐도 오래된 응답이 최신 시도의 상태를 덮지 않습니다. 마지막 성공 시각과 최신 실패를 각각 보존합니다.
 - **rustls 0.23.49:** `rustls`를 0.23.49로 올리고 `Cargo.toml` 하한도 같은 판으로 맞췄습니다. 0.23.45부터 TLS 1.3 서버가 HelloRetryRequest 뒤 `pre_shared_key`가 빠진 두 번째 ClientHello를 거부하던 회귀(rustls/rustls#3520)가 이 판에서 고쳐졌습니다. 이 판부터 TLS 1.3 클라이언트는 키 공유를 `X25519MLKEM768`과 `SECP384R1`로 보내고(이전 `X25519MLKEM768`·`X25519`), 서버는 클라이언트가 지원하는 그룹 가운데 가장 안전한 것을 고릅니다. 공개 API는 그대로입니다. Fallback delta: none.
 
 ## v0.3.3 - 2026-12-11
@@ -20,8 +24,3 @@
 - `logging`(`iris-shared-logging` `0.2.2`): 문자열 필드를 인코딩할 때마다 만들던 최대 1KiB의 correlation 사본을 `CORRELATION_KEYS`(`time`·`level`·`msg`·`event`·`trace_id`·`span_id`·`request_id`) 필드에서만 만들도록 함. 다른 필드의 사본은 `Capture`가 읽지 않았으므로 출력은 같음. Fallback delta: none.
 - `logging`: 이벤트 필드를 JSON 객체에 넣을 때 값 바이트를 다시 복사하지 않고 옮기며, 필드 이름은 `&'static str`을 빌려 써서 필드마다 하던 이름 할당을 없앰. span 필드는 이벤트마다 재사용되므로 지금처럼 복사함. 키 분류는 점이 없는 키에서 정규화를 한 번만 함. 출력은 같음(재지 않음). Fallback delta: none.
 - **Go lint 규칙 제거:** Go 퇴역에 따라 메타에서 동기화하던 ast-grep 규칙 `.ast-grep/rules/no-real-sleep-in-go-tests.yml`을 지웠습니다. Fallback delta: none.
-
-## v0.3.1 - 2026-12-08
-
-- `cache`(`iris-shared-cache` `0.1.0`): zero-`unsafe` 인덱스 슬랩 `SieveCache`(건수·바이트·단일 항목 상한, `Admit::{Evict, OnlyIfRoom}`, TTL, `retain`/`retain_into`/`purge_expired_into`/`evict_one`, 원인별 `EvictionReport`), `RwLock` + Test-and-Set `AtomicBool` 기반 읽기 무경합 `ConcurrentSieveCache`, 동기 `SyncFlight` 및 `tokio` feature 기반 `SingleFlight`(`CancelPolicy::{DetachOnCancel, AbortWhenAbandoned}`, `WaitLimit::{Timeout, Deadline}`, `retain`, 패닉/취소 안전 정리), SIEVE 고정 상한 `written` 추적과 64-stripe `commit` 펜스를 갖춘 `Generations` 크레이트를 추가함. Fallback delta: none.
-- `deps`(#23): 작업공간 `serde_json` 보안 패치 및 호환 의존성 버전을 상향함. Fallback delta: none.

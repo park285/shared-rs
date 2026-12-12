@@ -12,6 +12,7 @@ use crate::{Error, SettingsProblem};
 #[derive(Debug)]
 pub struct Settings<'a> {
     workers: &'a BTreeMap<String, WorkerProfile>,
+    attempted: BTreeSet<&'a str>,
     decoded: BTreeSet<&'a str>,
 }
 
@@ -25,13 +26,15 @@ impl Settings<'_> {
             .workers
             .get_key_value(worker_id)
             .ok_or_else(|| failure(SettingsProblem::Missing))?;
-        if !self.decoded.insert(id.as_str()) {
+        if !self.attempted.insert(id.as_str()) {
             return Err(failure(SettingsProblem::AlreadyDecoded));
         }
-        worker
+        let decoded = worker
             .raw_settings()
             .decode(Syntax::STRICT_EXACT)
-            .map_err(|error| failure(SettingsProblem::Invalid(format!("settings: {error}"))))
+            .map_err(|error| failure(SettingsProblem::Invalid(format!("settings: {error}"))))?;
+        self.decoded.insert(id.as_str());
+        Ok(decoded)
     }
 }
 
@@ -42,6 +45,7 @@ impl LoadedProfile {
     ) -> Result<R, Error> {
         let mut settings = Settings {
             workers: &self.profile().workers,
+            attempted: BTreeSet::new(),
             decoded: BTreeSet::new(),
         };
         let decoded = decode(&mut settings)?;

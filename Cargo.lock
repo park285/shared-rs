@@ -646,7 +646,7 @@ dependencies = [
 
 [[package]]
 name = "iris-shared-workercontract"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aws-lc-rs",
  "bytes",

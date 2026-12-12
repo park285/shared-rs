@@ -276,6 +276,7 @@ async fn a_failed_commit_reports_an_unknown_outcome_and_the_next_write_still_run
         })
         .await;
     assert!(matches!(written, Err(WriteError::CommitUnknown(_))));
+    assert!(!db.inner.writer.is_open());
     assert_eq!(count(&db, "child").await, 0);
     let after = db
         .write(within(Duration::from_secs(1)), |transaction| {
@@ -316,4 +317,66 @@ async fn a_write_whose_caller_is_aborted_after_it_started_still_commits() {
     assert!(after.is_ok());
     assert_eq!(count(&db, "t").await, 2);
     db.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn panic_after_insert_rolls_back_and_discards_the_connection() {
+    let dir = TempDir::new().expect("dir");
+    let db = Arc::new(open(&db_path(&dir), &options()).await);
+    exec(&db, "CREATE TABLE t (v INTEGER) STRICT").await;
+    let writer = Arc::clone(&db);
+    let panicked = tokio::spawn(async move {
+        writer
+            .write(within(Duration::from_secs(5)), |transaction| {
+                transaction
+                    .execute("INSERT INTO t VALUES (1)", [])
+                    .expect("insert");
+                panicking(transaction)
+            })
+            .await
+    })
+    .await;
+    assert!(panicked.is_err_and(|error| error.is_panic()));
+    assert!(!db.inner.writer.is_open());
+    assert!(!db.inner.gate.is_held());
+    exec(&db, "INSERT INTO t VALUES (2)").await;
+    let remaining: String = query(&db, "SELECT group_concat(v) FROM t".to_owned()).await;
+    assert_eq!(remaining, "2");
+    db.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn close_passes_queued_normal_writes_but_follows_earlier_high_priority_writes() {
+    let dir = TempDir::new().expect("dir");
+    let path = db_path(&dir);
+    let db = Arc::new(open(&path, &options()).await);
+    exec(&db, "CREATE TABLE t (v INTEGER) STRICT").await;
+    let permit = db.inner.gate.acquire(Priority::Normal).await;
+    let waiting = Arc::clone(&db);
+    let normal = tokio::spawn(async move {
+        waiting
+            .write(WriteOptions::default(), |transaction| {
+                transaction.execute("INSERT INTO t VALUES (1)", [])
+            })
+            .await
+    });
+    queued(&db, 1).await;
+    let high = insert(&db, Priority::High, 2);
+    queued(&db, 2).await;
+    let closing = Arc::clone(&db);
+    let close = tokio::spawn(async move { closing.close().await });
+    tokio::time::timeout(Duration::from_secs(3), queued(&db, 3))
+        .await
+        .expect("close waiting for the permit");
+    drop(permit);
+    high.await.expect("high priority write");
+    close.await.expect("join").expect("close");
+    assert!(matches!(
+        normal.await.expect("join"),
+        Err(WriteError::NotStarted(Error::Closed))
+    ));
+    let reopened = open(&path, &options()).await;
+    let remaining: String = query(&reopened, "SELECT group_concat(v) FROM t".to_owned()).await;
+    assert_eq!(remaining, "2");
+    reopened.close().await.expect("close");
 }

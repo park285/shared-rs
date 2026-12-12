@@ -94,6 +94,45 @@ fn every_profile_worker_is_decoded_exactly_once() {
     );
 }
 
+#[test]
+fn ignored_decode_failures_remain_undecoded_and_cannot_be_retried() {
+    let loaded = one(r#"{"a":11,"b":true}"#);
+    let result = loaded.decode_settings(|set| {
+        assert!(set.decode::<u8>("inbox").is_err());
+        let retry = set.decode::<Inner>("inbox").unwrap_err();
+        assert!(matches!(
+            retry,
+            crate::Error::Settings {
+                problem: crate::SettingsProblem::AlreadyDecoded,
+                ..
+            }
+        ));
+        Ok(())
+    });
+    assert!(matches!(
+        result,
+        Err(crate::Error::UndecodedSettings(missing)) if missing == ["inbox"]
+    ));
+}
+
+#[test]
+fn only_successful_workers_count_toward_complete_settings() {
+    let loaded = load_workers(&[
+        ("alpha", worker(true, r#"{"a":11,"b":true}"#)),
+        ("zeta", worker(true, r#"{"a":22,"b":false}"#)),
+    ])
+    .unwrap();
+    let result = loaded.decode_settings(|set| {
+        set.decode::<Inner>("alpha")?;
+        assert!(set.decode::<u8>("zeta").is_err());
+        Ok(())
+    });
+    assert!(matches!(
+        result,
+        Err(crate::Error::UndecodedSettings(missing)) if missing == ["zeta"]
+    ));
+}
+
 #[derive(Debug, Deserialize)]
 struct Holder<T> {
     value: T,
