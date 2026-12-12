@@ -32,4 +32,6 @@ TLC_WORKERS=2 bash scripts/ci/verify-tools.sh formal
 cargo test --locked -p iris-shared-sqlitedb --lib -- gate::tests:: db::tests::write::
 ```
 
-동기화 커밋: 75b040d91cd50453c77d088ccd14a5e71973ae34. 구현과 함께 이 변경에서 추가한 대조 시험도 검토했다. `seal.sha256`은 구현·호출자·시험·설정과 Tokio 버전을 감시한다.
+동기화 커밋: 53807e8ee2aa953d866c18aa55ce72359d41498a. 구현과 함께 이 변경에서 추가한 대조 시험도 검토했다. `seal.sha256`은 구현·호출자·시험·설정과 Tokio 버전을 감시한다.
+
+Tokio 1.54.2의 런타임 깨우기와 예외 처리 변경을 대조했습니다. 쓰기 대기열·연결 반환과 커밋 결과 처리의 순서와 모델의 가정은 유지됩니다. 이 모델은 내부 런타임에서 연쇄적으로 발생한 패닉을 다루지 않습니다.
