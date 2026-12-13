@@ -404,6 +404,12 @@ fn serve_h3(name: &str) -> H3 {
     std::fs::write(&ca_file, ca.pem()).expect("write CA");
     std::fs::write(&cert_file, certificate.pem()).expect("write certificate");
     std::fs::write(&key_file, key.serialize_pem()).expect("write key");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod key");
+    }
     let server = Server::bind(&ServerOptions {
         address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
         cert_file,

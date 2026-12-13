@@ -531,7 +531,7 @@ dependencies = [
 
 [[package]]
 name = "iris-shared-h3"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "bytes",
  "h3",
@@ -549,6 +549,7 @@ dependencies = [
  "tokio",
  "tracing",
  "x509-parser",
+ "zeroize",
 ]
 
 [[package]]
@@ -626,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "iris-shared-sqlitedb"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "aws-lc-rs",
  "rusqlite",

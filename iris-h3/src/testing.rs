@@ -101,8 +101,11 @@ pub fn files(directory: &Path) -> Files {
 
 impl Files {
     pub fn write(&self, cert_pem: &str, key_pem: &str) {
+        use std::os::unix::fs::PermissionsExt;
         std::fs::write(&self.cert, cert_pem).expect("write certificate");
         std::fs::write(&self.key, key_pem).expect("write key");
+        std::fs::set_permissions(&self.key, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod key");
     }
 }
 

@@ -11,7 +11,7 @@ pub fn writer(path: &DbPath, options: &Options, create: bool) -> Result<Connecti
         flags |= OpenFlags::SQLITE_OPEN_CREATE;
     }
     let pragmas = format!(
-        "PRAGMA busy_timeout = {};\nPRAGMA journal_mode = wal;\nPRAGMA synchronous = full;\nPRAGMA foreign_keys = 1;\nPRAGMA journal_size_limit = {};",
+        "PRAGMA busy_timeout = {};\nPRAGMA journal_mode = wal;\nPRAGMA synchronous = full;\nPRAGMA foreign_keys = 1;\nPRAGMA journal_size_limit = {};\nPRAGMA temp_store = memory;",
         options.busy_timeout.as_millis(),
         options.journal_size_limit
     );
@@ -22,7 +22,7 @@ pub fn writer(path: &DbPath, options: &Options, create: bool) -> Result<Connecti
 
 pub fn reader(path: &DbPath, options: &Options) -> Result<Connection, Error> {
     let pragmas = format!(
-        "PRAGMA busy_timeout = {};\nPRAGMA foreign_keys = 1;\nPRAGMA query_only = 1;",
+        "PRAGMA busy_timeout = {};\nPRAGMA foreign_keys = 1;\nPRAGMA query_only = 1;\nPRAGMA temp_store = memory;",
         options.busy_timeout.as_millis()
     );
     open(
@@ -49,27 +49,44 @@ fn open(path: &DbPath, flags: OpenFlags, pragmas: &str) -> Result<Connection, Er
     Ok(connection)
 }
 
+struct WriterSettings {
+    mode: String,
+    synchronous: i64,
+    foreign_keys: i64,
+    limit: i64,
+    busy: u128,
+    temp_store: i64,
+}
+
 fn verify_writer(connection: &Connection, options: &Options) -> Result<(), Error> {
-    let (mode, synchronous, foreign_keys, limit, busy): (String, i64, i64, i64, u128) = connection
+    let settings = connection
         .query_row(WRITER_SETTINGS_SQL, [], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get::<_, u32>(4)?.into(),
-            ))
+            Ok(WriterSettings {
+                mode: row.get(0)?,
+                synchronous: row.get(1)?,
+                foreign_keys: row.get(2)?,
+                limit: row.get(3)?,
+                busy: row.get::<_, u32>(4)?.into(),
+                temp_store: row.get(5)?,
+            })
         })
         .map_err(Error::sqlite("read writer settings"))?;
-    if mode == "wal"
-        && synchronous == 2
-        && foreign_keys == 1
-        && limit == options.journal_size_limit
-        && busy == options.busy_timeout.as_millis()
+    if settings.mode == "wal"
+        && settings.synchronous == 2
+        && settings.foreign_keys == 1
+        && settings.limit == options.journal_size_limit
+        && settings.busy == options.busy_timeout.as_millis()
+        && settings.temp_store == 2
     {
         return Ok(());
     }
     Err(Error::Settings(format!(
-        "journal_mode={mode} synchronous={synchronous} foreign_keys={foreign_keys} journal_size_limit={limit} busy_timeout={busy}"
+        "journal_mode={} synchronous={} foreign_keys={} journal_size_limit={} busy_timeout={} temp_store={}",
+        settings.mode,
+        settings.synchronous,
+        settings.foreign_keys,
+        settings.limit,
+        settings.busy,
+        settings.temp_store
     )))
 }

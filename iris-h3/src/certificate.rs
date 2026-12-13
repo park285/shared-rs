@@ -22,7 +22,7 @@ fn invalid(context: &str, error: impl Into<Source>) -> Error {
 fn certified_key(cert_file: &Path, key_file: &Path) -> Result<CertifiedKey, Error> {
     let cert_pem = pemfile::read(cert_file)
         .map_err(|error| Error::caused(Kind::Config, "read h3 certificate file", error))?;
-    let key_pem = pemfile::read(key_file)
+    let key_pem = pemfile::read_key(key_file)
         .map_err(|error| Error::caused(Kind::Config, "read h3 key file", error))?;
     let parse = |error| invalid("parse h3 certificate pair", error);
     let chain = CertificateDer::pem_slice_iter(&cert_pem)
