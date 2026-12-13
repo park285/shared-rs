@@ -30,7 +30,7 @@ use crate::error::{Error, Kind};
 
 const ALPN_H3: &[u8] = b"h3";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_FIELD_SECTION_SIZE: u64 = 1 << 20;
+const MAX_FIELD_SECTION_SIZE: u64 = 64 << 10;
 
 #[derive(Debug)]
 pub struct ServerOptions {
@@ -93,7 +93,13 @@ fn server_config(certificates: Arc<Certificates>) -> Result<quinn::ServerConfig,
     let quic =
         QuicServerConfig::try_from(tls).map_err(|error| config_error("h3 QUIC TLS", error))?;
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(quic));
-    config.transport_config(Arc::new(QuicSettings::STACK.transport()?));
+    let mut transport = QuicSettings {
+        keep_alive: None,
+        ..QuicSettings::STACK
+    }
+    .transport()?;
+    transport.max_concurrent_bidi_streams(64_u32.into());
+    config.transport_config(Arc::new(transport));
     Ok(config)
 }
 
@@ -350,6 +356,12 @@ where
         connections: &mut JoinSet<()>,
         closed: &watch::Receiver<()>,
     ) {
+        if !incoming.remote_address_validated() {
+            if let Err(error) = incoming.retry() {
+                error.into_incoming().refuse();
+            }
+            return;
+        }
         while let Some(result) = connections.try_join_next() {
             joined(result, "connection");
         }

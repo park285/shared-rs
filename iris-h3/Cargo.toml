@@ -1,6 +1,6 @@
 [package]
 name = "iris-shared-h3"
-version = "0.3.1"
+version = "0.3.2"
 description = "HTTP/3 over QUIC client and server transport for iris-stack"
 edition.workspace = true
 rust-version.workspace = true
@@ -30,6 +30,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt", "net", "time", "sync", "macros"] }
 tracing = { workspace = true }
 x509-parser = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 rcgen = { workspace = true }

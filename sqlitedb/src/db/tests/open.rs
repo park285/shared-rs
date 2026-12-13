@@ -10,12 +10,13 @@ use crate::{Attached, Db, Error, Options, Owner, WriteOptions};
 
 type Mutation = fn(&mut Options);
 
-const WRITER_PRAGMAS: [&str; 5] = [
+const WRITER_PRAGMAS: [&str; 6] = [
     "synchronous",
     "foreign_keys",
     "journal_size_limit",
     "busy_timeout",
     "query_only",
+    "temp_store",
 ];
 
 fn settings(connection: &Connection, names: &[&str]) -> rusqlite::Result<Vec<i64>> {
@@ -51,7 +52,7 @@ async fn open_applies_durable_settings() {
     let reader = db
         .read(|connection| {
             Ok::<_, Error>((
-                settings(connection, &["query_only", "foreign_keys"])?,
+                settings(connection, &["query_only", "foreign_keys", "temp_store"])?,
                 rejects_double_quoted_strings(connection),
             ))
         })
@@ -59,9 +60,9 @@ async fn open_applies_durable_settings() {
         .expect("reader settings");
     assert_eq!(
         writer,
-        ("wal".to_owned(), vec![2, 1, 8 << 20, 2000, 0], true)
+        ("wal".to_owned(), vec![2, 1, 8 << 20, 2000, 0, 2], true)
     );
-    assert_eq!(reader, (vec![1, 1], true));
+    assert_eq!(reader, (vec![1, 1, 2], true));
     assert_ne!(format!("{db:?}"), "");
     db.close().await.expect("close");
 }
