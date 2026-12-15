@@ -1,12 +1,14 @@
 use std::collections::BTreeSet;
+use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tempfile::TempDir;
 
 use super::{Labels, MetricFamily, MetricSample, MetricType, MetricValue, write_prometheus};
 use crate::registry::tests::{OBSERVED, fixture_registry, memory, running};
-use crate::tests::{VALID_HASH, at, sample_at, write_file};
-use crate::{Identity, ProfileFileChecker, RegistryBuilder, load_profile_file};
+use crate::tests::{VALID_HASH, at, load_workers, sample_at, worker, write_file};
+use crate::{Identity, ProfileFileChecker, Registry, RegistryBuilder, Totals, load_profile_file};
 
 const WORKER_LABELS: [&str; 6] = [
     "queue_backend",
@@ -247,6 +249,91 @@ fn streaming_write_prometheus_matches_family_output_byte_for_byte() {
     let mut streamed = String::new();
     registry.write_prometheus(&mut streamed, observed).unwrap();
     assert_eq!(streamed, String::from_utf8(expected).unwrap());
+}
+
+fn observed_registry(reads: &Arc<AtomicUsize>) -> Registry {
+    let loaded = load_workers(&[("solo", worker(true, "{}"))]).unwrap();
+    let checker = Arc::new(ProfileFileChecker::new(&loaded, at(OBSERVED)));
+    let mut builder = RegistryBuilder::new(loaded, checker);
+    let mut registration = memory("solo", Some(running(1, 0, 0)));
+    let reads = Arc::clone(reads);
+    registration.totals = Totals::Snapshot(Box::new(move || {
+        reads.fetch_add(1, Ordering::Relaxed);
+        crate::WorkerTotals::default()
+    }));
+    builder.register(registration).unwrap();
+    builder.seal().unwrap()
+}
+
+#[test]
+fn each_exposition_observes_each_worker_once() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let registry = observed_registry(&reads);
+    let observed = sample_at(OBSERVED);
+    let families = registry.metrics(observed);
+    assert_eq!(reads.load(Ordering::Relaxed), 1);
+    let mut text = String::new();
+    registry.write_prometheus(&mut text, observed).unwrap();
+    assert_eq!(reads.load(Ordering::Relaxed), 2);
+    assert_eq!(family(&families, "attempts_total").samples.len(), 6);
+    assert_eq!(
+        text.lines()
+            .filter(|line| line.starts_with("iris_stack_worker_attempts_total{"))
+            .count(),
+        6
+    );
+}
+
+struct FailedWriter;
+
+impl fmt::Write for FailedWriter {
+    fn write_str(&mut self, _: &str) -> fmt::Result {
+        Err(fmt::Error)
+    }
+}
+
+#[test]
+fn failed_profile_output_stops_before_observing_workers() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let registry = observed_registry(&reads);
+    let result = registry.write_prometheus(&mut FailedWriter, sample_at(OBSERVED));
+    assert!(result.is_err());
+    assert_eq!(reads.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn process_labels_are_escaped_identically_for_each_worker_and_counter() {
+    let dir = TempDir::new().unwrap();
+    let names = ["first", "second"];
+    let service = "a\"b\\c\n다";
+    let json = crate::tests::profile_text(&names.map(|name| (name, worker(true, "{}"))))
+        .replace("\"svc\"", &serde_json::to_string(service).unwrap());
+    let loaded = load_profile_file(
+        write_file(&dir, "profile.json", json),
+        Identity {
+            service,
+            role: "worker",
+            worker_ids: &names,
+        },
+    )
+    .unwrap();
+    let checker = Arc::new(ProfileFileChecker::new(&loaded, at(OBSERVED)));
+    let mut builder = RegistryBuilder::new(loaded, checker);
+    for name in names {
+        builder
+            .register(memory(name, Some(running(1, 0, 0))))
+            .unwrap();
+    }
+    let registry = builder.seal().unwrap();
+    let observed = sample_at(OBSERVED);
+    let mut expected = Vec::new();
+    write_prometheus(&mut expected, &registry.metrics(observed)).unwrap();
+    let mut streamed = String::new();
+    registry.write_prometheus(&mut streamed, observed).unwrap();
+    assert_eq!(streamed.as_bytes(), expected);
+    for name in names {
+        assert!(streamed.contains(&format!(r#"stack_service="a\"b\\c\n다",worker="{name}""#)));
+    }
 }
 
 #[test]
