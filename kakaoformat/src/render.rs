@@ -5,7 +5,7 @@ mod tests;
 
 use std::ops::Range;
 
-use pulldown_cmark::{Event, LinkType, Parser, Tag, TagEnd};
+use pulldown_cmark::{CowStr, Event, LinkType, Parser, Tag, TagEnd};
 
 use self::script::{ScriptStack, raw_inline_html};
 use self::table::{MAX_TABLE_OUTPUT_LINES, TableOutput, TableState};
@@ -93,11 +93,22 @@ impl Container {
     }
 }
 
-struct LinkState {
-    destination: String,
+struct LinkState<'a> {
+    destination: CowStr<'a>,
     autolink: bool,
     label: String,
     script_base: usize,
+}
+
+impl LinkState<'_> {
+    fn matches_destination(&self) -> bool {
+        if self.label.is_ascii() && self.destination.is_ascii() {
+            self.label.eq_ignore_ascii_case(&self.destination)
+        } else {
+            self.label == self.destination.as_ref()
+                || self.label.to_lowercase() == self.destination.to_lowercase()
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -128,7 +139,7 @@ struct Renderer<'a> {
     input: &'a str,
     output: String,
     containers: Vec<Container>,
-    links: Vec<LinkState>,
+    links: Vec<LinkState<'a>>,
     scripts: ScriptStack,
     table: Option<TableState>,
     raw_block: Option<RawBlock>,
@@ -164,10 +175,10 @@ impl<'a> Renderer<'a> {
 
     fn finish(mut self) -> String {
         self.flush_unclosed_scripts(0);
-        cleanup_spacing(&self.output).trim().to_owned()
+        cleanup_spacing(self.output.trim())
     }
 
-    fn step(&mut self, event: Event<'_>, range: Range<usize>) -> bool {
+    fn step(&mut self, event: Event<'a>, range: Range<usize>) -> bool {
         match event {
             Event::Start(tag) => {
                 self.depth += 1;
@@ -185,7 +196,7 @@ impl<'a> Renderer<'a> {
         true
     }
 
-    fn handle_start(&mut self, tag: Tag<'_>, range: Range<usize>) {
+    fn handle_start(&mut self, tag: Tag<'a>, range: Range<usize>) {
         match tag {
             Tag::Paragraph => self.begin_block(BlockKind::Paragraph, range.start),
             Tag::Heading { .. } => self.begin_block(BlockKind::Heading, range.start),
@@ -203,8 +214,8 @@ impl<'a> Renderer<'a> {
                 link_type,
                 dest_url,
                 ..
-            } => self.start_link(link_type, &dest_url),
-            Tag::Image { dest_url, .. } => self.start_link(LinkType::Inline, &dest_url),
+            } => self.start_link(link_type, dest_url),
+            Tag::Image { dest_url, .. } => self.start_link(LinkType::Inline, dest_url),
             _ => {}
         }
     }
@@ -521,10 +532,10 @@ impl<'a> Renderer<'a> {
         self.at_line_start = false;
     }
 
-    fn start_link(&mut self, link_type: LinkType, dest: &str) {
+    fn start_link(&mut self, link_type: LinkType, destination: CowStr<'a>) {
         self.after_task = false;
         self.links.push(LinkState {
-            destination: dest.to_owned(),
+            destination,
             autolink: matches!(link_type, LinkType::Autolink | LinkType::Email),
             label: String::new(),
             script_base: self.scripts.len(),
@@ -532,20 +543,20 @@ impl<'a> Renderer<'a> {
     }
 
     fn end_link(&mut self) {
-        let Some(link) = self.links.pop() else {
+        let Some(mut link) = self.links.pop() else {
             return;
         };
         self.flush_unclosed_scripts(link.script_base);
-        if link.autolink {
+        if link.autolink || link.destination.is_empty() {
             self.push_inline(&link.label);
-            return;
-        }
-        if link.label.is_empty() || link.label.to_lowercase() == link.destination.to_lowercase() {
+        } else if link.label.is_empty() || link.matches_destination() {
             self.push_inline(&link.destination);
-        } else if link.destination.is_empty() {
-            self.push_inline(&link.label);
         } else {
-            self.push_inline(&format!("{}( {} )", link.label, link.destination));
+            link.label.reserve(link.destination.len() + 4);
+            link.label.push_str("( ");
+            link.label.push_str(&link.destination);
+            link.label.push_str(" )");
+            self.push_inline(&link.label);
         }
     }
 

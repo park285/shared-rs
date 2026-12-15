@@ -88,6 +88,28 @@ mod unit_tests {
     }
 
     #[test]
+    fn initialization_rechecks_the_winner_before_weighing() {
+        let cache = ConcurrentSieveCache::new(Limits::with_bytes(1, 5));
+        let result = cache.get_or_insert_weighted(
+            "key",
+            |_| panic!("a losing value must not be weighed"),
+            || {
+                assert!(
+                    cache
+                        .insert_with("key", "first", InsertOptions::weighted(5))
+                        .stored
+                );
+                "other"
+            },
+        );
+        assert_eq!((result, cache.bytes()), ("first", 5));
+        let rejected = cache.get_or_insert_weighted("other", |v| v.len(), || "oversize");
+        assert_eq!(rejected, "oversize");
+        assert_eq!(cache.get_cloned("key"), Some("first"));
+        assert!(!cache.contains_key("other"));
+    }
+
+    #[test]
     fn weighted_get_or_insert_and_with_read_and_debug_work_without_deadlock() {
         let cache = ConcurrentSieveCache::new(Limits::with_bytes(4, 16));
         let first = cache.get_or_insert_weighted(

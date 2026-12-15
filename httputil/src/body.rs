@@ -24,18 +24,18 @@ enum Accumulator {
 }
 
 impl Accumulator {
-    fn push<D: Buf>(&mut self, mut data: D, expected: u64) {
-        let length = data.remaining();
+    fn push<D: Buf>(&mut self, mut data: D, capacity_hint: impl FnOnce() -> u64) {
         match self {
             Self::Empty => {
-                *self = Self::Single(data.copy_to_bytes(length));
+                *self = Self::Single(data.copy_to_bytes(data.remaining()));
             }
             Self::Single(first) => {
-                let first = std::mem::take(first);
-                let received = first.len() + length;
-                let capacity = usize::try_from(expected).unwrap_or(received).max(received);
+                let received = first.len() + data.remaining();
+                let capacity = usize::try_from(capacity_hint())
+                    .unwrap_or(received)
+                    .max(received);
                 let mut buffer = Vec::with_capacity(capacity);
-                buffer.extend_from_slice(&first);
+                buffer.extend_from_slice(first);
                 buffer.put(data);
                 *self = Self::Multi(buffer);
             }
@@ -76,12 +76,14 @@ pub async fn read_limited<B: Body>(body: B, limit: u64) -> Result<Bytes, ReadErr
         if length == 0 {
             continue;
         }
-        let hint = body
-            .size_hint()
-            .lower()
-            .min(READ_AHEAD_BYTES)
-            .min(limit - total);
-        acc.push(data, total + hint);
+        acc.push(data, || {
+            total
+                + body
+                    .size_hint()
+                    .lower()
+                    .min(READ_AHEAD_BYTES)
+                    .min(limit - total)
+        });
     }
     Ok(acc.finish())
 }

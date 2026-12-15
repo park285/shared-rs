@@ -116,6 +116,28 @@ fn recorded_span_fields_rejoin_their_group() {
 }
 
 #[test]
+fn malformed_group_names_stay_literal_and_keep_field_masking() {
+    let line = one_line(|| {
+        tracing::info!(
+            ".leading" = 1,
+            "time..zone" = "KST",
+            "trailing." = 2,
+            "session..room" = "private",
+            http.response.status = 204,
+            "served"
+        );
+    });
+    jsonv::validate(line.trim_end_matches('\n')).expect("unique keys");
+    let value: serde_json::Value = serde_json::from_str(&line).expect("JSON");
+    assert_eq!(value[".leading"], 1);
+    assert_eq!(value["time..zone"], "KST");
+    assert_eq!(value["trailing."], 2);
+    assert_eq!(value["session..room"], "***REDACTED***");
+    assert_eq!(value["http"]["response"]["status"], 204);
+    assert!(!line.contains("private"));
+}
+
+#[test]
 fn reserved_dotted_keys_preserve_user_fields_without_collisions() {
     let lines = lines_with_dotted(true, || {
         let span = tracing::info_span!("s", time = "span_time", source = "span_src");

@@ -162,11 +162,11 @@ mod unit_tests {
 mod async_tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::time::Duration;
 
     use tokio::sync::Notify;
 
     use super::super::{Commit, Generations};
+    use crate::tests::spawn_pending;
 
     struct CommitProbe {
         started: Arc<Notify>,
@@ -232,12 +232,12 @@ mod async_tests {
         ));
         started.notified().await;
 
-        let second = tokio::spawn(run_stale_commit(
+        let second = spawn_pending(run_stale_commit(
             Arc::clone(&generations),
             Arc::clone(&stale_ran),
-        ));
-        tokio::time::sleep(Duration::from_millis(15)).await;
-        release.notify_waiters();
+        ))
+        .await;
+        release.notify_one();
 
         assert_eq!(
             (

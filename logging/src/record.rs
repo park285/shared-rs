@@ -8,7 +8,7 @@ use tracing::field::{Field, Visit};
 
 use super::Policy;
 use super::json;
-use super::redact::{KeyClass, REDACTED, redact_diagnostic, redact_rendered};
+use super::redact::{KeyClass, REDACTED, redact_diagnostic, redact_message, redact_rendered};
 
 pub const VALUE_LIMIT: usize = 256 << 10;
 pub const CORRELATION_LIMIT: usize = 1024;
@@ -48,11 +48,11 @@ impl Capture {
         }
     }
 
-    pub fn set(&mut self, key: &str, value: &Slot) {
-        if *value != Slot::Absent
+    fn set(&mut self, key: &str, value: Slot) {
+        if value != Slot::Absent
             && let Some(slot) = self.slot(key)
         {
-            slot.clone_from(value);
+            *slot = value;
         }
     }
 
@@ -75,13 +75,13 @@ impl Capture {
 #[derive(Clone, Debug)]
 pub struct Entry {
     pub name: &'static str,
-    pub value: Vec<u8>,
+    pub value: Bytes,
     pub capture: Slot,
 }
 
 #[derive(Clone, Debug)]
 enum JsonVal {
-    Raw(Vec<u8>),
+    Raw(Bytes),
     Object(JsonObj),
 }
 
@@ -137,26 +137,20 @@ impl JsonMerger {
     }
 
     fn insert_one(&mut self, entry: Entry) {
-        if !self.policy.dotted_groups {
-            if RESERVED_KEYS.contains(&entry.name) {
-                self.reserved
-                    .set_scalar(Cow::Borrowed(entry.name), entry.value);
-            } else {
-                self.capture.set(entry.name, &entry.capture);
-                self.obj.set_scalar(Cow::Borrowed(entry.name), entry.value);
-            }
-            return;
-        }
-        let path = group_path(entry.name);
-        if path
-            .first()
-            .is_some_and(|head| RESERVED_KEYS.contains(head))
-        {
-            self.reserved.set_path(&path, entry.value);
+        let (mut name, tail) = field_path(entry.name, self.policy.dotted_groups);
+        let mut target = if RESERVED_KEYS.contains(&name) {
+            &mut self.reserved
         } else {
-            self.capture.set(entry.name, &entry.capture);
-            self.obj.set_path(&path, entry.value);
+            self.capture.set(entry.name, entry.capture);
+            &mut self.obj
+        };
+        if let Some(tail) = tail {
+            for segment in tail.split('.') {
+                target = target.ensure_child(name);
+                name = segment;
+            }
         }
+        target.set_scalar(Cow::Borrowed(name), entry.value);
     }
 
     pub fn finish(mut self) -> (JsonObj, Capture) {
@@ -213,22 +207,11 @@ impl JsonObj {
         }
     }
 
-    fn set_scalar(&mut self, key: Cow<'static, str>, value: Vec<u8>) {
+    fn set_scalar(&mut self, key: Cow<'static, str>, value: Bytes) {
         if let Some(index) = self.entries.iter().position(|(name, _)| *name == key) {
             self.entries[index].1 = JsonVal::Raw(value);
         } else {
             self.entries.push((key, JsonVal::Raw(value)));
-        }
-    }
-
-    fn set_path(&mut self, path: &[&'static str], value: Vec<u8>) {
-        match path {
-            [] => {}
-            [leaf] => self.set_scalar(Cow::Borrowed(leaf), value),
-            [head, rest @ ..] => {
-                let child = self.ensure_child(head);
-                child.set_path(rest, value);
-            }
         }
     }
 
@@ -277,12 +260,15 @@ impl JsonObj {
     }
 }
 
-pub fn group_path(key: &str) -> Vec<&str> {
-    let path: Vec<&str> = key.split('.').collect();
-    if path.iter().any(|segment| segment.is_empty()) {
-        vec![key]
+fn field_path(key: &str, grouped: bool) -> (&str, Option<&str>) {
+    if grouped
+        && let Some((head, tail)) = key.split_once('.')
+        && !head.is_empty()
+        && !tail.split('.').any(str::is_empty)
+    {
+        (head, Some(tail))
     } else {
-        path
+        (key, None)
     }
 }
 
@@ -312,7 +298,7 @@ pub fn bounded(render: impl FnOnce(&mut Bounded) -> fmt::Result) -> Result<Strin
     }
 }
 
-pub fn encode_text(key: &str, value: &str, policy: Policy) -> (Vec<u8>, Slot) {
+pub fn encode_text(key: &str, value: &str, policy: Policy) -> (Bytes, Slot) {
     let class = KeyClass::of(key, policy);
     if class == KeyClass::Masked {
         return encoded_string(key, REDACTED);
@@ -327,7 +313,7 @@ pub fn encode_rendered(
     key: &str,
     policy: Policy,
     render: impl FnOnce(&mut Bounded) -> fmt::Result,
-) -> (Vec<u8>, Slot) {
+) -> (Bytes, Slot) {
     let class = KeyClass::of(key, policy);
     if class == KeyClass::Masked {
         return encoded_string(key, REDACTED);
@@ -339,41 +325,37 @@ pub fn encode_rendered(
     }
 }
 
-pub fn encode_error(key: &str, error: &(dyn Error + 'static), policy: Policy) -> (Vec<u8>, Slot) {
+pub fn encode_error(key: &str, error: &(dyn Error + 'static), policy: Policy) -> (Bytes, Slot) {
     encode_rendered(key, policy, |text| chain(text, error))
 }
 
-pub fn encode_integer<I: itoa::Integer>(key: &str, value: I, policy: Policy) -> (Vec<u8>, Slot) {
+pub fn encode_integer<I: itoa::Integer>(key: &str, value: I, policy: Policy) -> (Bytes, Slot) {
     if KeyClass::of(key, policy) == KeyClass::Masked {
         return encoded_string(key, REDACTED);
     }
-    let mut out = Vec::new();
-    json::integer(&mut out, value);
-    (out, Slot::Other)
+    (json::integer(value), Slot::Other)
 }
 
-pub fn encode_bool(key: &str, value: bool, policy: Policy) -> (Vec<u8>, Slot) {
+pub fn encode_bool(key: &str, value: bool, policy: Policy) -> (Bytes, Slot) {
     if KeyClass::of(key, policy) == KeyClass::Masked {
         return encoded_string(key, REDACTED);
     }
     let raw = if value {
-        b"true".to_vec()
+        Bytes::from_static(b"true")
     } else {
-        b"false".to_vec()
+        Bytes::from_static(b"false")
     };
     (raw, Slot::Other)
 }
 
-pub fn encode_float(key: &str, value: f64, policy: Policy) -> (Vec<u8>, Slot) {
+pub fn encode_float(key: &str, value: f64, policy: Policy) -> (Bytes, Slot) {
     if KeyClass::of(key, policy) == KeyClass::Masked {
         return encoded_string(key, REDACTED);
     }
-    let mut out = Vec::new();
-    json::float(&mut out, value);
-    (out, Slot::Other)
+    (json::float(value), Slot::Other)
 }
 
-pub fn encode_bytes(key: &str, policy: Policy) -> (Vec<u8>, Slot) {
+pub fn encode_bytes(key: &str, policy: Policy) -> (Bytes, Slot) {
     let shown = match KeyClass::of(key, policy) {
         KeyClass::Masked => REDACTED,
         KeyClass::Broad | KeyClass::Plain => BLOCKED_UNSUPPORTED,
@@ -381,9 +363,10 @@ pub fn encode_bytes(key: &str, policy: Policy) -> (Vec<u8>, Slot) {
     encoded_string(key, shown)
 }
 
-fn encoded_string(key: &str, text: &str) -> (Vec<u8>, Slot) {
+fn encoded_string(key: &str, text: &str) -> (Bytes, Slot) {
     let mut out = Vec::with_capacity(text.len() + 2);
     json::string(&mut out, text);
+    let out = Bytes::from(out);
     if !CORRELATION_KEYS.contains(&key) {
         return (out, Slot::Other);
     }
@@ -413,7 +396,7 @@ pub struct Visitor<'a> {
 }
 
 impl Visitor<'_> {
-    fn push(&mut self, field: &Field, encoded: (Vec<u8>, Slot)) {
+    fn push(&mut self, field: &Field, encoded: (Bytes, Slot)) {
         let name = field.name();
         let entry = Entry {
             name,
@@ -436,7 +419,7 @@ impl Visit for Visitor<'_> {
             && let Some(message) = self.message.as_deref_mut()
         {
             *message = bounded(|text| write!(text, "{value:?}"))
-                .map_or_else(str::to_owned, |text| redact_diagnostic(&text).into_owned());
+                .map_or_else(str::to_owned, redact_message);
             return;
         }
         let encoded = encode_rendered(field.name(), self.policy, |text| write!(text, "{value:?}"));

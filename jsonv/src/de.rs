@@ -44,11 +44,12 @@ impl<'de> Parser<'de> {
         let start = self.position();
         let byte = self.next()?;
         if matches!(byte, b'-' | b'0'..=b'9') {
-            let lexeme = self.number()?;
-            let value = lexeme
-                .parse::<T>()
-                .map_err(|_| Invalid::at(start, Reason::ExpectedInteger))?;
-            return Ok((start, value));
+            let number = self.number()?;
+            if let Some(value) = number.integer() {
+                return Ok((start, value));
+            }
+            number.validate()?;
+            return Err(Invalid::at(start, Reason::ExpectedInteger));
         }
         if unexpected_for_byte(byte).is_some() {
             return Err(Invalid::at(start, Reason::ExpectedInteger));
@@ -56,38 +57,14 @@ impl<'de> Parser<'de> {
         Err(self.fail(Reason::Syntax))
     }
 
-    fn parse_f64(&mut self) -> Result<(usize, f64), Invalid> {
+    fn parse_float<T: FromStr + Copy + Into<f64>>(&mut self) -> Result<(usize, T), Invalid> {
         self.whitespace();
         let start = self.position();
         let byte = self.next()?;
         if !matches!(byte, b'-' | b'0'..=b'9') {
             return Err(self.invalid_kind(start, byte, "a float"));
         }
-        let lexeme = self.number()?;
-        let value = lexeme
-            .parse::<f64>()
-            .map_err(|_| Invalid::at(start, Reason::NonFiniteNumber))?;
-        if self.syntax.finite_numbers && !value.is_finite() {
-            return Err(Invalid::at(start, Reason::NonFiniteNumber));
-        }
-        Ok((start, value))
-    }
-
-    fn parse_f32(&mut self) -> Result<(usize, f32), Invalid> {
-        self.whitespace();
-        let start = self.position();
-        let byte = self.next()?;
-        if !matches!(byte, b'-' | b'0'..=b'9') {
-            return Err(self.invalid_kind(start, byte, "a float"));
-        }
-        let lexeme = self.number()?;
-        let value = lexeme
-            .parse::<f32>()
-            .map_err(|_| Invalid::at(start, Reason::NonFiniteNumber))?;
-        if self.syntax.finite_numbers && !value.is_finite() {
-            return Err(Invalid::at(start, Reason::NonFiniteNumber));
-        }
-        Ok((start, value))
+        Ok((start, self.number()?.float()?))
     }
 
     fn visit_parsed_string<V: Visitor<'de>>(&mut self, visitor: V) -> Result<V::Value, Invalid> {
@@ -107,17 +84,17 @@ impl<'de> Parser<'de> {
         start: usize,
         visitor: V,
     ) -> Result<V::Value, Invalid> {
-        let lexeme = self.number()?;
-        if lexeme.contains(['.', 'e', 'E']) {
-            let value = lexeme
-                .parse::<f64>()
-                .map_err(|_| Invalid::at(start, Reason::NonFiniteNumber))?;
-            return visitor.visit_f64(value).map_err(|err| at_leaf(start, err));
+        let number = self.number()?;
+        if number.is_negative() {
+            if let Some(value) = number.integer() {
+                return visitor.visit_i64(value).map_err(|err| at_leaf(start, err));
+            }
+        } else if let Some(value) = number.integer() {
+            return visitor.visit_u64(value).map_err(|err| at_leaf(start, err));
         }
-        if lexeme.starts_with('-') {
-            return visit_signed_int(start, lexeme, visitor);
-        }
-        visit_unsigned_int(start, lexeme, visitor)
+        visitor
+            .visit_f64(number.float()?)
+            .map_err(|err| at_leaf(start, err))
     }
 
     fn visit_map_with_fields<V: Visitor<'de>>(
@@ -133,34 +110,6 @@ impl<'de> Parser<'de> {
         }
         Ok(value)
     }
-}
-
-fn visit_signed_int<'de, V: Visitor<'de>>(
-    start: usize,
-    lexeme: &str,
-    visitor: V,
-) -> Result<V::Value, Invalid> {
-    if let Ok(value) = lexeme.parse::<i64>() {
-        return visitor.visit_i64(value).map_err(|err| at_leaf(start, err));
-    }
-    let value = lexeme
-        .parse::<f64>()
-        .map_err(|_| Invalid::at(start, Reason::NonFiniteNumber))?;
-    visitor.visit_f64(value).map_err(|err| at_leaf(start, err))
-}
-
-fn visit_unsigned_int<'de, V: Visitor<'de>>(
-    start: usize,
-    lexeme: &str,
-    visitor: V,
-) -> Result<V::Value, Invalid> {
-    if let Ok(value) = lexeme.parse::<u64>() {
-        return visitor.visit_u64(value).map_err(|err| at_leaf(start, err));
-    }
-    let value = lexeme
-        .parse::<f64>()
-        .map_err(|_| Invalid::at(start, Reason::NonFiniteNumber))?;
-    visitor.visit_f64(value).map_err(|err| at_leaf(start, err))
 }
 
 impl<'de> serde::Deserializer<'de> for &mut Parser<'de> {
@@ -261,12 +210,12 @@ impl<'de> serde::Deserializer<'de> for &mut Parser<'de> {
     }
 
     fn deserialize_f32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Invalid> {
-        let (start, value) = self.parse_f32()?;
+        let (start, value) = self.parse_float()?;
         visitor.visit_f32(value).map_err(|err| at_leaf(start, err))
     }
 
     fn deserialize_f64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Invalid> {
-        let (start, value) = self.parse_f64()?;
+        let (start, value) = self.parse_float()?;
         visitor.visit_f64(value).map_err(|err| at_leaf(start, err))
     }
 

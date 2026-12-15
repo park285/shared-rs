@@ -77,15 +77,12 @@ fn floats_use_ryu_and_non_finite_values_become_null() {
         f64::MAX,
         -1.5e-10,
     ] {
-        let mut out = Vec::new();
-        json::float(&mut out, value);
-        let text = String::from_utf8(out).expect("UTF-8");
-        jsonv::validate(&text).expect("valid finite float JSON");
+        let out = json::float(value);
+        let text = std::str::from_utf8(&out).expect("UTF-8");
+        jsonv::validate(text).expect("valid finite float JSON");
     }
     for non_finite in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        let mut out = Vec::new();
-        json::float(&mut out, non_finite);
-        assert_eq!(out, b"null");
+        assert_eq!(json::float(non_finite).as_ref(), b"null");
     }
 }
 

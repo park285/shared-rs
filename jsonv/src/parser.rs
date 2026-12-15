@@ -1,7 +1,8 @@
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::str::FromStr;
 
 use crate::error::{Invalid, Reason};
+use crate::keys::{ObjectKey, ObjectKeys};
 use crate::syntax::Syntax;
 
 #[derive(Debug)]
@@ -11,6 +12,66 @@ pub struct Parser<'de> {
     bytes: &'de [u8],
     pos: usize,
     depth: u8,
+}
+
+pub struct Number<'de> {
+    text: &'de str,
+    start: usize,
+    integer: bool,
+    finite_only: bool,
+}
+
+impl Number<'_> {
+    pub(crate) fn integer<T: FromStr>(&self) -> Option<T> {
+        if self.integer {
+            self.text.parse().ok()
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn is_negative(&self) -> bool {
+        self.text.starts_with('-')
+    }
+
+    pub(crate) fn float<T: FromStr + Copy + Into<f64>>(&self) -> Result<T, Invalid> {
+        let invalid = || Invalid::at(self.start, Reason::NonFiniteNumber);
+        let value = self.text.parse::<T>().map_err(|_| invalid())?;
+        if self.finite_only && !value.into().is_finite() {
+            return Err(invalid());
+        }
+        Ok(value)
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), Invalid> {
+        if self.finite_only && (!self.integer || self.text.len() > f64::MAX_10_EXP as usize) {
+            self.float::<f64>()?;
+        }
+        Ok(())
+    }
+}
+
+const fn is_string_marker(byte: u8) -> bool {
+    byte < b' ' || byte == b'"' || byte == b'\\'
+}
+
+fn string_fragment_len(bytes: &[u8]) -> usize {
+    let (blocks, tail) = bytes.as_chunks::<{ u16::BITS as usize }>();
+    for (index, block) in blocks.iter().enumerate() {
+        let mut markers = 0_u16;
+        for (offset, &byte) in block.iter().enumerate() {
+            markers |= u16::from(is_string_marker(byte)) << offset;
+        }
+        if markers != 0 {
+            return index * block.len() + markers.trailing_zeros() as usize;
+        }
+    }
+    let tail_start = bytes.len() - tail.len();
+    tail_start
+        + tail
+            .iter()
+            .position(|&byte| is_string_marker(byte))
+            .unwrap_or(tail.len())
 }
 
 const fn is_token_boundary(byte: Option<u8>) -> bool {
@@ -179,19 +240,21 @@ impl<'de> Parser<'de> {
         Ok(())
     }
 
-    pub(crate) fn number(&mut self) -> Result<&'de str, Invalid> {
+    pub(crate) fn number(&mut self) -> Result<Number<'de>, Invalid> {
         let start = self.pos;
         self.consume_int()?;
+        let integer_end = self.pos;
         self.consume_fraction()?;
         self.consume_exponent()?;
         if !is_token_boundary(self.peek()) {
             return Err(self.fail(Reason::Syntax));
         }
-        let lexeme = &self.text[start..self.pos];
-        if self.syntax.finite_numbers && !lexeme.parse::<f64>().is_ok_and(f64::is_finite) {
-            return Err(Invalid::at(start, Reason::NonFiniteNumber));
-        }
-        Ok(lexeme)
+        Ok(Number {
+            text: &self.text[start..self.pos],
+            start,
+            integer: integer_end == self.pos,
+            finite_only: self.syntax.finite_numbers,
+        })
     }
 
     fn hex4(&mut self, escape_offset: usize) -> Result<u32, Invalid> {
@@ -251,57 +314,41 @@ impl<'de> Parser<'de> {
     }
 
     pub(crate) fn parse_string(&mut self) -> Result<Cow<'de, str>, Invalid> {
-        self.pos += 1;
-        let start = self.pos;
-        loop {
-            match self.next()? {
-                b'"' => {
-                    let text = &self.text[start..self.pos];
-                    self.pos += 1;
-                    return Ok(Cow::Borrowed(text));
-                }
-                b'\\' => return self.escaped(start).map(Cow::Owned),
-                0x00..=0x1F => return Err(self.fail(Reason::Control)),
-                _ => self.pos += 1,
-            }
-        }
-    }
-
-    fn escaped(&mut self, mut start: usize) -> Result<String, Invalid> {
-        let mut output = String::new();
-        loop {
-            match self.next()? {
-                b'"' => {
-                    output.push_str(&self.text[start..self.pos]);
-                    self.pos += 1;
-                    return Ok(output);
-                }
-                b'\\' => {
-                    output.push_str(&self.text[start..self.pos]);
-                    self.pos += 1;
-                    output.push(self.escape()?);
-                    start = self.pos;
-                }
-                0x00..=0x1F => return Err(self.fail(Reason::Control)),
-                _ => self.pos += 1,
-            }
+        let mut escaped = None;
+        let tail = self.scan_string(|text, character| {
+            let output = escaped.get_or_insert_with(String::new);
+            output.push_str(text);
+            output.push(character);
+        })?;
+        if let Some(mut output) = escaped {
+            output.push_str(tail);
+            Ok(Cow::Owned(output))
+        } else {
+            Ok(Cow::Borrowed(tail))
         }
     }
 
     fn skip_string(&mut self) -> Result<(), Invalid> {
+        self.scan_string(|_, _| {}).map(|_| ())
+    }
+
+    fn scan_string(&mut self, mut emit: impl FnMut(&'de str, char)) -> Result<&'de str, Invalid> {
         self.pos += 1;
         loop {
+            let start = self.pos;
+            self.pos += string_fragment_len(&self.bytes[start..]);
             match self.next()? {
                 b'"' => {
+                    let tail = &self.text[start..self.pos];
                     self.pos += 1;
-                    return Ok(());
+                    return Ok(tail);
                 }
                 b'\\' => {
+                    let part = &self.text[start..self.pos];
                     self.pos += 1;
-                    self.escape()?;
+                    emit(part, self.escape()?);
                 }
-                0x00..=0x1F => return Err(self.fail(Reason::Control)),
-                _ => self.pos += 1,
+                _ => return Err(self.fail(Reason::Control)),
             }
         }
     }
@@ -320,7 +367,7 @@ impl<'de> Parser<'de> {
             b't' => self.consume_literal(b"true"),
             b'f' => self.consume_literal(b"false"),
             b'"' => self.skip_string(),
-            b'-' | b'0'..=b'9' => self.number().map(|_| ()),
+            b'-' | b'0'..=b'9' => self.number()?.validate(),
             b'[' => self.skip_array(),
             b'{' => self.skip_object(),
             _ => Err(self.fail(Reason::Syntax)),
@@ -355,9 +402,11 @@ impl<'de> Parser<'de> {
             self.leave();
             return Ok(());
         }
-        let mut seen = HashSet::new();
+        let mut seen = ObjectKeys::new();
         loop {
-            self.skip_member(&mut seen)?;
+            seen.record(self.object_key()?)?;
+            self.expect_colon()?;
+            self.skip_value()?;
             self.whitespace();
             match self.peek() {
                 Some(b',') => self.pos += 1,
@@ -370,18 +419,14 @@ impl<'de> Parser<'de> {
         }
     }
 
-    fn skip_member(&mut self, seen: &mut HashSet<Cow<'de, str>>) -> Result<(), Invalid> {
+    pub(crate) fn object_key(&mut self) -> Result<ObjectKey<'de>, Invalid> {
         self.whitespace();
         if self.peek() != Some(b'"') {
             return Err(self.fail(Reason::Syntax));
         }
-        let start = self.pos;
-        let key = self.parse_string()?;
-        if seen.contains(key.as_ref()) {
-            return Err(Invalid::at(start, Reason::DuplicateKey(key.into_owned())));
-        }
-        seen.insert(key);
-        self.expect_colon()?;
-        self.skip_value()
+        Ok(ObjectKey {
+            start: self.pos,
+            name: self.parse_string()?,
+        })
     }
 }

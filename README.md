@@ -21,8 +21,8 @@
 
 ```toml
 [dependencies]
-iris-shared-h3 = "0.2"
-iris-shared-logging = "0.2"
+iris-shared-h3 = "0.3.2"
+iris-shared-logging = "0.2.3"
 ```
 
 ```rust
@@ -43,18 +43,27 @@ bash scripts/ci/verify-tools.sh formal --require tla/SqliteWriterGate --require 
 
 `make rust`는 `cargo fmt` 확인, clippy 게이트, `cargo test --workspace --locked`를 실행합니다. `make rust-audit`는 `cargo audit`와 `cargo deny`를 실행합니다. 로컬 pre-push는 정확한 변경 범위에서 문서와 코드가 섞여도 영향받는 crate를 선택하며, 공통 설정 변경이나 `FULL_PRE_PUSH=true`는 전체를 검사합니다. 보안 검사는 선택 범위와 무관하게 전체를 유지합니다. crate 선택은 Cargo metadata의 일반·개발·조건부 의존성을 따라 소비자까지 포함하며 CI와 로컬이 같은 분류 함수를 씁니다. `make rust PACKAGES="iris-shared-jsonv iris-shared-logging iris-shared-workercontract"`처럼 직접 범위를 지정할 수도 있습니다.
 
-## 크레이트별 설계 요약
+## 크레이트별 동작과 경계
 
-- **`cache`**: 인덱스 슬랩 기반 zero-`unsafe` `SieveCache`(건수·바이트·단일 항목 상한, `Admit::{Evict, OnlyIfRoom}`, TTL 만료, `retain`/`retain_into`/`purge_expired_into`/`evict_one`, `EvictionReport`), 읽기 락 무경합 `ConcurrentSieveCache`(`RwLock` + Test-and-Set `AtomicBool`), `SyncFlight`(std) 및 `tokio` feature의 `SingleFlight`(`CancelPolicy::{DetachOnCancel, AbortWhenAbandoned}`, `WaitLimit::{Timeout, Deadline}`, `retain`, 패닉/취소 격리), `Generations`(SIEVE 기반 고정 상한 `written` 추적과 FNV-1a 64-stripe `commit` 펜스)를 제공합니다.
-- **`envutil`**: `zeroize::Zeroizing<String>` 기반 `SecretString`(복제·평문 비교 금지, `Debug` 마스킹), `rustix::fs::open` 단일 오픈과 `0o7777` 권한 검사, 제네릭 `Env::parse<T: FromStr>`와 `Env::path`·`Env::secret`, `thiserror::Error`를 제공합니다.
-- **`jsonv`**: `Syntax::STRICT`와 `Syntax::STRICT_EXACT` 단일 패스 파서·`serde::Deserializer` 및 `RawJson`을 제공합니다.
-- **`httputil`**: `OnceLock<hmac::Key>` 랜덤 키로 HMAC-SHA256 블라인딩 후 `aws_lc_rs::constant_time::verify_slices_are_equal`로 비교하는 `constant_time_eq`와 `checked_add`·단일 청크 무복사 빠른 경로를 지원하는 `read_limited`를 제공합니다.
-- **`kakaoformat`**: `pulldown_cmark` 단일 패스 스트리밍 `render`, `escape_markdown`, `code_ranges`를 제공합니다.
-- **`logging`**: 단일 RFC 8259 JSON 형식(`TRACE`, `ryu`, `itoa`, 비유한 float `null`), span·event 중복 키 0건 병합, 논블로킹 `try_send(Bytes)` 파일 레인(`Stats::file_dropped`), `rustix::fs` 권한 검사, `jiff::tz::TimeZone` DST 지원, `Clock` 트레이트를 제공합니다.
-- **`iris-h3`**: `TrustAnchors::{WebPki, PinnedLeaves}`, `CanonicalIp`와 `DialGuard::check(&self, CanonicalIp)`, `http_body::Body` 제네릭 `Server::serve`(스트림 오류 시 `finish()` 대신 즉시 reset), 풀듀플렉스 `Client::send`를 제공합니다.
-- **`healthprobe`**: `http::Uri` 기반 `TargetUrl`과 `redact_raw_target`, `ClientPool`, `CliCommand`, `ExitCode`를 제공합니다.
-- **`sqlitedb`**: `"/"`를 거부하는 `DbPath`, `Db<Owner>`(마이그레이션 가능)/`Db<Attached>` Type-State, `Options::validate()`, lock-free `AtomicBool` 인터럽트 가드를 제공합니다.
-- **`workercontract`**: `jsonv::Syntax::STRICT_EXACT`와 `RawJson` 단일 패스 디코딩, `PositiveDuration`·`AttemptTimeout`·`QueueMaxAge`·`QueueCapacity` ADT, RAII `AttemptGuard`/`WorkerGuard`, `SampleTime` 단조 시계 staleness 판정, 계약 20종 메트릭 전부를 출력하는 zero-alloc 스트리밍 `Registry::write_prometheus`를 제공합니다. `QueueSampler::sample`은 해당 조회의 결과를 반환합니다. `latest()`는 완료된 조회 가운데 `SampleTime::mono`가 가장 늦은 시도의 상태를 유지합니다. 시각이 같으면 마지막에 완료한 조회를 따릅니다. 늦게 도착한 과거 성공은 최신 실패를 덮지 않으며, 마지막 성공 시각만 갱신할 수 있습니다.
+| 라이브러리 | 동작과 경계 |
+|---|---|
+| `cache` | `SieveCache`는 항목 수·총 바이트·단일 항목 크기를 제한합니다. TTL 만료 순서가 유지되면 오래된 쪽에서 첫 유효 항목까지 검사합니다. `insert_at` 등으로 순서가 뒤바뀌면 전체를 검사하며, `purge_expired_into`의 수집 순서는 유지합니다. `ConcurrentSieveCache`는 `RwLock`으로 접근을 조정합니다. 같은 키의 초기화 함수는 동시에 실행될 수 있습니다. 작업 자체를 합칠 때는 `SyncFlight` 또는 `tokio` 기능의 `SingleFlight`를 사용합니다. `Generations`는 64개 스트라이프로 커밋을 조정합니다. |
+| `envutil` | `Env::parse<T>`는 `FromStr`로 값을 해석하고 `Env::path`는 OS 경로를 보존합니다. `Env::secret`의 결과인 `SecretString`은 `Debug` 출력에서 값을 가리고 해제 시 내용을 지웁니다. |
+| `jsonv` | `Syntax::STRICT`와 `STRICT_EXACT`는 이스케이프를 해석한 뒤 같은 객체 안의 중복 키를 거부합니다. 작은 객체는 키 목록을 사용하고, 커지면 해시 집합으로 전환합니다. 이스케이프가 없는 문자열은 원문에서 빌릴 수 있습니다. 건너뛴 필드와 `RawJson`에도 문자열, 숫자와 중복 키 검사를 적용합니다. |
+| `httputil` | `read_limited`는 선언된 크기 하한과 실제로 수신한 바이트 합계를 검사합니다. 단일 `Bytes` 프레임은 그대로 반환하며 두 번째 유효 프레임에서 병합 버퍼를 만듭니다. `constant_time_eq`는 HMAC-SHA256 결과를 상수 시간에 비교합니다. |
+| `kakaoformat` | `render`는 `pulldown_cmark` 이벤트를 처리합니다. `escape_markdown`은 줄 시작과 목록 번호를 구분하고, `code_ranges`는 원본의 코드 구간을 반환합니다. |
+| `logging` | 이벤트와 스팬 필드를 JSON 객체로 병합합니다. 점으로 나눈 키에 빈 구간이 있으면 원래 이름을 보존합니다. 필드를 가리는 정책은 그룹화와 독립적으로 적용합니다. 파일 출력은 `try_send`를 사용하며 누락 횟수는 `Stats::file_dropped`로 확인합니다. |
+| `iris_h3` | `TrustAnchors`와 `DialGuard`로 클라이언트 연결을 설정합니다. `Client::send`는 요청과 응답을 동시에 처리할 수 있고 `Server::serve`는 `http_body::Body`를 받습니다. |
+| `healthprobe` | `TargetUrl`과 `redact_raw_target`은 진단 메시지에서 사용자 정보를 제거합니다. HTTP/3 설정을 재사용하고 `ClientPool`은 호스트·포트·서버 이름별로 클라이언트를 공유합니다. |
+| `sqlitedb` | `Db<Owner>`가 마이그레이션을 맡고 `Db<Attached>`는 이미 준비된 DB에 연결합니다. 유휴 읽기 연결은 풀에서 분리한 뒤 잠금을 풀고 닫습니다. 사용 중인 연결과 쓰기 권한은 독립적으로 관리합니다. |
+| `workercontract` | `Registry::metrics`와 `Registry::write_prometheus`는 한 번 수집할 때 작업자별 상태를 한 번씩 읽어 같은 20종의 지표를 구성합니다. 스트리밍 경로는 작업자별 관측값과 인코딩한 라벨을 보관합니다. `QueueSampler::sample`은 해당 조회 결과를, `latest()`는 완료한 조회 중 `SampleTime::mono`가 가장 늦은 시도의 상태를 반환합니다. 시각이 같으면 마지막에 완료한 조회를 따릅니다. 늦게 도착한 과거 성공은 최신 실패를 덮지 않으며 마지막 성공 시각만 갱신할 수 있습니다. |
+
+## 호출 시 주의할 점
+
+- `Admit::OnlyIfRoom`은 만료된 항목을 정리할 수 있지만 유효한 다른 항목을 밀어내지 않습니다. 새 값의 저장 여부와 제거 사유는 `InsertOutcome`과 `EvictionReport`로 확인합니다.
+- 비동기 `SingleFlight`에서 `FlightOptions::detach()`는 대기자가 떠나도 작업을 계속합니다. 모든 대기자가 `abort_when_abandoned()`를 선택하면 마지막 대기자가 떠날 때 작업을 취소할 수 있습니다. 대기 한도는 `with_timeout` 또는 `with_deadline`으로 지정합니다.
+- `DbPath`에는 파일 이름을 포함한 정규화된 절대 경로를 전달합니다. 루트 경로 `/`나 상위 디렉터리로 이동하는 경로는 거부됩니다.
+- `ExecutorTracker::start_workers`와 `begin_attempt`가 돌려주는 `WorkerGuard`와 `AttemptGuard`는 각각 작업자와 시도의 수명이 끝날 때까지 보관합니다. 가드가 해제되면 해당 집계에서도 빠집니다.
 
 ## 라이선스
 

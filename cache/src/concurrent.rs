@@ -234,19 +234,7 @@ impl<K: Clone + Eq + Hash, V: Clone> ConcurrentSieveCache<K, V> {
     }
 
     pub fn get_or_insert_with(&self, key: K, init: impl FnOnce() -> V) -> V {
-        if let Some(existing) = self.get_cloned(&key) {
-            return existing;
-        }
-        let value = init();
-        let mut guard = write_lock(&self.inner);
-        debug_assert!(
-            guard.limits().max_bytes.is_none() && guard.limits().max_entry_bytes.is_none(),
-            "use get_or_insert_weighted for byte-bounded ConcurrentSieveCache"
-        );
-        if let Some(existing) = guard.get(&key) {
-            return existing.clone();
-        }
-        let _ = guard.insert(key, value.clone());
+        let Ok(value) = self.get_or_try_insert_with::<!>(key, || Ok(init()));
         value
     }
 
@@ -255,20 +243,13 @@ impl<K: Clone + Eq + Hash, V: Clone> ConcurrentSieveCache<K, V> {
         key: K,
         init: impl FnOnce() -> Result<V, E>,
     ) -> Result<V, E> {
-        if let Some(existing) = self.get_cloned(&key) {
-            return Ok(existing);
-        }
-        let value = init()?;
-        let mut guard = write_lock(&self.inner);
-        debug_assert!(
-            guard.limits().max_bytes.is_none() && guard.limits().max_entry_bytes.is_none(),
-            "use get_or_try_insert_weighted for byte-bounded ConcurrentSieveCache"
-        );
-        if let Some(existing) = guard.get(&key) {
-            return Ok(existing.clone());
-        }
-        let _ = guard.insert(key, value.clone());
-        Ok(value)
+        self.get_or_init(key, init, |limits, _| {
+            debug_assert!(
+                limits.max_bytes.is_none() && limits.max_entry_bytes.is_none(),
+                "use weighted insertion for byte-bounded ConcurrentSieveCache"
+            );
+            InsertOptions::default()
+        })
     }
 
     pub fn get_or_insert_weighted(
@@ -277,16 +258,7 @@ impl<K: Clone + Eq + Hash, V: Clone> ConcurrentSieveCache<K, V> {
         weight: impl FnOnce(&V) -> usize,
         init: impl FnOnce() -> V,
     ) -> V {
-        if let Some(existing) = self.get_cloned(&key) {
-            return existing;
-        }
-        let value = init();
-        let mut guard = write_lock(&self.inner);
-        if let Some(existing) = guard.get(&key) {
-            return existing.clone();
-        }
-        let options = InsertOptions::weighted(weight(&value));
-        let _ = guard.insert_with(key, value.clone(), options);
+        let Ok(value) = self.get_or_try_insert_weighted::<!>(key, weight, || Ok(init()));
         value
     }
 
@@ -296,6 +268,15 @@ impl<K: Clone + Eq + Hash, V: Clone> ConcurrentSieveCache<K, V> {
         weight: impl FnOnce(&V) -> usize,
         init: impl FnOnce() -> Result<V, E>,
     ) -> Result<V, E> {
+        self.get_or_init(key, init, |_, value| InsertOptions::weighted(weight(value)))
+    }
+
+    fn get_or_init<E>(
+        &self,
+        key: K,
+        init: impl FnOnce() -> Result<V, E>,
+        options: impl FnOnce(Limits, &V) -> InsertOptions,
+    ) -> Result<V, E> {
         if let Some(existing) = self.get_cloned(&key) {
             return Ok(existing);
         }
@@ -304,7 +285,7 @@ impl<K: Clone + Eq + Hash, V: Clone> ConcurrentSieveCache<K, V> {
         if let Some(existing) = guard.get(&key) {
             return Ok(existing.clone());
         }
-        let options = InsertOptions::weighted(weight(&value));
+        let options = options(guard.limits(), &value);
         let _ = guard.insert_with(key, value.clone(), options);
         Ok(value)
     }

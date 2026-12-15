@@ -153,11 +153,15 @@ impl KeyClass {
 }
 
 pub fn redact_diagnostic(text: &str) -> Cow<'_, str> {
-    redact_with(text, Hidden::Sensitive)
+    redact_with(Cow::Borrowed(text), Hidden::Sensitive)
+}
+
+pub fn redact_message(text: String) -> String {
+    redact_with(Cow::Owned(text), Hidden::Sensitive).into_owned()
 }
 
 pub fn redact_rendered(text: &str, policy: Policy) -> Cow<'_, str> {
-    redact_with(text, Hidden::Rendered(policy))
+    redact_with(Cow::Borrowed(text), Hidden::Rendered(policy))
 }
 
 #[derive(Clone, Copy)]
@@ -186,17 +190,18 @@ fn masked_group(key: &str, policy: Policy) -> bool {
             .any(|segment| is_masked(&normalize_key(segment), policy))
 }
 
-pub fn lower(text: &str) -> String {
-    text.chars()
-        .map(|letter| match letter {
-            '\u{130}' => 'i',
-            letter => letter.to_lowercase().next().unwrap_or(letter),
-        })
-        .collect()
+fn lowercase(letter: char) -> char {
+    match letter {
+        '\u{130}' => 'i',
+        letter => letter.to_lowercase().next().unwrap_or(letter),
+    }
 }
 
-fn redact_with(text: &str, hidden: Hidden) -> Cow<'_, str> {
-    let mut redacted = Cow::Borrowed(text);
+fn lower(text: &str) -> String {
+    text.chars().map(lowercase).collect()
+}
+
+fn redact_with(mut redacted: Cow<'_, str>, hidden: Hidden) -> Cow<'_, str> {
     if may_contain_folded(&redacted, &["bearer"]) {
         redacted = replace(redacted, &BEARER, "${1}***REDACTED***");
     }
@@ -241,7 +246,12 @@ pub fn normalize_key(key: &str) -> Cow<'_, str> {
     {
         return Cow::Borrowed(key);
     }
-    Cow::Owned(lower(key).replace(['-', '.', ' '], "_"))
+    let mut normalized = String::with_capacity(key.len());
+    normalized.extend(key.chars().map(|letter| match lowercase(letter) {
+        '-' | '.' | ' ' => '_',
+        other => other,
+    }));
+    Cow::Owned(normalized)
 }
 
 fn is_sensitive(normalized: &str) -> bool {

@@ -92,6 +92,32 @@ async fn periodic_optimize_reanalyzes_tables_only_readers_query() {
 }
 
 #[tokio::test]
+async fn sweeping_idle_readers_keeps_the_lease_and_persisted_rows() {
+    let dir = TempDir::new().expect("dir");
+    let path = db_path(&dir);
+    let db = Arc::new(open(&path, &options()).await);
+    exec(&db, TABLE).await;
+    exec(&db, TEN_ROWS).await;
+    let mut snapshot = hold_snapshot(&db);
+    assert_eq!((&mut snapshot.taken).await.expect("snapshot"), 10);
+    exec(&db, "INSERT INTO t (v) VALUES (11)").await;
+    assert_eq!(count(&db, "t").await, 11);
+    let readers = &db.inner.readers;
+    readers.sweep(Duration::MAX);
+    assert_eq!(readers.open_count(), 2);
+    readers.sweep(Duration::ZERO);
+    assert_eq!(readers.open_count(), 1);
+    assert_eq!(snapshot.finish().await, Some(10));
+    readers.sweep(Duration::ZERO);
+    assert_eq!(readers.open_count(), 0);
+    assert_eq!(count(&db, "t").await, 11);
+    db.close().await.expect("close");
+    let reopened = open(&path, &options()).await;
+    assert_eq!(count(&reopened, "t").await, 11);
+    reopened.close().await.expect("close");
+}
+
+#[tokio::test]
 async fn periodic_checkpoint_does_not_wait_for_readers() {
     let dir = TempDir::new().expect("dir");
     let db = Arc::new(open(&db_path(&dir), &options()).await);
