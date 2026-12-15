@@ -513,7 +513,7 @@ dependencies = [
 
 [[package]]
 name = "iris-shared-cache"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "shuttle",
  "tokio",
@@ -554,7 +554,7 @@ dependencies = [
 
 [[package]]
 name = "iris-shared-healthprobe"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "bytes",
  "http",
@@ -574,7 +574,7 @@ dependencies = [
 
 [[package]]
 name = "iris-shared-httputil"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "aws-lc-rs",
  "bytes",
@@ -587,7 +587,7 @@ dependencies = [
 
 [[package]]
 name = "iris-shared-jsonv"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -596,7 +596,7 @@ dependencies = [
 
 [[package]]
 name = "iris-shared-kakaoformat"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pulldown-cmark",
  "serde",
@@ -605,7 +605,7 @@ dependencies = [
 
 [[package]]
 name = "iris-shared-logging"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "aws-lc-rs",
  "bytes",
@@ -627,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "iris-shared-sqlitedb"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "aws-lc-rs",
  "rusqlite",
@@ -640,7 +640,7 @@ dependencies = [
 
 [[package]]
 name = "iris-shared-workercontract"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "aws-lc-rs",
  "bytes",
