@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -13,6 +14,7 @@ struct Frames {
     steps: VecDeque<Step>,
     declared: Option<u64>,
     polls: usize,
+    hints: Cell<usize>,
 }
 
 impl Frames {
@@ -21,6 +23,7 @@ impl Frames {
             steps: steps.into_iter().collect(),
             declared: None,
             polls: 0,
+            hints: Cell::new(0),
         }
     }
 
@@ -46,6 +49,7 @@ impl Body for Frames {
     }
 
     fn size_hint(&self) -> SizeHint {
+        self.hints.update(|n| n + 1);
         self.declared
             .map_or_else(SizeHint::default, SizeHint::with_exact)
     }
@@ -53,6 +57,20 @@ impl Body for Frames {
 
 fn outcome(read: Result<Bytes, ReadError<&'static str>>) -> Result<Bytes, String> {
     read.map_err(|error| error.to_string())
+}
+
+#[tokio::test]
+async fn read_ahead_is_queried_only_when_a_second_chunk_needs_a_buffer() {
+    for (chunks, hints) in [
+        (&[][..], 1),
+        (&["", "abc", ""], 1),
+        (&["a", "", "b", "c", "d", "e"], 2),
+    ] {
+        let mut body = Frames::data(chunks);
+        let bytes = read_limited(&mut body, 16).await.expect("read");
+        assert_eq!(bytes, chunks.concat());
+        assert_eq!(body.hints.get(), hints);
+    }
 }
 
 #[tokio::test]

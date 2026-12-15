@@ -16,7 +16,9 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use super::{BODY_LIMIT, Settings, TargetUrl, UrlError, fetch, redact_raw_target};
+use super::{
+    BODY_LIMIT, ClientError, Error, Settings, TargetUrl, UrlError, fetch, redact_raw_target,
+};
 
 fn plain() -> Settings {
     Settings::from_env(&Env::default()).expect("settings")
@@ -460,6 +462,35 @@ async fn https_trusts_the_certificate_named_by_the_ca_file_under_a_server_name()
     assert_eq!(settings.pool().len(), 1);
     settings.close().await;
     assert!(settings.pool().is_empty());
+    let _ = server.stop.send(());
+    assert_eq!(server.serving.await.expect("serve"), Drained::Complete);
+}
+
+#[tokio::test]
+async fn failed_tls_setup_leaves_the_same_settings_ready_for_a_later_fetch() {
+    let name = "healthprobe-recovery.local";
+    let server = serve_h3(name);
+    let path = server.certificate.with_file_name("pending-ca.pem");
+    let settings = Settings::from_env(&Env::from_pairs([
+        ("HEALTHCHECK_CA_CERT_FILE", path.as_os_str()),
+        ("HEALTHCHECK_SERVER_NAME", std::ffi::OsStr::new(name)),
+    ]))
+    .expect("settings");
+    let target = format!("https://{}/ready", server.address);
+    let key = HeaderValue::from_static("probe-secret");
+    assert!(matches!(
+        fetch(&target, Some(&key), &settings, soon()).await,
+        Err(Error::Client(ClientError::Tls(_)))
+    ));
+    assert!(settings.pool().is_empty());
+
+    std::fs::copy(&server.certificate, path).expect("provide test CA");
+    let body = fetch(&target, Some(&key), &settings, soon())
+        .await
+        .expect("fetch with the same settings");
+    assert_eq!(body, Bytes::from_static(b"ready"));
+    assert_eq!(settings.pool().len(), 1);
+    settings.close().await;
     let _ = server.stop.send(());
     assert_eq!(server.serving.await.expect("serve"), Drained::Complete);
 }

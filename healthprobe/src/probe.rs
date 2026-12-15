@@ -56,13 +56,13 @@ pub struct ClientPool {
 impl ClientPool {
     pub fn get_or_create(&self, key: ClientKey, config: &ClientConfig) -> Arc<Client> {
         let mut clients = self.clients.lock().unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(clients.entry(key.clone()).or_insert_with(|| {
+        Arc::clone(clients.entry(key).or_insert_with_key(|key| {
             Arc::new(Client::new(
                 config.clone(),
                 ClientOptions {
-                    host: key.host,
+                    host: key.host.clone(),
                     port: key.port,
-                    server_name: key.server_name,
+                    server_name: key.server_name.clone(),
                     guard: None,
                     handshake_timeout: None,
                 },
@@ -82,12 +82,9 @@ impl ClientPool {
     }
 
     pub async fn close(&self) {
-        let drained: Vec<_> =
-            mem::take(&mut *self.clients.lock().unwrap_or_else(PoisonError::into_inner))
-                .into_values()
-                .collect();
+        let drained = mem::take(&mut *self.clients.lock().unwrap_or_else(PoisonError::into_inner));
         let mut closing = JoinSet::new();
-        for client in drained {
+        for client in drained.into_values() {
             closing.spawn(async move { client.close().await });
         }
         while closing.join_next().await.is_some() {}

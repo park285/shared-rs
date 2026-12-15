@@ -8,12 +8,12 @@ use super::{
     request_error, succeeded,
 };
 
-async fn config(settings: &Settings) -> Result<ClientConfig, ClientError> {
-    if settings.client_identity {
-        return Err(ClientError::IdentityUnsupported);
-    }
-    let ca_file = settings.ca_file.clone().ok_or(ClientError::CaRequired)?;
-    let build = || async move {
+async fn config(settings: &Settings) -> Result<&ClientConfig, ClientError> {
+    let build = || async {
+        if settings.client_identity {
+            return Err(ClientError::IdentityUnsupported);
+        }
+        let ca_file = settings.ca_file.clone().ok_or(ClientError::CaRequired)?;
         tokio::task::spawn_blocking(move || {
             let anchors = iris_h3::load_trust_anchors(&ca_file).map_err(ClientError::Tls)?;
             iris_h3::client_config(&anchors, QuicSettings::STACK).map_err(ClientError::Tls)
@@ -24,7 +24,7 @@ async fn config(settings: &Settings) -> Result<ClientConfig, ClientError> {
             Err(_) => Err(ClientError::Cancelled),
         })
     };
-    settings.h3.get_or_try_init(build).await.cloned()
+    settings.h3.get_or_try_init(build).await
 }
 
 pub async fn get(
@@ -39,7 +39,7 @@ pub async fn get(
             target.port_u16(),
             settings.server_name.as_deref(),
         ),
-        &config,
+        config,
     );
     exchange(&client, target, key).await
 }

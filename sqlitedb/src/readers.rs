@@ -68,14 +68,12 @@ impl Readers {
     }
 
     pub fn sweep(&self, max_idle: Duration) {
-        let expired: Vec<Idle> = {
-            let mut pool = self.lock();
-            let (expired, kept) = mem::take(&mut pool.idle)
-                .into_iter()
-                .partition(|entry| entry.since.elapsed() >= max_idle);
-            pool.idle = kept;
-            expired
-        };
+        let mut pool = self.lock();
+        let expired: Vec<_> = pool
+            .idle
+            .extract_if(.., |entry| entry.since.elapsed() >= max_idle)
+            .collect();
+        drop(pool);
         drop(expired);
     }
 
