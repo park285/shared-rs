@@ -1,44 +1,44 @@
-const ALWAYS_ESCAPED: &str = "\\`*_[]|~#&";
-const LINE_START_ESCAPED: &str = ">-+=";
-
 pub fn escape_markdown(input: &str) -> String {
     let mut output = String::with_capacity(input.len() + input.len() / 4);
-    let mut line_blank = true;
-    let mut digits = true;
-    for (index, ch) in input.char_indices() {
-        if needs_escape(input, index, ch, LineState { line_blank, digits }) {
+    let mut prefix = Prefix::Indent;
+    let mut copied = 0;
+    for (index, byte) in input.bytes().enumerate() {
+        if prefix.needs_escape(byte, input.as_bytes().get(index + 1).copied()) {
+            output.push_str(&input[copied..index]);
             output.push('\\');
+            copied = index;
         }
-        output.push(ch);
-        if ch == '\n' {
-            line_blank = true;
-            digits = true;
-        } else if ch != ' ' && ch != '\t' {
-            line_blank = false;
-            digits = digits && ch.is_ascii_digit();
-        } else if !line_blank {
-            digits = false;
-        }
+        prefix = prefix.advance(byte);
     }
+    output.push_str(&input[copied..]);
     output
 }
 
 #[derive(Clone, Copy)]
-struct LineState {
-    line_blank: bool,
-    digits: bool,
+enum Prefix {
+    Indent,
+    Digits,
+    Text,
 }
 
-fn needs_escape(input: &str, index: usize, ch: char, state: LineState) -> bool {
-    if ALWAYS_ESCAPED.contains(ch) || (state.line_blank && LINE_START_ESCAPED.contains(ch)) {
-        return true;
+impl Prefix {
+    const fn advance(self, byte: u8) -> Self {
+        match (self, byte) {
+            (_, b'\n') | (Self::Indent, b' ' | b'\t') => Self::Indent,
+            (Self::Indent | Self::Digits, b'0'..=b'9') => Self::Digits,
+            _ => Self::Text,
+        }
     }
-    let next = input.as_bytes().get(index + ch.len_utf8()).copied();
-    if ch == '<' {
-        return next.is_some_and(|byte| byte != b' ');
+
+    const fn needs_escape(self, byte: u8, next: Option<u8>) -> bool {
+        match byte {
+            b'\\' | b'`' | b'*' | b'_' | b'[' | b']' | b'|' | b'~' | b'#' | b'&' => true,
+            b'>' | b'-' | b'+' | b'=' => matches!(self, Self::Indent),
+            b'<' => !matches!(next, None | Some(b' ')),
+            b'.' | b')' => {
+                matches!(self, Self::Digits) && matches!(next, None | Some(b' ' | b'\t'))
+            }
+            _ => false,
+        }
     }
-    (ch == '.' || ch == ')')
-        && !state.line_blank
-        && state.digits
-        && next.is_none_or(|byte| byte == b' ' || byte == b'\t')
 }

@@ -1,6 +1,7 @@
 use std::fmt::Write as _;
 use std::time::SystemTime;
 
+use bytes::Bytes;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
@@ -42,17 +43,15 @@ const fn short_escape(letter: char) -> Option<&'static str> {
     }
 }
 
-pub fn integer<I: itoa::Integer>(out: &mut Vec<u8>, value: I) {
-    let mut buf = itoa::Buffer::new();
-    out.extend_from_slice(buf.format(value).as_bytes());
+pub fn integer<I: itoa::Integer>(value: I) -> Bytes {
+    Bytes::copy_from_slice(itoa::Buffer::new().format(value).as_bytes())
 }
 
-pub fn float(out: &mut Vec<u8>, value: f64) {
+pub fn float(value: f64) -> Bytes {
     if value.is_finite() {
-        let mut buf = ryu::Buffer::new();
-        out.extend_from_slice(buf.format_finite(value).as_bytes());
+        Bytes::copy_from_slice(ryu::Buffer::new().format_finite(value).as_bytes())
     } else {
-        out.extend_from_slice(b"null");
+        Bytes::from_static(b"null")
     }
 }
 
@@ -74,9 +73,8 @@ pub fn timestamp(at: SystemTime, zone: &TimeZone) -> String {
     .expect("write to string");
     let nanos = dt.subsec_nanosecond();
     if nanos != 0 {
-        let digits = format!("{nanos:09}");
-        text.push('.');
-        text.push_str(digits.trim_end_matches('0'));
+        write!(text, ".{nanos:09}").expect("write to string");
+        text.truncate(text.trim_end_matches('0').len());
     }
     let seconds = offset.seconds();
     if seconds == 0 {

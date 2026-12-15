@@ -34,6 +34,20 @@ fn escaped_literals_render_back_to_input() {
 }
 
 #[test]
+fn escapes_preserve_utf8_and_reset_the_prefix_only_at_line_breaks() {
+    for (input, expected) in [
+        ("한🙂<α> &", "한🙂\\<α> \\&"),
+        ("💡1. 항목\n\t12)\t끝", "💡1. 항목\n\t12\\)\t끝"),
+        ("  + 항목\nx - y\n\t>", "  \\+ 항목\nx - y\n\t\\>"),
+        ("123 . 1)\n01.", "123 . 1)\n01\\."),
+        ("1.foo\n< x\n<", "1.foo\n< x\n<"),
+        ("a\n\u{2003}#별*\t|", "a\n\u{2003}\\#별\\*\t\\|"),
+    ] {
+        assert_eq!(escape_markdown(input), expected, "{input:?}");
+    }
+}
+
+#[test]
 fn escaped_pipes_stay_inside_table_cells() {
     let input = format!(
         "| expression | description |\n| --- | --- |\n| {} | preserved |",
@@ -286,6 +300,8 @@ fn link_labels_collapse_when_lowercase_matches_destination() {
         ),
         ("[İ](i\u{307})", "i\u{307}"),
         ("[ß](ẞ)", "ẞ"),
+        ("[\u{212a}](k)", "k"),
+        ("[ΟΣ](ος)", "ος"),
         ("[ǅ](ǆ)", "ǆ"),
         (
             "[Label](https://example.com)",
