@@ -1,5 +1,4 @@
 use std::borrow::Cow;
-use std::collections::HashSet;
 
 use serde::de::value::{BorrowedStrDeserializer, StringDeserializer};
 use serde::de::{
@@ -9,6 +8,7 @@ use serde::de::{
 use serde::{Deserializer as _, forward_to_deserialize_any};
 
 use crate::error::{Invalid, Reason};
+use crate::keys::ObjectKeys;
 use crate::parser::Parser;
 use crate::raw::RAW_JSON_VERIFIED_TOKEN;
 
@@ -63,17 +63,17 @@ impl<'de> SerdeSeqAccess<'de> for SeqAccess<'_, 'de> {
 
 pub struct ObjectAccess<'a, 'de> {
     de: &'a mut Parser<'de>,
-    seen: HashSet<Cow<'de, str>>,
+    seen: ObjectKeys<'de>,
     fields: Option<&'static [&'static str]>,
     first: bool,
     pub ended: bool,
 }
 
 impl<'a, 'de> ObjectAccess<'a, 'de> {
-    pub fn new(de: &'a mut Parser<'de>, fields: Option<&'static [&'static str]>) -> Self {
+    pub const fn new(de: &'a mut Parser<'de>, fields: Option<&'static [&'static str]>) -> Self {
         Self {
             de,
-            seen: HashSet::new(),
+            seen: ObjectKeys::new(),
             fields,
             first: true,
             ended: false,
@@ -104,24 +104,19 @@ impl<'a, 'de> ObjectAccess<'a, 'de> {
     }
 
     fn read_key(&mut self) -> Result<Cow<'de, str>, Invalid> {
-        self.de.whitespace();
-        if self.de.peek() != Some(b'"') {
-            return Err(self.de.fail(Reason::Syntax));
-        }
-        let start = self.de.position();
-        let key = self.de.parse_string()?;
-        if self.seen.contains(key.as_ref()) {
-            return Err(Invalid::at(start, Reason::DuplicateKey(key.into_owned())));
-        }
+        let key = self.de.object_key()?;
         if self.de.syntax.require_all_struct_fields
             && let Some(fields) = self.fields
-            && !fields.contains(&key.as_ref())
+            && !fields.contains(&key.name.as_ref())
         {
-            return Err(Invalid::at(start, Reason::UnknownField(key.into_owned())));
+            return Err(Invalid::at(
+                key.start,
+                Reason::UnknownField(key.name.into_owned()),
+            ));
         }
-        self.seen.insert(key.clone());
+        self.seen.record(key.clone())?;
         self.de.expect_colon()?;
-        Ok(key)
+        Ok(key.name)
     }
 
     fn prepare_key(&mut self) -> Result<Option<Cow<'de, str>>, Invalid> {

@@ -1,5 +1,6 @@
 mod de;
 mod error;
+mod keys;
 mod parser;
 mod raw;
 mod syntax;

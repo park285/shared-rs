@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -321,6 +322,64 @@ fn zero_copy_borrowed_strings_and_maps() {
 }
 
 #[test]
+fn string_boundaries_preserve_borrowed_text_and_decoded_escapes() {
+    for len in 0..=64 {
+        let text = format!("{}한😃", "x".repeat(len));
+        let plain = format!(r#""{text}""#);
+        let parsed = from_str::<&str>(&plain).unwrap();
+        assert_eq!(parsed, text);
+        assert_eq!(parsed.as_ptr(), plain[1..].as_ptr());
+
+        let input = format!(r#""{text}\n{text}\\\"\u0000\ud834\udd1e{text}""#);
+        let expected = format!("{text}\n{text}\\\"\0𝄞{text}");
+        assert_eq!(from_str::<String>(&input), Ok(expected));
+        assert_eq!(from_str::<RawJson>(&input).unwrap().as_str(), input);
+        assert_eq!(validate(&input), Ok(()));
+    }
+}
+
+fn assert_string_error(input: &str, offset: usize, reason: Reason) {
+    let expected = Invalid::at(offset, reason);
+    assert_eq!(validate(input).unwrap_err(), expected, "{input:?}");
+    assert_eq!(
+        from_str::<String>(input).unwrap_err(),
+        expected,
+        "{input:?}"
+    );
+    assert_eq!(
+        from_str::<RawJson>(input).unwrap_err(),
+        expected,
+        "{input:?}"
+    );
+}
+
+#[test]
+fn string_controls_report_the_first_offending_byte() {
+    for len in 0..=48 {
+        let text = "a".repeat(len);
+        for prefix in [format!("\"{text}"), format!(r#""한\n{text}"#)] {
+            for control in '\0'..='\u{1f}' {
+                let input = format!("{prefix}{control}한글😃{text}\"");
+                assert_string_error(&input, prefix.len(), Reason::Control);
+            }
+        }
+    }
+}
+
+#[test]
+fn incomplete_strings_keep_escape_and_eof_offsets() {
+    for len in 0..=48 {
+        let prefix = format!(r#""\t😃{}"#, "x".repeat(len));
+        for suffix in [r"\q", r"\u12", r"\ud800", r"\udc00"] {
+            assert_string_error(&format!("{prefix}{suffix}"), prefix.len(), Reason::Escape);
+        }
+        for input in [format!("{prefix}\\"), prefix] {
+            assert_string_error(&input, input.len(), Reason::Syntax);
+        }
+    }
+}
+
+#[test]
 fn raw_json_captures_and_decodes_safely() {
     #[derive(Debug, Deserialize)]
     struct Envelope {
@@ -388,6 +447,107 @@ fn unterminated_escapes_and_many_keys_stay_fast() {
     let started = Instant::now();
     assert!(validate(&text).is_ok());
     assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn number_errors_keep_their_priority_and_start_offset() {
+    for text in [
+        "1e400".to_owned(),
+        "9".repeat(309),
+        format!("-{}", "9".repeat(400)),
+    ] {
+        let input = format!("[ {text} ]");
+        let invalid = Invalid::at(2, Reason::NonFiniteNumber);
+        assert_eq!(validate(&input), Err(invalid.clone()));
+        assert_eq!(from_str::<Vec<i64>>(&input), Err(invalid.clone()));
+        assert_eq!(from_str::<Vec<f64>>(&input), Err(invalid.clone()));
+        assert_eq!(
+            from_str::<Vec<serde_json::Value>>(&input),
+            Err(invalid.clone())
+        );
+        assert_eq!(from_str::<RawJson>(&input), Err(invalid));
+    }
+}
+
+#[test]
+fn permitting_infinity_does_not_relax_integer_ranges() {
+    let loose = Syntax {
+        finite_numbers: false,
+        ..Syntax::STRICT
+    };
+    let input = "[ 1e400 ]";
+    assert_eq!(loose.validate(input), Ok(()));
+    assert_eq!(
+        loose.from_str::<Vec<i64>>(input),
+        Err(Invalid::at(2, Reason::ExpectedInteger))
+    );
+    assert!(loose.from_str::<Vec<f64>>(input).unwrap()[0].is_infinite());
+}
+
+#[test]
+fn malformed_numbers_report_syntax_before_conversion() {
+    for text in ["1e400.", "1e+", "01", "1.0e4x"] {
+        let error = validate(text).unwrap_err();
+        assert_eq!(error.reason, Reason::Syntax);
+        assert_eq!(from_str::<i64>(text), Err(error.clone()));
+        assert_eq!(from_str::<f64>(text), Err(error));
+    }
+}
+
+#[test]
+fn floats_keep_target_precision_and_signed_zero() {
+    for input in [
+        "-0",
+        "-0.0",
+        "-1e-500",
+        "1.0000000596046448",
+        "1.1754944e-38",
+    ] {
+        assert_eq!(
+            from_str::<f32>(input).unwrap().to_bits(),
+            input.parse::<f32>().unwrap().to_bits()
+        );
+        assert_eq!(
+            from_str::<f64>(input).unwrap().to_bits(),
+            input.parse::<f64>().unwrap().to_bits()
+        );
+    }
+}
+
+#[test]
+fn dynamic_numbers_and_typed_integers_have_different_ranges() {
+    for input in ["18446744073709551616", "-9223372036854775809", "1e308"] {
+        assert_eq!(
+            from_str::<serde_json::Value>(input).unwrap().as_f64(),
+            input.parse::<f64>().ok()
+        );
+    }
+    assert_eq!(
+        from_str::<i8>("[3]").unwrap_err().reason,
+        Reason::ExpectedInteger
+    );
+    assert_eq!(
+        from_str::<u8>("256").unwrap_err().reason,
+        Reason::ExpectedInteger
+    );
+    assert!(validate(&"9".repeat(308)).is_ok());
+    assert!(validate(&format!("1{}", "0".repeat(308))).is_ok());
+}
+
+#[test]
+fn escaped_duplicate_keys_have_the_same_error_in_every_read_path() {
+    for length in [0, 1, 4, 8, 14, 15, 16, 128] {
+        let mut prefix = String::from(r#"{"name":"a","#);
+        for n in 0..length {
+            write!(prefix, r#""k{n}":0,"#).unwrap();
+        }
+        let input = format!(r#"{prefix}"n\u0061me":"other"}}"#);
+        let error = Invalid::at(prefix.len(), Reason::DuplicateKey("name".to_owned()));
+        assert_eq!(validate(&input), Err(error.clone()));
+        assert_eq!(from_str::<Record>(&input), Err(error.clone()));
+        assert_eq!(from_str::<RawJson>(&input), Err(error.clone()));
+        assert_eq!(from_str::<serde_json::Value>(&input), Err(error));
+    }
 }
 
 #[test]
