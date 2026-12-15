@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::Hash;
+#[cfg(all(test, not(shuttle)))]
+use std::sync::{OnceLock, mpsc};
 
 use crate::flight::{FlightError, FlightOutcome};
 use crate::sync::{Arc, Condvar, Mutex, PoisonError, lock, try_lock};
@@ -10,6 +12,8 @@ type SlotState<T> = Mutex<Option<Result<T, FlightError>>>;
 struct SyncSlot<T> {
     state: SlotState<T>,
     ready: Condvar,
+    #[cfg(all(test, not(shuttle)))]
+    waiting: OnceLock<mpsc::Sender<()>>,
 }
 
 impl<T: Clone> SyncSlot<T> {
@@ -23,6 +27,10 @@ impl<T: Clone> SyncSlot<T> {
 
     fn wait(&self) -> Result<T, FlightError> {
         let mut state = lock(&self.state);
+        #[cfg(all(test, not(shuttle)))]
+        if let Some(waiting) = self.waiting.get() {
+            waiting.send(()).expect("waiter observer");
+        }
         while state.is_none() {
             state = self
                 .ready
@@ -141,6 +149,15 @@ impl<K: Clone + Eq + Hash, T: Clone> SyncFlight<K, T> {
         self.len() == 0
     }
 
+    #[cfg(all(test, not(shuttle)))]
+    pub(super) fn observe_waiters(&self, key: &K) -> mpsc::Receiver<()> {
+        let (sender, receiver) = mpsc::channel();
+        let state = lock(&self.state);
+        let entry = state.calls.get(key).expect("active leader");
+        entry.slot.waiting.set(sender).expect("single observer");
+        receiver
+    }
+
     fn acquire(&self, key: &K) -> Ticket<T> {
         let mut state = lock(&self.state);
         if let Some(entry) = state.calls.get(key) {
@@ -151,6 +168,8 @@ impl<K: Clone + Eq + Hash, T: Clone> SyncFlight<K, T> {
         let slot = Arc::new(SyncSlot {
             state: Mutex::new(None),
             ready: Condvar::new(),
+            #[cfg(all(test, not(shuttle)))]
+            waiting: OnceLock::new(),
         });
         state.calls.insert(
             key.clone(),

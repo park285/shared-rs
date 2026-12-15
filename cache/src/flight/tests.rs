@@ -1,7 +1,7 @@
 #[cfg(not(shuttle))]
 mod sync_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Barrier};
+    use std::sync::{Arc, Barrier, mpsc};
     use std::thread;
     use std::time::Duration;
 
@@ -10,6 +10,14 @@ mod sync_tests {
     type RunResult = Result<FlightOutcome<usize>, FlightError>;
     type SyncHandle = thread::JoinHandle<RunResult>;
     type GenSyncFlight = Arc<SyncFlight<(u64, usize), usize>>;
+
+    fn wait_for_followers(waiting: &mpsc::Receiver<()>, count: usize) {
+        for _ in 0..count {
+            waiting
+                .recv_timeout(Duration::from_secs(5))
+                .expect("follower joined");
+        }
+    }
 
     fn run_gated_leader(
         flight: Arc<SyncFlight<String, usize>>,
@@ -79,11 +87,12 @@ mod sync_tests {
         );
         entered.wait();
 
+        let waiting = flight.observe_waiters(&"k".to_owned());
         let mut followers = Vec::with_capacity(4);
         for _ in 0..4 {
             followers.push(run_follower(Arc::clone(&flight), Arc::clone(&runs)));
         }
-        thread::sleep(Duration::from_millis(20));
+        wait_for_followers(&waiting, followers.len());
         release.wait();
 
         let leader_out = leader.join().expect("leader").expect("ok");
@@ -119,11 +128,12 @@ mod sync_tests {
         );
         entered.wait();
 
+        let waiting = flight.observe_waiters(&"boom".to_owned());
         let follower = thread::spawn({
             let flight = Arc::clone(&flight);
             move || flight.run("boom".to_owned(), || 7)
         });
-        thread::sleep(Duration::from_millis(20));
+        wait_for_followers(&waiting, 1);
         release.wait();
 
         let panicked = leader.join().is_err();
@@ -177,11 +187,12 @@ mod sync_tests {
             Arc::clone(&release),
         );
         entered.wait();
+        let waiting = flight.observe_waiters(&"k".to_owned());
         let follower = thread::spawn({
             let flight = Arc::clone(&flight);
             move || flight.run("k".to_owned(), || PanicOnClone)
         });
-        thread::sleep(Duration::from_millis(20));
+        wait_for_followers(&waiting, 1);
         release.wait();
         let leader_panicked = leader.join().is_err();
         let follower_err = follower.join().expect("follower").err();
@@ -299,18 +310,12 @@ mod async_tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use tokio::sync::Notify;
+    use tokio::sync::{Notify, oneshot};
     use tokio::time::Instant;
 
     use super::super::{CancelPolicy, FlightError, FlightOptions, FlightOutcome, SingleFlight};
 
-    struct FlagOnDrop(Arc<AtomicBool>);
-
-    impl Drop for FlagOnDrop {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::SeqCst);
-        }
-    }
+    use crate::tests::spawn_pending;
 
     async fn run_gated_async(
         flight: Arc<SingleFlight<String, usize>>,
@@ -344,14 +349,14 @@ mod async_tests {
         flight: Arc<SingleFlight<String, usize>>,
         started: Arc<Notify>,
         release: Arc<Notify>,
-        dropped: Arc<AtomicBool>,
+        active: oneshot::Sender<()>,
     ) -> Result<FlightOutcome<usize>, FlightError> {
         flight
             .run(
                 "cal".to_owned(),
                 FlightOptions::abort_when_abandoned(),
                 || async move {
-                    let _drop_flag = FlagOnDrop(dropped);
+                    let _active = active;
                     started.notify_one();
                     release.notified().await;
                     11
@@ -416,12 +421,12 @@ mod async_tests {
         ));
         started.notified().await;
 
-        let followers: Vec<_> = (0..4)
-            .map(|_| tokio::spawn(run_follower_async(Arc::clone(&flight), Arc::clone(&runs))))
-            .collect();
-        tokio::task::yield_now().await;
-        tokio::time::sleep(Duration::from_millis(15)).await;
-        release.notify_waiters();
+        let mut followers = Vec::with_capacity(4);
+        for _ in 0..4 {
+            let follower = run_follower_async(Arc::clone(&flight), Arc::clone(&runs));
+            followers.push(spawn_pending(follower).await);
+        }
+        release.notify_one();
 
         let leader_out = leader.await.expect("leader").expect("ok");
         let mut follower_outs = Vec::with_capacity(4);
@@ -446,37 +451,29 @@ mod async_tests {
         let flight = Arc::new(SingleFlight::<String, usize>::new());
         let started = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
-        let dropped = Arc::new(AtomicBool::new(false));
+        let (active, mut dropped) = oneshot::channel();
 
         let first = tokio::spawn(run_abortable_async(
             Arc::clone(&flight),
             Arc::clone(&started),
             Arc::clone(&release),
-            Arc::clone(&dropped),
+            active,
         ));
         started.notified().await;
 
-        let second = tokio::spawn(join_abortable(Arc::clone(&flight)));
-        tokio::time::sleep(Duration::from_millis(15)).await;
+        let second = spawn_pending(join_abortable(Arc::clone(&flight))).await;
         first.abort();
-        let _ = first.await;
-        tokio::time::sleep(Duration::from_millis(15)).await;
-        let dropped_after_first = dropped.load(Ordering::SeqCst);
+        assert!(first.await.expect_err("cancelled").is_cancelled());
+        assert_eq!(flight.len(), 1);
+        assert_eq!(dropped.try_recv(), Err(oneshot::error::TryRecvError::Empty));
 
         second.abort();
-        let _ = second.await;
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        assert_eq!(
-            (
-                dropped_after_first,
-                dropped.load(Ordering::SeqCst),
-                flight.is_empty()
-            ),
-            (false, true, true)
-        );
+        assert!(second.await.expect_err("cancelled").is_cancelled());
+        wait_for_drop(dropped).await;
+        assert!(flight.is_empty());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn detach_on_cancel_keeps_task_alive_after_waiter_timeout() {
         let flight = Arc::new(SingleFlight::<String, usize>::new());
         let started = Arc::new(Notify::new());
@@ -491,11 +488,11 @@ mod async_tests {
         ));
         started.notified().await;
 
-        let follower = tokio::spawn(join_detached_with_deadline(Arc::clone(&flight)));
+        let follower = spawn_pending(join_detached_with_deadline(Arc::clone(&flight))).await;
 
         let timeout_res = timed_out.await.expect("join");
         let inflight_after_timeout = !flight.is_empty();
-        release.notify_waiters();
+        release.notify_one();
         let follower_out = follower.await.expect("follower").expect("ok");
         assert_eq!(
             (
@@ -607,7 +604,7 @@ mod async_tests {
             .run((1, 0), FlightOptions::detach(), || async { 20 })
             .await
             .expect("fresh");
-        release.notify_waiters();
+        release.notify_one();
         let old_val = old.await.expect("old").expect("ok").value;
         assert_eq!(
             (
@@ -633,25 +630,24 @@ mod async_tests {
         assert!(flight.is_empty());
     }
 
-    struct DropFlag(Arc<AtomicBool>);
-
-    impl Drop for DropFlag {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::SeqCst);
-        }
+    async fn wait_for_drop(dropped: oneshot::Receiver<()>) {
+        tokio::time::timeout(Duration::from_secs(5), dropped)
+            .await
+            .expect("abandoned task was dropped")
+            .expect_err("task dropped its sender");
     }
 
     async fn run_pending_abortable(
         flight: GenAsyncFlight,
         started: Arc<Notify>,
-        dropped: Arc<AtomicBool>,
+        active: oneshot::Sender<()>,
     ) -> Result<FlightOutcome<usize>, FlightError> {
         flight
             .run(
                 (1, 0),
                 FlightOptions::abort_when_abandoned(),
                 || async move {
-                    let _flag = DropFlag(dropped);
+                    let _active = active;
                     started.notify_one();
                     std::future::pending::<usize>().await
                 },
@@ -659,33 +655,23 @@ mod async_tests {
             .await
     }
 
-    async fn wait_for_flag(flag: &AtomicBool) -> bool {
-        for _ in 0..50 {
-            if flag.load(Ordering::SeqCst) {
-                return true;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        flag.load(Ordering::SeqCst)
-    }
-
     #[tokio::test]
     async fn retain_preserves_abort_when_abandoned_for_existing_waiters() {
         let flight = Arc::new(SingleFlight::<(u64, usize), usize>::new());
         let started = Arc::new(Notify::new());
-        let dropped = Arc::new(AtomicBool::new(false));
+        let (active, dropped) = oneshot::channel();
 
         let waiter = tokio::spawn(run_pending_abortable(
             Arc::clone(&flight),
             Arc::clone(&started),
-            Arc::clone(&dropped),
+            active,
         ));
         started.notified().await;
         flight.retain(|(generation, _)| *generation != 1);
         assert!(flight.is_empty());
 
         waiter.abort();
-        let _ = waiter.await;
-        assert!(wait_for_flag(&dropped).await);
+        assert!(waiter.await.expect_err("cancelled").is_cancelled());
+        wait_for_drop(dropped).await;
     }
 }

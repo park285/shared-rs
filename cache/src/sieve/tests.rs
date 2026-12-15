@@ -4,7 +4,7 @@ use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
 use std::time::{Duration, Instant};
 
-use super::{Admit, EvictionReport, InsertOptions, Limits, Removed, SieveCache};
+use super::{Admit, EvictionReport, InsertOptions, Limits, Removed, SieveCache, SlotId};
 
 fn assert_invariants<K: Clone + Eq + Hash + std::fmt::Debug, V>(cache: &SieveCache<K, V>) {
     let active = cache.slots.iter().filter(|slot| slot.is_some()).count();
@@ -12,7 +12,9 @@ fn assert_invariants<K: Clone + Eq + Hash + std::fmt::Debug, V>(cache: &SieveCac
         .limits
         .max_bytes
         .is_none_or(|max| cache.bytes() <= max);
-    let hand_valid = cache.hand.is_none_or(|hand| cache.slots[hand].is_some());
+    let hand_valid = cache
+        .hand
+        .is_none_or(|hand| cache.slots[hand.index()].is_some());
     assert_eq!(
         (
             active,
@@ -28,12 +30,14 @@ fn assert_invariants<K: Clone + Eq + Hash + std::fmt::Debug, V>(cache: &SieveCac
 
 fn collect_forward<K: Clone + Eq + Hash + std::fmt::Debug, V>(
     cache: &SieveCache<K, V>,
-) -> (Vec<usize>, usize) {
+) -> (Vec<SlotId>, usize) {
     let mut forward = Vec::with_capacity(cache.len());
     let mut total_bytes = 0usize;
     let mut cursor = cache.head;
     while let Some(id) = cursor {
-        let slot = cache.slots[id].as_ref().expect("head chain slot present");
+        let slot = cache.slots[id.index()]
+            .as_ref()
+            .expect("head chain slot present");
         assert_eq!(cache.index.get(&slot.key), Some(&id));
         total_bytes += slot.weight;
         forward.push(id);
@@ -47,9 +51,18 @@ fn assert_list_invariants<K: Clone + Eq + Hash + std::fmt::Debug, V>(cache: &Sie
     let mut backward = Vec::with_capacity(cache.len());
     let mut back_cursor = cache.tail;
     while let Some(id) = back_cursor {
-        let slot = cache.slots[id].as_ref().expect("tail chain slot present");
+        let slot = cache.slots[id.index()]
+            .as_ref()
+            .expect("tail chain slot present");
         backward.push(id);
         back_cursor = slot.prev;
+    }
+    if cache.expiries_ordered {
+        let deadlines = backward.iter().map(|&id| {
+            let deadline = cache.slots[id.index()].as_ref().unwrap().expires_at;
+            (deadline.is_none(), deadline)
+        });
+        assert!(deadlines.is_sorted());
     }
     backward.reverse();
     assert_eq!(
@@ -63,6 +76,11 @@ const fn next_rand(state: &mut u64) -> u64 {
     *state ^= *state >> 7;
     *state ^= *state << 17;
     *state
+}
+
+#[test]
+fn optional_slot_links_fit_in_one_machine_word() {
+    assert_eq!(size_of::<Option<SlotId>>(), size_of::<usize>());
 }
 
 #[test]
@@ -256,6 +274,135 @@ fn only_if_room_reclaims_expired_entries_before_rejecting() {
         (true, true, 1, 80, Some(2))
     );
     assert_invariants(&cache);
+}
+
+#[test]
+fn expiry_sweep_preserves_collection_order_and_sieve_hand() {
+    let start = Instant::now();
+    let mut cache = SieveCache::new(Limits::with_ttl(5, Duration::from_secs(5)));
+    for key in 0..5 {
+        let _ = cache.insert_at(key, key, start + Duration::from_secs(key));
+    }
+    let _ = cache.get_at(&0, start);
+    assert_eq!(cache.evict_one(), Some(1));
+    let mut expired = vec![99];
+    let result = cache.purge_expired_into(start + Duration::from_secs(7), &mut expired);
+    assert_eq!(result, Removed { count: 2, bytes: 0 });
+    assert_eq!(expired, [99, 2, 0]);
+    assert_eq!(cache.evict_one(), Some(3));
+    assert_eq!(cache.get_at(&4, start + Duration::from_secs(8)), Some(&4));
+    assert_invariants(&cache);
+}
+
+#[test]
+fn the_newest_deadline_expires_the_whole_ordered_cache_in_collection_order() {
+    let start = Instant::now();
+    let mut cache = SieveCache::new(Limits::with_ttl(4, Duration::from_secs(5)));
+    for key in 1..=4 {
+        let at = start + Duration::from_secs(key);
+        let _ = cache.insert_with(key, key, InsertOptions::weighted(2).at(at));
+    }
+    let mut values = vec![7];
+    let end = start + Duration::from_secs(9);
+    let removed = cache.purge_expired_into(end, &mut values);
+    assert_eq!(
+        (removed, values, cache.len()),
+        (Removed { count: 4, bytes: 8 }, vec![7, 4, 3, 2, 1], 0)
+    );
+    assert_invariants(&cache);
+    for key in 5..=8 {
+        assert!(cache.insert_at(key, key, end).stored);
+    }
+    assert_eq!(cache.slots.len(), 4);
+    assert_eq!(cache.evict_one(), Some(5));
+    assert_invariants(&cache);
+}
+
+#[test]
+fn an_unbounded_deadline_cannot_hide_a_later_insertion_that_expires() {
+    let start = Instant::now();
+    let mut cache = SieveCache::new(Limits::with_ttl(4, Duration::from_secs(1)));
+    for (key, expires_at) in [Some(start), None, Some(start), None]
+        .into_iter()
+        .enumerate()
+    {
+        cache.push_head(super::NewEntry {
+            key,
+            value: key,
+            weight: 0,
+            now: Some(start),
+            expires_at,
+        });
+    }
+    assert!(!cache.expiries_ordered);
+    let mut values = Vec::new();
+    let removed = cache.purge_expired_into(start, &mut values);
+    assert_eq!((removed.count, values), (2, vec![2, 0]));
+    assert!(cache.expiries_ordered);
+    assert_eq!(cache.purge_expired(start), Removed::default());
+    assert_invariants(&cache);
+}
+
+#[test]
+fn out_of_order_expirations_survive_replacement_clone_and_slot_reuse() {
+    let start = Instant::now();
+    let at = |seconds| start + Duration::from_secs(seconds);
+    let mut cache =
+        SieveCache::new(Limits::with_ttl(4, Duration::from_secs(10)).with_max_bytes(10));
+    for (key, time) in [(1, 9), (2, 0), (3, 8), (4, 2)] {
+        let _ = cache.insert_with(key, key, InsertOptions::weighted(key).at(at(time)));
+    }
+    let mut copy = cache.clone();
+    let mut expired = Vec::new();
+    let purged = copy.purge_expired_into(at(12), &mut expired);
+    assert_eq!(
+        (purged, expired, cache.len()),
+        (Removed { count: 2, bytes: 6 }, vec![4, 2], 4)
+    );
+    let inserted = cache.insert_with(2, 20, InsertOptions::only_if_room(6).at(at(12)));
+    assert_eq!(
+        (
+            inserted.stored,
+            inserted.replaced,
+            inserted.evicted.expired,
+            inserted.evicted.bytes,
+            cache.bytes()
+        ),
+        (true, false, 2, 6, 10)
+    );
+    assert_eq!(cache.purge_expired(at(18)), Removed { count: 1, bytes: 3 });
+    assert_eq!(cache.get_at(&1, at(18)), Some(&1));
+    assert_eq!(cache.get_at(&2, at(18)), Some(&20));
+    assert_invariants(&cache);
+    cache.clear();
+    let _ = cache.insert_with(1, 8, InsertOptions::weighted(4).at(at(0)));
+    assert_eq!(cache.purge_expired(at(10)), Removed { count: 1, bytes: 4 });
+    assert_invariants(&cache);
+}
+
+#[test]
+fn expired_entries_match_individual_deadlines_for_nonmonotonic_times() {
+    let start = Instant::now();
+    let mut rng = 0xab3a_7d3f_8e71_92db;
+    for _ in 0..200 {
+        let mut cache = SieveCache::new(Limits::with_ttl(64, Duration::from_secs(30)));
+        let mut times = HashMap::new();
+        for _ in 0..96 {
+            let key = next_rand(&mut rng) % 48;
+            let time = next_rand(&mut rng) % 25;
+            let _ = cache.insert_at(key, key, start + Duration::from_secs(time));
+            times.insert(key, time);
+        }
+        for time in [30, 31, 39, 53, 54] {
+            let before = times.len();
+            times.retain(|_, inserted| *inserted + 30 > time);
+            let result = cache.purge_expired(start + Duration::from_secs(time));
+            assert_eq!(result.count, (before - times.len()) as u64);
+            assert_eq!(cache.len(), times.len());
+            assert!(cache.iter().all(|(key, _)| times.contains_key(key)));
+            assert_invariants(&cache);
+        }
+    }
 }
 
 #[test]
