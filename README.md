@@ -58,6 +58,14 @@ bash scripts/ci/verify-tools.sh formal --require tla/SqliteWriterGate --require 
 | `sqlitedb` | `Db<Owner>`가 마이그레이션을 맡고 `Db<Attached>`는 이미 준비된 DB에 연결합니다. 유휴 읽기 연결은 풀에서 분리한 뒤 잠금을 풀고 닫습니다. 사용 중인 연결과 쓰기 권한은 독립적으로 관리합니다. |
 | `workercontract` | `Registry::metrics`와 `Registry::write_prometheus`는 한 번 수집할 때 작업자별 상태를 한 번씩 읽어 같은 20종의 지표를 구성합니다. 스트리밍 경로는 작업자별 관측값과 인코딩한 라벨을 보관합니다. `QueueSampler::sample`은 해당 조회 결과를, `latest()`는 완료한 조회 중 `SampleTime::mono`가 가장 늦은 시도의 상태를 반환합니다. 시각이 같으면 마지막에 완료한 조회를 따릅니다. 늦게 도착한 과거 성공은 최신 실패를 덮지 않으며 마지막 성공 시각만 갱신할 수 있습니다. |
 
+### Linux 컨테이너의 정기 점검
+
+서비스가 전용 PID·네트워크 네임스페이스에서 PID 1로 실행될 때 Tokio 런타임 안에서 `ContainerProbe::start(&env, &["https://127.0.0.1:30001/health"])`를 호출합니다. 반환한 가드를 서비스가 끝날 때까지 보관합니다. PID 1이 아닌 프로세스에서는 리스너를 열지 않고 `Ok(None)`을 반환합니다.
+
+같은 컨테이너의 같은 사용자로 `healthcheck --container https://127.0.0.1:30001/health`를 실행합니다. 기동 시 지정한 인수와 순서가 모두 일치해야 합니다. 대상은 포트를 명시한 `127.0.0.1`의 HTTPS URL로 제한합니다. 인증이 필요하면 양쪽에서 URL 앞에 `--api-key-env`와 환경 변수 이름을 붙입니다. 키 값은 서비스 환경에서 읽으며 로컬 소켓으로 보내지 않습니다.
+
+점검 전용 `iris_h3::ClientEndpoint`가 루프백 UDP 소켓 하나와 수신 버퍼를 유지합니다. 매번 새 HTTP/3 연결로 모든 대상을 확인하고 CA 파일을 다시 읽습니다. 한 클라이언트를 닫아도 소켓을 함께 쓰는 다른 클라이언트의 연결은 유지됩니다. 최대 네 호출을 동시에 처리합니다. 리스너 부재, 과부하, 응답 중단, 4초 기한 초과, 대상 중 하나의 실패는 점검 실패로 전달합니다. `--container`를 빼면 기존 단발 점검과 본문 조회를 사용할 수 있습니다. 이전 이미지로 복구할 때는 해당 버전의 점검 명령도 함께 복원합니다.
+
 ## 호출 시 주의할 점
 
 - `Admit::OnlyIfRoom`은 만료된 항목을 정리할 수 있지만 유효한 다른 항목을 밀어내지 않습니다. 새 값의 저장 여부와 제거 사유는 `InsertOutcome`과 `EvictionReport`로 확인합니다.
