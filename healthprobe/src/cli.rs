@@ -13,7 +13,7 @@ use tokio::task::JoinSet;
 
 use crate::probe::redact_raw_target;
 
-const USAGE: &str = "usage: healthcheck <url> [url...]|--api-key-env <env> <url> [url...]|--body <url>|--body-api-key-env <env> <url>";
+const USAGE: &str = "usage: healthcheck [--container] [--api-key-env <env>] <url> [url...]|--body <url>|--body-api-key-env <env> <url>";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]

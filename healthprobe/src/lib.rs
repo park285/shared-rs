@@ -1,4 +1,6 @@
 mod cli;
+#[cfg(target_os = "linux")]
+mod container;
 mod probe;
 #[cfg(test)]
 mod tests;
@@ -7,11 +9,15 @@ use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bytes::Bytes;
 use envutil::Env;
 use http::HeaderValue;
+use iris_h3::ClientEndpoint;
 use tokio::time::Instant;
 
 pub use cli::{CliCommand, CliError, ExitCode};
+#[cfg(target_os = "linux")]
+pub use container::ContainerProbe;
 pub use probe::{
     Cause, ClientError, ClientKey, ClientPool, Error, Settings, TargetUrl, UrlError, fetch,
     redact_raw_target,
@@ -34,10 +40,29 @@ fn run_with(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
             return cli::report(Err(failure), out, err);
         }
     };
-    let settings = match Settings::from_env(env) {
-        Ok(settings) => Arc::new(settings),
-        Err(error) => return cli::report(Err(CliError::Failed(render(&error))), out, err),
-    };
+    let outcome = runtime.block_on(async {
+        #[cfg(target_os = "linux")]
+        if let [_, flag, operands @ ..] = args
+            && flag == "--container"
+        {
+            return container::request(operands).await.map(|()| None);
+        }
+        execute(args, env, None).await
+    });
+    runtime.shutdown_background();
+    cli::report(outcome, out, err)
+}
+
+async fn execute(
+    args: &[String],
+    env: &Env,
+    endpoint: Option<&ClientEndpoint>,
+) -> Result<Option<Bytes>, CliError> {
+    let settings = Arc::new(
+        Settings::from_env(env)
+            .map_err(|error| CliError::Failed(render(&error)))?
+            .with_endpoint(endpoint),
+    );
     let deadline = Instant::now() + CLI_TIMEOUT;
     let opened = Arc::clone(&settings);
     let fetch = move |target: String, key: Option<HeaderValue>| {
@@ -48,13 +73,9 @@ fn run_with(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
                 .map_err(|error| format!("fetch URL: {}", render(&error)))
         }
     };
-    let outcome = runtime.block_on(async {
-        let outcome = cli::execute(args, env, fetch).await;
-        opened.close().await;
-        outcome
-    });
-    runtime.shutdown_background();
-    cli::report(outcome, out, err)
+    let outcome = cli::execute(args, env, fetch).await;
+    opened.close().await;
+    outcome
 }
 
 fn render(error: &(dyn std::error::Error + 'static)) -> String {
