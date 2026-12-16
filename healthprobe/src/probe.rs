@@ -15,7 +15,7 @@ use envutil::{Env, Error as EnvError};
 use http::uri::PathAndQuery;
 use http::{HeaderName, HeaderValue, StatusCode, Uri};
 use httputil::ReadError;
-use iris_h3::{Client, ClientConfig, ClientOptions};
+use iris_h3::{Client, ClientConfig, ClientEndpoint, ClientOptions};
 use tokio::sync::OnceCell;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
@@ -26,6 +26,13 @@ const CA_CERT_FILE_ENV: &str = "HEALTHCHECK_CA_CERT_FILE";
 const SERVER_NAME_ENV: &str = "HEALTHCHECK_SERVER_NAME";
 const CLIENT_CERT_FILE_ENV: &str = "HEALTHCHECK_CLIENT_CERT_FILE";
 const CLIENT_KEY_FILE_ENV: &str = "HEALTHCHECK_CLIENT_KEY_FILE";
+#[cfg(target_os = "linux")]
+pub const SETTINGS_ENV: [&str; 4] = [
+    CA_CERT_FILE_ENV,
+    SERVER_NAME_ENV,
+    CLIENT_CERT_FILE_ENV,
+    CLIENT_KEY_FILE_ENV,
+];
 const API_KEY: HeaderName = HeaderName::from_static("x-api-key");
 const BODY_LIMIT: u64 = 64 << 10;
 
@@ -51,22 +58,24 @@ type ClientMap = HashMap<ClientKey, Arc<Client>>;
 #[derive(Debug, Default)]
 pub struct ClientPool {
     clients: Mutex<ClientMap>,
+    endpoint: Option<ClientEndpoint>,
 }
 
 impl ClientPool {
     pub fn get_or_create(&self, key: ClientKey, config: &ClientConfig) -> Arc<Client> {
         let mut clients = self.clients.lock().unwrap_or_else(PoisonError::into_inner);
         Arc::clone(clients.entry(key).or_insert_with_key(|key| {
-            Arc::new(Client::new(
-                config.clone(),
-                ClientOptions {
-                    host: key.host.clone(),
-                    port: key.port,
-                    server_name: key.server_name.clone(),
-                    guard: None,
-                    handshake_timeout: None,
-                },
-            ))
+            let options = ClientOptions {
+                host: key.host.clone(),
+                port: key.port,
+                server_name: key.server_name.clone(),
+                guard: None,
+                handshake_timeout: None,
+            };
+            Arc::new(match &self.endpoint {
+                Some(endpoint) => endpoint.client(config.clone(), options),
+                None => Client::new(config.clone(), options),
+            })
         }))
     }
 
@@ -110,6 +119,11 @@ impl Settings {
             h3: OnceCell::new(),
             pool: ClientPool::default(),
         })
+    }
+
+    pub(crate) fn with_endpoint(mut self, endpoint: Option<&ClientEndpoint>) -> Self {
+        self.pool.endpoint = endpoint.cloned();
+        self
     }
 
     pub const fn pool(&self) -> &ClientPool {

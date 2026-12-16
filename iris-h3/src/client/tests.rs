@@ -230,7 +230,7 @@ async fn a_stopped_endpoint_is_replaced_on_the_next_dial() {
     client
         .endpoint(address)
         .expect("endpoint")
-        .1
+        .endpoint
         .close(0_u32.into(), b"");
     let first = outcome(&client, address).await;
     let second = outcome(&client, address).await;
@@ -254,7 +254,10 @@ async fn close_releases_the_cached_endpoints() {
         .map(drop)
         .map_err(|error| error.kind());
     assert_eq!(
-        (client.endpoints().iter().all(Option::is_none), reopened),
+        (
+            matches!(*client.endpoints(), super::Endpoints::Private([None, None])),
+            reopened
+        ),
         (true, Err(Kind::Closed))
     );
 }
@@ -324,6 +327,54 @@ async fn answered(client: &Client, address: SocketAddr) -> crate::Response {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("no response after reconnecting");
+}
+
+#[tokio::test]
+async fn shared_socket_keeps_separate_connections_and_independent_client_shutdown() {
+    let Pair {
+        authority,
+        certificate,
+        key,
+    } = pair();
+    let server = server_endpoint(&certificate, &key);
+    let address = server.local_addr().expect("address");
+    let socket = super::ClientEndpoint::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .expect("local socket");
+    let new_client = || {
+        let anchors = parse_trust_anchors(authority.as_bytes()).expect("anchors");
+        socket.client(
+            client_config(&anchors, QuicSettings::STACK).expect("config"),
+            ClientOptions {
+                host: address.ip().to_string(),
+                port: address.port(),
+                server_name: Some("localhost".to_owned()),
+                guard: None,
+                handshake_timeout: Some(Duration::from_secs(2)),
+            },
+        )
+    };
+    let (first, second) = (new_client(), new_client());
+    let task = tokio::spawn(async move {
+        let (one, mut first) = accept(&server).await.expect("first handshake");
+        respond(&mut first).await.expect("first response");
+        let (two, mut second) = accept(&server).await.expect("second handshake");
+        respond(&mut second).await.expect("second response");
+        assert_eq!(one.remote_address(), two.remote_address());
+        let _ = one.closed().await;
+        respond(&mut second).await.expect("surviving connection");
+        let _ = two.closed().await;
+    });
+    tokio::time::timeout(Duration::from_secs(5), async move {
+        assert_eq!(outcome(&first, address).await, Ok(()));
+        assert_eq!(outcome(&second, address).await, Ok(()));
+        first.close().await;
+        assert_eq!(outcome(&first, address).await, Err(Kind::Closed));
+        assert_eq!(outcome(&second, address).await, Ok(()));
+        second.close().await;
+        task.await.expect("server");
+    })
+    .await
+    .expect("bounded exchange");
 }
 
 #[tokio::test]
@@ -521,7 +572,7 @@ async fn dropping_a_client_closes_its_connection_and_endpoints() {
     let response = client.send(request(address)).await.expect("response");
     assert_eq!(read_all(response.body).await, b"");
     let closed = client.closed.subscribe();
-    let (_, cached_endpoint) = client.endpoint(address).expect("endpoint");
+    let cached_endpoint = client.endpoint(address).expect("endpoint").endpoint;
     let config = client.config.clone();
     drop(client);
     assert!(*closed.borrow());

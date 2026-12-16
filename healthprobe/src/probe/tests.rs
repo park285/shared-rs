@@ -5,20 +5,16 @@ use bytes::Bytes;
 use envutil::Env;
 use http::{HeaderValue, StatusCode};
 use http_body_util::Full;
-use iris_h3::{Drained, RequestBody, Server, ServerOptions};
-use rcgen::{
-    BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
-    KeyUsagePurpose,
-};
+use iris_h3::{Drained, RequestBody};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::{
     BODY_LIMIT, ClientError, Error, Settings, TargetUrl, UrlError, fetch, redact_raw_target,
 };
+use crate::tests::server::serve_h3;
 
 fn plain() -> Settings {
     Settings::from_env(&Env::default()).expect("settings")
@@ -362,14 +358,6 @@ async fn https_needs_a_ca_file_and_no_client_identity() {
     assert!(error.ends_with("are not supported"), "{error}");
 }
 
-struct H3 {
-    address: SocketAddr,
-    stop: oneshot::Sender<()>,
-    serving: JoinHandle<Drained>,
-    certificate: std::path::PathBuf,
-    _directory: tempfile::TempDir,
-}
-
 async fn ready(request: http::Request<RequestBody>) -> http::Response<Full<Bytes>> {
     let authorized = request.uri().path() == "/ready"
         && request
@@ -383,64 +371,10 @@ async fn ready(request: http::Request<RequestBody>) -> http::Response<Full<Bytes
     response
 }
 
-fn serve_h3(name: &str) -> H3 {
-    let mut ca_params = CertificateParams::new(Vec::<String>::new()).expect("CA params");
-    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
-    let ca_key = KeyPair::generate().expect("CA key");
-    let ca = ca_params.self_signed(&ca_key).expect("CA certificate");
-    let issuer = Issuer::new(ca_params, ca_key);
-
-    let mut params = CertificateParams::new(vec![name.to_owned()]).expect("params");
-    params.is_ca = IsCa::ExplicitNoCa;
-    params.extended_key_usages = vec![
-        ExtendedKeyUsagePurpose::ServerAuth,
-        ExtendedKeyUsagePurpose::ClientAuth,
-    ];
-    let key = KeyPair::generate().expect("key");
-    let certificate = params.signed_by(&key, &issuer).expect("certificate");
-    let directory = tempfile::tempdir().expect("tempdir");
-    let ca_file = directory.path().join("ca.pem");
-    let cert_file = directory.path().join("cert.pem");
-    let key_file = directory.path().join("key.pem");
-    std::fs::write(&ca_file, ca.pem()).expect("write CA");
-    std::fs::write(&cert_file, certificate.pem()).expect("write certificate");
-    std::fs::write(&key_file, key.serialize_pem()).expect("write key");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600))
-            .expect("chmod key");
-    }
-    let server = Server::bind(&ServerOptions {
-        address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
-        cert_file,
-        key_file,
-        reload_interval: iris_h3::DEFAULT_RELOAD_INTERVAL,
-        header_read_timeout: Duration::from_secs(10),
-        body_read_timeout: None,
-        max_connections: None,
-    })
-    .expect("bind");
-    let address = server.local_addr().expect("address");
-    let (stop, stopped) = oneshot::channel();
-    let serving = tokio::spawn(server.serve(ready, async move {
-        let _ = stopped.await;
-        Instant::now() + Duration::from_secs(1)
-    }));
-    H3 {
-        address,
-        stop,
-        serving,
-        certificate: ca_file,
-        _directory: directory,
-    }
-}
-
 #[tokio::test]
 async fn https_trusts_the_certificate_named_by_the_ca_file_under_a_server_name() {
     let name = "healthprobe-h3.local";
-    let server = serve_h3(name);
+    let server = serve_h3(name, ready);
     let ca_file = server.certificate.to_string_lossy().into_owned();
     let settings = Settings::from_env(&Env::from_pairs([
         ("HEALTHCHECK_CA_CERT_FILE", ca_file.as_str()),
@@ -469,7 +403,7 @@ async fn https_trusts_the_certificate_named_by_the_ca_file_under_a_server_name()
 #[tokio::test]
 async fn failed_tls_setup_leaves_the_same_settings_ready_for_a_later_fetch() {
     let name = "healthprobe-recovery.local";
-    let server = serve_h3(name);
+    let server = serve_h3(name, ready);
     let path = server.certificate.with_file_name("pending-ca.pem");
     let settings = Settings::from_env(&Env::from_pairs([
         ("HEALTHCHECK_CA_CERT_FILE", path.as_os_str()),
@@ -498,7 +432,7 @@ async fn failed_tls_setup_leaves_the_same_settings_ready_for_a_later_fetch() {
 #[tokio::test]
 async fn client_pool_reuses_clients_by_host_port_and_server_name() {
     let name = "healthprobe-pool.local";
-    let server = serve_h3(name);
+    let server = serve_h3(name, ready);
     let ca_file = server.certificate.to_string_lossy().into_owned();
     let settings = Settings::from_env(&Env::from_pairs([
         ("HEALTHCHECK_CA_CERT_FILE", ca_file.as_str()),

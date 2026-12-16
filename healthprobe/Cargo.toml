@@ -1,6 +1,6 @@
 [package]
 name = "iris-shared-healthprobe"
-version = "0.3.2"
+version = "0.3.3"
 description = "Bounded HTTP/1.1 and HTTP/3 container health-probe runner for iris-stack"
 edition.workspace = true
 rust-version.workspace = true
@@ -25,14 +25,14 @@ hyper = { workspace = true, features = ["client", "http1"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 iris-h3 = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["rt", "net", "time"] }
+tokio = { workspace = true, features = ["rt", "net", "time", "io-util", "macros"] }
 
 [dev-dependencies]
 quinn = { workspace = true }
 rcgen = { workspace = true }
 rustls = { workspace = true }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["io-util", "macros", "sync"] }
+tokio = { workspace = true, features = ["sync"] }
 
 [lints]
 workspace = true
