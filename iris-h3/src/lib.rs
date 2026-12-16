@@ -11,7 +11,9 @@ mod testing;
 mod verifier;
 
 pub use certificate::DEFAULT_RELOAD_INTERVAL;
-pub use client::{CanonicalIp, Client, ClientOptions, DialGuard, GuardError, GuardFuture};
+pub use client::{
+    CanonicalIp, Client, ClientEndpoint, ClientOptions, DialGuard, GuardError, GuardFuture,
+};
 pub use connection::{ClientConfig, Connection, QuicSettings, RecvBody, Response, client_config};
 pub use dial::{candidates, connect, resolve};
 pub use error::{Error, Kind};
