@@ -19,7 +19,7 @@ bash scripts/ci/verify-tools.sh formal
 cargo test --locked -p iris-shared-sqlitedb --lib -- gate::tests::
 ```
 
-Lean 4.36.0에서 빌드와 107개 선언의 공리 감사를 통과했다. `cancellation_schedules_preserve_priority_and_fifo`는 대기자 4명 각각에 우선순위 2개, 통지 전 취소·통지 후 취소·정상 수신의 세 경로를 조합해 1,296개 일정을 실제 Gate에 적용한다. 우선순위와 등록 순으로 정렬한 독립 목록을 이용해 수신 가능 여부와 마지막 권한 해제를 확인한다.
+Lean 4.37.1에서 빌드와 130개 선언의 공리 감사를 통과했다. `cancellation_schedules_preserve_priority_and_fifo`는 대기자 4명 각각에 우선순위 2개, 통지 전 취소·통지 후 취소·정상 수신의 세 경로를 조합해 1,296개 일정을 실제 Gate에 적용한다. 우선순위와 등록 순으로 정렬한 독립 목록을 이용해 수신 가능 여부와 마지막 권한 해제를 확인한다.
 
 저장소 밖에서 변형마다 `lake build --wfail`이 종료 1로 실패했다. 닫힌 수신자 선택은 `poll_spec`, 일반 큐 우선과 남은 큐 소실은 `grant_spec`, 다른 번호 취소는 `close_spec`, 살아 있는 항목 청소는 `sweep_spec`, 맨 앞 삽입은 `step_spec`에서 검출했다.
 
