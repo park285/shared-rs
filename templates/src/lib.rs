@@ -4,6 +4,9 @@ mod simple;
 #[cfg(feature = "minijinja")]
 mod jinja;
 
+#[cfg(feature = "minijinja")]
+pub use minijinja;
+
 #[cfg(test)]
 mod tests;
 
@@ -44,6 +47,24 @@ pub enum Scope {
     Base,
     Global,
     Room(String),
+    Channel(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct RenderRequest {
+    pub key: Key,
+    pub scope: Scope,
+    pub args: Value,
+}
+
+impl RenderRequest {
+    pub fn new(key: Key, scope: Scope, args: &impl Serialize) -> Result<Self, Error> {
+        Ok(Self {
+            key,
+            scope,
+            args: serde_json::to_value(args)?,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -90,6 +111,7 @@ impl Bundle {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Engine {
     Simple,
+    Literal,
     #[cfg(feature = "minijinja")]
     MiniJinja,
 }
@@ -149,7 +171,9 @@ pub enum Problem {
     MissingBase,
     #[error("duplicate key or scope")]
     Duplicate,
-    #[error("empty room identifier or invalid body")]
+    #[error("channel overrides must cover all declared variants for this name and locale")]
+    ChannelVariants,
+    #[error("empty room or channel identifier, or invalid body")]
     InvalidEntry,
     #[error("invalid placeholder syntax")]
     Syntax,

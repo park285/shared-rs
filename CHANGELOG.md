@@ -4,6 +4,7 @@
 
 - `iris-shared-templates` 0.1.0에서 키별 변수와 샘플을 검사하고 방별 문구를 한 번만 치환합니다. MiniJinja를 선택적으로 사용할 수 있습니다.
 - `iris-shared-templates-sqlite` 0.1.0에서 문구 묶음의 미리보기, 게시 충돌과 중복 요청 처리, 이력 조회, 롤백과 재기동 복원을 지원합니다.
+- `templates`에 채널별 문구, 서식 일괄 렌더링과 MiniJinja 필터 등록을 추가했습니다. `templates_sqlite`의 `SnapshotPublisher`와 `TemplateReader`로 여러 프로세스가 같은 게시본을 사용할 수 있습니다.
 
 ## v0.3.7 - 2026-12-16
 

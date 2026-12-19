@@ -115,10 +115,11 @@ fn insert_bundle(tx: &Transaction<'_>, bundle: &Bundle) -> Result<(), Error> {
     )?;
     let mut insert = tx.prepare(include_str!("../queries/insert_text.sql"))?;
     for entry in &bundle.entries {
-        let (scope, room) = match &entry.scope {
+        let (scope, scope_ref) = match &entry.scope {
             Scope::Base => ("base", ""),
             Scope::Global => ("global", ""),
             Scope::Room(id) => ("room", id.as_str()),
+            Scope::Channel(id) => ("channel", id.as_str()),
         };
         let key = &entry.key;
         insert.execute(params![
@@ -127,7 +128,7 @@ fn insert_bundle(tx: &Transaction<'_>, bundle: &Bundle) -> Result<(), Error> {
             key.locale,
             key.variant,
             scope,
-            room,
+            scope_ref,
             entry.body
         ])?;
     }

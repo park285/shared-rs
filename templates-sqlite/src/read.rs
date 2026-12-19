@@ -48,6 +48,7 @@ fn entry(row: &Row<'_>) -> rusqlite::Result<Entry> {
         "base" => Scope::Base,
         "global" => Scope::Global,
         "room" => Scope::Room(row.get(4)?),
+        "channel" => Scope::Channel(row.get(4)?),
         _ => return Err(rusqlite::Error::InvalidQuery),
     };
     Ok(Entry {

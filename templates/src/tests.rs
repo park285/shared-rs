@@ -273,3 +273,131 @@ fn rebase_carries_over_overrides_and_exposes_removed_keys() {
     assert_eq!(show("other"), "v2");
     assert!(contract.validate(old.rebase("c", "git/v3", [])).is_err());
 }
+
+#[test]
+fn batches_preserve_positions_and_separate_channel_and_room_ids() {
+    use super::RenderRequest;
+
+    let contract = Contract::new("game", [Spec::simple(key("post"), &["name"])]).unwrap();
+    let catalog = contract
+        .validate(bundle(vec![
+            text("post", Scope::Base, "default {name}"),
+            text("post", Scope::Global, "global {name}"),
+            text("post", Scope::Room("A".into()), "room {name}"),
+            text("post", Scope::Channel("A".into()), "channel {name}"),
+        ]))
+        .unwrap();
+    let ask = |scope| RenderRequest::new(key("post"), scope, &json!({"name":"x"})).unwrap();
+    let channel = ask(Scope::Channel("A".into()));
+    let mut missing = channel.clone();
+    missing.key.variant = "richtext".into();
+    let results = catalog.render_batch(&[
+        channel.clone(),
+        missing,
+        ask(Scope::Room("A".into())),
+        ask(Scope::Channel("B".into())),
+        channel,
+    ]);
+    assert_eq!(results.len(), 5);
+    assert_eq!(results[0].as_ref().unwrap(), "channel x");
+    assert!(results[1].is_err());
+    assert_eq!(results[2].as_ref().unwrap(), "room x");
+    assert_eq!(results[3].as_ref().unwrap(), "global x");
+    assert_eq!(results[4].as_ref().unwrap(), "channel x");
+    assert!(catalog.render_batch(&[]).is_empty());
+}
+
+#[test]
+fn paired_channels_must_cover_the_same_variants_per_locale() {
+    let rich = Key::new("post", "ko", "richtext");
+    let contract = Contract::new(
+        "game",
+        [
+            Spec::simple(key("post"), &[]),
+            Spec::simple(rich.clone(), &[]),
+        ],
+    )
+    .unwrap()
+    .require_channel_variants();
+    let channel = Scope::Channel("A".into());
+    let mut candidate = bundle(vec![
+        text("post", Scope::Base, "plain"),
+        Entry {
+            key: rich.clone(),
+            scope: Scope::Base,
+            body: "rich".into(),
+        },
+        text("post", channel.clone(), "custom"),
+    ]);
+    assert!(matches!(
+        contract.validate(candidate.clone()),
+        Err(Error::Template {
+            problem: Problem::ChannelVariants,
+            ..
+        })
+    ));
+    candidate.entries.push(Entry {
+        key: rich,
+        scope: channel,
+        body: "custom rich".into(),
+    });
+    let catalog = contract.validate(candidate).unwrap();
+    assert_eq!(
+        catalog
+            .for_channel("A", "ko", "richtext")
+            .render_key("post", &())
+            .unwrap(),
+        "custom rich"
+    );
+}
+
+#[test]
+fn literals_keep_application_format_tokens_and_braces_intact() {
+    let mut spec = Spec::simple(key("time/short"), &[]);
+    spec.engine = super::Engine::Literal;
+    let contract = Contract::new("game", [spec]).unwrap();
+    let body = "%H:%M {} {user}";
+    let catalog = contract
+        .validate(bundle(vec![text("time/short", Scope::Base, body)]))
+        .unwrap();
+    assert_eq!(
+        catalog
+            .for_channel("A", "ko", "plain")
+            .render_key("time/short", &())
+            .unwrap(),
+        body
+    );
+}
+
+#[cfg(feature = "minijinja")]
+#[test]
+fn application_filters_are_used_for_validation_and_rendering_with_the_same_limits() {
+    fn register(env: &mut minijinja::Environment<'_>) {
+        env.add_filter("displayline", |value: &str| value.replace('\n', " "));
+        env.add_filter("mdsafe", |value: &str| value.replace('*', "\\*"));
+    }
+    let mut spec = Spec::simple(key("alert"), &["title"]);
+    spec.engine = super::Engine::MiniJinja;
+    spec.samples.push(json!({"title":"sample"}));
+    spec.max_output_bytes = 12;
+    let draft = bundle(vec![text(
+        "alert",
+        Scope::Base,
+        "{{ title | displayline | mdsafe }}",
+    )]);
+    let contract = Contract::new("game", [spec]).unwrap();
+    assert!(contract.validate(draft.clone()).is_err());
+    let catalog = contract
+        .with_jinja_filters(register)
+        .validate(draft)
+        .unwrap();
+    let view = catalog.for_channel("channel", "ko", "plain");
+    assert_eq!(
+        view.render_key("alert", &json!({"title":"A\nB*"})).unwrap(),
+        "A B\\*"
+    );
+    assert!(
+        view.render_key("alert", &json!({"title":"*******"}))
+            .is_err()
+    );
+}

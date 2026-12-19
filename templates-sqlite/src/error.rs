@@ -9,7 +9,7 @@ pub enum Error {
     Database(#[from] sqlitedb::Error),
     #[error(transparent)]
     Sql(#[from] rusqlite::Error),
-    #[error("cannot access template database")]
+    #[error("cannot access template database or snapshot file")]
     File(#[from] std::io::Error),
     #[error("publication or initialized template database not found")]
     NotFound,
@@ -21,6 +21,12 @@ pub enum Error {
     Conflict { expected: i64, actual: i64 },
     #[error("could not encode publication request")]
     Encode(#[from] serde_json::Error),
+    #[error("invalid template snapshot or conflicting publication at the same generation")]
+    InvalidSnapshot,
+    #[error("invalid or oversized snapshot file")]
+    SnapshotFile,
+    #[error("snapshot directory must be absolute and writable only by its owner")]
+    SnapshotDirectory,
     #[error("publication task failed")]
     Task(#[from] tokio::task::JoinError),
     #[error("publication expired before commit")]

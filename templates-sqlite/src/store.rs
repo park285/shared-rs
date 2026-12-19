@@ -12,15 +12,21 @@ use tokio::sync::Mutex;
 use tokio::task::{JoinHandle, spawn_blocking};
 
 use crate::write::Request;
-use crate::{Error, Operation, Publication, Snapshot, Status, read};
+use crate::{Error, Operation, Publication, Snapshot, SnapshotPublisher, Status, read};
 
 #[cfg(test)]
 mod tests;
 
-const MIGRATIONS: &[Migration] = &[Migration::from_static(
-    "0001_template_catalog.sql",
-    include_str!("../migrations/0001_template_catalog.sql"),
-)];
+const MIGRATIONS: &[Migration] = &[
+    Migration::from_static(
+        "0001_template_catalog.sql",
+        include_str!("../migrations/0001_template_catalog.sql"),
+    ),
+    Migration::from_static(
+        "0002_channel_scope.sql",
+        include_str!("../migrations/0002_channel_scope.sql"),
+    ),
+];
 
 #[derive(Clone, Debug)]
 pub struct SqliteStore {
@@ -32,7 +38,7 @@ struct Inner {
     db: Db,
     contract: Arc<Contract>,
     active: RwLock<Arc<Snapshot>>,
-    writer: Mutex<()>,
+    writer: Mutex<Option<SnapshotPublisher>>,
     closed: AtomicBool,
     failures: AtomicU64,
 }
@@ -89,7 +95,7 @@ impl SqliteStore {
             db,
             contract,
             active: RwLock::new(Arc::new(snapshot)),
-            writer: Mutex::new(()),
+            writer: Mutex::new(None),
             closed: AtomicBool::new(false),
             failures: AtomicU64::new(0),
         });
@@ -106,6 +112,16 @@ impl SqliteStore {
             }
             let _ = Self { inner }.reconcile().await;
         }
+    }
+
+    pub async fn attach_publisher(&self, mut publisher: SnapshotPublisher) -> Result<(), Error> {
+        let mut guard = self.inner.writer.lock().await;
+        if self.inner.closed.load(Ordering::Acquire) {
+            return Err(sqlitedb::Error::Closed.into());
+        }
+        publisher.export(self.snapshot()).await?;
+        *guard = Some(publisher);
+        Ok(())
     }
 
     pub fn snapshot(&self) -> Arc<Snapshot> {
@@ -151,12 +167,15 @@ impl SqliteStore {
     fn enqueue(&self, request: Arc<Request>) -> JoinHandle<Result<Publication, Error>> {
         let store = self.clone();
         tokio::spawn(async move {
-            let _guard = store.inner.writer.lock().await;
+            let mut guard = store.inner.writer.lock().await;
             let record = request.commit(&store.inner.db).await?;
             store.install(Snapshot {
                 generation: record.generation,
                 catalog: Arc::clone(&request.catalog),
             });
+            if let Some(publisher) = guard.as_mut() {
+                let _ = publisher.export(store.snapshot()).await;
+            }
             Ok(record)
         })
     }
@@ -202,19 +221,25 @@ impl SqliteStore {
     }
 
     pub async fn status(&self) -> Result<Status, Error> {
-        let _guard = self.inner.writer.lock().await;
+        let guard = self.inner.writer.lock().await;
         Ok(Status {
             stored_generation: self.inner.db.read(read::current).await?,
             applied_generation: self.snapshot().generation,
             reconcile_failures: self.inner.failures.load(Ordering::Relaxed),
+            exported_generation: guard.as_ref().map(SnapshotPublisher::generation),
+            export_failures: guard.as_ref().map_or(0, |publisher| publisher.failures),
         })
     }
 
     pub async fn reconcile(&self) -> Result<(), Error> {
-        let _guard = self.inner.writer.lock().await;
+        let mut guard = self.inner.writer.lock().await;
         self.refresh().await.inspect_err(|_| {
             self.inner.failures.fetch_add(1, Ordering::Relaxed);
-        })
+        })?;
+        if let Some(publisher) = guard.as_mut() {
+            publisher.export(self.snapshot()).await?;
+        }
+        Ok(())
     }
 
     async fn refresh(&self) -> Result<(), Error> {
@@ -230,8 +255,9 @@ impl SqliteStore {
     }
 
     pub async fn close(&self) -> Result<(), Error> {
-        let _guard = self.inner.writer.lock().await;
+        let mut guard = self.inner.writer.lock().await;
         self.inner.closed.store(true, Ordering::Release);
+        *guard = None;
         Ok(self.inner.db.close().await?)
     }
 }

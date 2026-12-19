@@ -97,6 +97,29 @@ cargo test --locked -p iris-shared-templates -p iris-shared-templates-sqlite --a
 
 `close`는 복제한 저장소에도 적용됩니다. 이미 받은 스냅샷은 계속 읽을 수 있습니다. 게시 이력과 원문은 수정하거나 삭제하지 않으므로 봇별로 백업과 저장 공간을 관리하세요.
 
+#### API와 워커가 같은 호스트에서 실행되는 경우
+
+[채널 알림 예제](templates-sqlite/examples/channel_worker.rs)는 API 역할을 하는 프로세스가 문구를 게시한 뒤 별도 워커 프로세스에서 두 서식을 묶어서 렌더링합니다.
+
+```sh
+cargo run --locked -p iris-shared-templates-sqlite --features minijinja --example channel_worker
+```
+
+1. API만 `SqliteStore`를 엽니다. 최초 설치와 재기동 모두 `SnapshotPublisher::open(directory)`로 게시 디렉터리를 잠그고 `store.attach_publisher(publisher).await`로 현재 게시본을 내보냅니다. 이후 게시와 롤백은 커밋된 최신 스냅샷을 같은 디렉터리의 임시 파일에 쓰고 동기화한 뒤 `templates.snapshot.json`으로 원자적으로 교체합니다.
+2. 워커는 `TemplateReader::open(directory, contract).await`로 시작합니다. API와 같은 명세와 필터로 파일을 검증한 뒤 `reader.snapshot()`에서 읽습니다. 워커에는 SQLite 파일이나 마이그레이션 권한이 필요 없습니다. API가 중지된 동안에도 유효한 게시본이 있으면 기동할 수 있습니다.
+3. 빠른 반영이 필요하면 API에서 연결 전에 `publisher.subscribe()`를 호출합니다. 이 프로세스 내부의 수신기로 전달되는 순번을 애플리케이션이 Valkey 등에 발행하고, 워커에서는 알림을 받으면 `reader.refresh().await`로 최신 파일을 읽습니다. 알림 연결은 선택 사항입니다. API와 워커는 30초마다 각각 내보내기와 읽기를 재시도합니다.
+4. `publish`와 `rollback`은 SQLite에 기록된 게시 결과를 반환합니다. 파일 쓰기에 실패해도 커밋은 유지됩니다. `store.status()`의 `stored_generation`, `applied_generation`, `exported_generation`과 `export_failures`를 확인하고 `store.reconcile().await`로 배포를 재시도할 수 있습니다. `exported_generation`은 마지막으로 내보내기에 성공한 순번입니다. 워커의 적용 순번은 `reader.snapshot().generation`으로 별도 확인합니다.
+5. 워커는 이전 순번, 동일 순번의 다른 내용, 명세 불일치나 손상된 파일을 거부하고 마지막 정상본을 유지합니다. `reader.refresh_failures()`로 실패 횟수를 확인합니다. 최초 기동 때 유효한 파일이 없으면 오류를 반환합니다. 프로세스 간 반영에는 시차가 있으므로 한 발송 묶음은 스냅샷 한 개로 처리합니다.
+
+봇별로 SQLite 디렉터리와 분리된 로컬 게시 디렉터리를 사용합니다. 절대 경로를 지정하고 소유자만 쓸 수 있게 합니다. 새 디렉터리의 요청 권한은 `0750`, 파일 권한은 `0640`입니다. 파일에는 모든 방과 채널의 원문이 포함되므로 읽을 수 있는 그룹을 제한하세요. 컨테이너에서는 파일 교체를 볼 수 있도록 **디렉터리 전체를 워커에 읽기 전용으로 마운트**합니다. 게시 파일 한도는 JSON 인코딩 후 64 MiB입니다.
+
+#### 채널별 문구와 서식
+
+- `Scope::Channel(id)`와 `Scope::Room(id)`는 ID가 같아도 별개입니다. `for_channel`은 같은 언어와 서식의 채널별 문구, 전역 문구, 기본 문구 순으로 선택합니다. `0002_channel_scope.sql`은 기존 방 식별자와 게시 이력을 보존합니다.
+- `plain`과 `richtext`를 각각 명세에 등록하고 `Contract::require_channel_variants()`를 호출하면 동일한 이름과 언어에 선언한 모든 서식에 같은 채널의 재정의가 있어야 합니다. `snapshot.render_batch(&requests)`는 입력 순서대로 항목별 `Result`를 반환합니다.
+- `minijinja` 기능을 켜고 `Contract::with_jinja_filters(register)`로 프로젝트 필터를 등록합니다. 등록 함수는 `fn(&mut templates::minijinja::Environment<'_>)` 형태입니다. API와 워커 양쪽에서 동일한 함수를 사용하세요. 본문 한도가 64 KiB인 기존 시스템은 `Spec.max_source_bytes`를 `64 * 1024`로 지정합니다.
+- `message_strings`처럼 애플리케이션의 별도 포맷 인자가 들어 있는 단문은 키에 네임스페이스를 포함하고 `Engine::Literal`을 사용하면 중괄호까지 그대로 읽을 수 있습니다. 네임스페이스와 인자 개수 검증은 기존 애플리케이션에서 유지합니다.
+
 ### Linux 컨테이너의 정기 점검
 
 서비스가 전용 PID·네트워크 네임스페이스에서 PID 1로 실행될 때 Tokio 런타임 안에서 `ContainerProbe::start(&env, &["https://127.0.0.1:30001/health"])`를 호출합니다. 반환한 가드를 서비스가 끝날 때까지 보관합니다. PID 1이 아닌 프로세스에서는 리스너를 열지 않고 `Ok(None)`을 반환합니다.

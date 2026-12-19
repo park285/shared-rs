@@ -8,6 +8,8 @@ use serde_json::Value;
 
 use crate::Problem;
 
+pub type Register = fn(&mut Environment<'_>);
+
 #[derive(Debug)]
 pub struct Jinja {
     env: Environment<'static>,
@@ -15,8 +17,11 @@ pub struct Jinja {
 }
 
 impl Jinja {
-    pub fn parse(body: &str) -> crate::Parsed<Self> {
+    pub fn parse(body: &str, register: Option<Register>) -> crate::Parsed<Self> {
         let mut env = Environment::new();
+        if let Some(register) = register {
+            register(&mut env);
+        }
         env.set_syntax(
             SyntaxConfig::builder()
                 .keep_trailing_newline(true)
