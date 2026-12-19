@@ -1,0 +1,285 @@
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::ErrorKind;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
+use std::time::Duration;
+
+use sqlitedb::{Db, DbPath, Migration, Options};
+use templates::{Bundle, Catalog, Contract};
+use tokio::sync::Mutex;
+use tokio::task::{JoinHandle, spawn_blocking};
+
+use crate::write::Request;
+use crate::{Error, Operation, Publication, Snapshot, Status, read};
+
+#[cfg(test)]
+mod tests;
+
+const MIGRATIONS: &[Migration] = &[Migration::from_static(
+    "0001_template_catalog.sql",
+    include_str!("../migrations/0001_template_catalog.sql"),
+)];
+
+#[derive(Clone, Debug)]
+pub struct SqliteStore {
+    inner: Arc<Inner>,
+}
+
+#[derive(Debug)]
+struct Inner {
+    db: Db,
+    contract: Arc<Contract>,
+    active: RwLock<Arc<Snapshot>>,
+    writer: Mutex<()>,
+    closed: AtomicBool,
+    failures: AtomicU64,
+}
+
+impl SqliteStore {
+    pub async fn create(
+        path: &Path,
+        contract: Contract,
+        initial: Bundle,
+        op: Operation,
+    ) -> Result<Self, Error> {
+        if op.expected_generation != 0 {
+            return Err(Error::InvalidOperation);
+        }
+        let path = DbPath::try_from(path)?;
+        let contract = Arc::new(contract);
+        let request = prepare(Arc::clone(&contract), initial, op, None).await?;
+        tokio::spawn(async move {
+            let path = spawn_blocking(move || reserve(path)).await??;
+            let db = Db::open(path, Options::default()).await?;
+            db.migrate(MIGRATIONS).await?;
+            let record = request.commit(&db).await?;
+            let snapshot = Snapshot {
+                generation: record.generation,
+                catalog: Arc::clone(&request.catalog),
+            };
+            Ok(Self::start(db, contract, snapshot))
+        })
+        .await?
+    }
+
+    pub async fn open(path: &Path, contract: Contract) -> Result<Self, Error> {
+        let path = DbPath::try_from(path)?;
+        let path = spawn_blocking(move || {
+            if path.as_path().try_exists()? {
+                Ok(path)
+            } else {
+                Err(Error::NotFound)
+            }
+        })
+        .await??;
+        let db = Db::open(path, Options::default()).await?;
+        if !db.read(read::initialized).await? {
+            return Err(Error::NotFound);
+        }
+        db.migrate(MIGRATIONS).await?;
+        let contract = Arc::new(contract);
+        let snapshot = load_active(&db, Arc::clone(&contract)).await?;
+        Ok(Self::start(db, contract, snapshot))
+    }
+
+    fn start(db: Db, contract: Arc<Contract>, snapshot: Snapshot) -> Self {
+        let inner = Arc::new(Inner {
+            db,
+            contract,
+            active: RwLock::new(Arc::new(snapshot)),
+            writer: Mutex::new(()),
+            closed: AtomicBool::new(false),
+            failures: AtomicU64::new(0),
+        });
+        tokio::spawn(Self::monitor(Arc::downgrade(&inner)));
+        Self { inner }
+    }
+
+    async fn monitor(weak: std::sync::Weak<Inner>) {
+        loop {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            let Some(inner) = weak.upgrade() else { break };
+            if inner.closed.load(Ordering::Acquire) {
+                break;
+            }
+            let _ = Self { inner }.reconcile().await;
+        }
+    }
+
+    pub fn snapshot(&self) -> Arc<Snapshot> {
+        Arc::clone(
+            &self
+                .inner
+                .active
+                .read()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+    }
+
+    pub fn contract(&self) -> &Contract {
+        &self.inner.contract
+    }
+
+    pub fn preview(&self, bundle: Bundle) -> Result<Catalog, Error> {
+        Ok(self.contract().validate(bundle)?)
+    }
+
+    pub async fn publish(&self, op: Operation, bundle: Bundle) -> Result<Publication, Error> {
+        self.submit(op, bundle, None).await
+    }
+
+    pub async fn rollback(&self, op: Operation, target: i64) -> Result<Publication, Error> {
+        if !(1..op.expected_generation).contains(&target) {
+            return Err(Error::InvalidOperation);
+        }
+        self.submit(op, self.bundle_at(target).await?, Some(target))
+            .await
+    }
+
+    async fn submit(
+        &self,
+        op: Operation,
+        bundle: Bundle,
+        target: Option<i64>,
+    ) -> Result<Publication, Error> {
+        let request = prepare(Arc::clone(&self.inner.contract), bundle, op, target).await?;
+        self.enqueue(request).await?
+    }
+
+    fn enqueue(&self, request: Arc<Request>) -> JoinHandle<Result<Publication, Error>> {
+        let store = self.clone();
+        tokio::spawn(async move {
+            let _guard = store.inner.writer.lock().await;
+            let record = request.commit(&store.inner.db).await?;
+            store.install(Snapshot {
+                generation: record.generation,
+                catalog: Arc::clone(&request.catalog),
+            });
+            Ok(record)
+        })
+    }
+
+    fn install(&self, snapshot: Snapshot) {
+        let mut incoming = Arc::new(snapshot);
+        let mut active = self
+            .inner
+            .active
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if incoming.generation > active.generation {
+            std::mem::swap(&mut *active, &mut incoming);
+        }
+    }
+
+    pub async fn history(
+        &self,
+        before: Option<i64>,
+        limit: u16,
+    ) -> Result<Vec<Publication>, Error> {
+        self.inner
+            .db
+            .read(move |conn| read::history(conn, before, limit))
+            .await
+    }
+
+    pub async fn operation(&self, id: &str) -> Result<Option<Publication>, Error> {
+        let id = id.to_owned();
+        self.inner
+            .db
+            .read(move |conn| Ok(read::operation(conn, &id)?.map(|(record, _)| record)))
+            .await
+    }
+
+    pub async fn bundle_at(&self, generation: i64) -> Result<Bundle, Error> {
+        let (_, bundle) = self
+            .inner
+            .db
+            .read(move |conn| read::load(conn, Some(generation)))
+            .await?;
+        Ok(bundle)
+    }
+
+    pub async fn status(&self) -> Result<Status, Error> {
+        let _guard = self.inner.writer.lock().await;
+        Ok(Status {
+            stored_generation: self.inner.db.read(read::current).await?,
+            applied_generation: self.snapshot().generation,
+            reconcile_failures: self.inner.failures.load(Ordering::Relaxed),
+        })
+    }
+
+    pub async fn reconcile(&self) -> Result<(), Error> {
+        let _guard = self.inner.writer.lock().await;
+        self.refresh().await.inspect_err(|_| {
+            self.inner.failures.fetch_add(1, Ordering::Relaxed);
+        })
+    }
+
+    async fn refresh(&self) -> Result<(), Error> {
+        let actual = self.inner.db.read(read::current).await?;
+        let expected = self.snapshot().generation;
+        if actual < expected {
+            return Err(Error::Conflict { expected, actual });
+        }
+        if actual > expected {
+            self.install(load_active(&self.inner.db, Arc::clone(&self.inner.contract)).await?);
+        }
+        Ok(())
+    }
+
+    pub async fn close(&self) -> Result<(), Error> {
+        let _guard = self.inner.writer.lock().await;
+        self.inner.closed.store(true, Ordering::Release);
+        Ok(self.inner.db.close().await?)
+    }
+}
+
+fn reserve(path: DbPath) -> Result<DbPath, Error> {
+    let directory = path.as_path().parent().ok_or(Error::NotFound)?;
+    if let Err(error) = DirBuilder::new().mode(0o700).create(directory)
+        && error.kind() != ErrorKind::AlreadyExists
+    {
+        return Err(error.into());
+    }
+    let mode = fs::metadata(directory)?.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        return Err(sqlitedb::Error::SharedDirectory {
+            path: directory.into(),
+            mode,
+        }
+        .into());
+    }
+    OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(path.as_path())?;
+    Ok(path)
+}
+
+async fn load_active(db: &Db, contract: Arc<Contract>) -> Result<Snapshot, Error> {
+    let (generation, bundle) = db.read(|conn| read::load(conn, None)).await?;
+    let catalog = spawn_blocking(move || contract.validate(bundle)).await??;
+    Ok(Snapshot {
+        generation,
+        catalog: Arc::new(catalog),
+    })
+}
+
+async fn prepare(
+    contract: Arc<Contract>,
+    bundle: Bundle,
+    op: Operation,
+    target: Option<i64>,
+) -> Result<Arc<Request>, Error> {
+    spawn_blocking(move || {
+        Ok(Arc::new(Request::new(
+            op,
+            target,
+            contract.validate(bundle)?,
+        )?))
+    })
+    .await?
+}
