@@ -53,14 +53,14 @@ impl TrustAnchors {
     }
 
     pub fn from_der(certificates: &[CertificateDer<'static>]) -> Result<Self, Error> {
-        let store = validated_store(certificates)?;
+        let store = validated_store(certificates, false)?;
         Ok(Self::WebPki(Arc::new(store)))
     }
 
     pub fn pinned_leaves_from_der(
         certificates: Vec<CertificateDer<'static>>,
     ) -> Result<Self, Error> {
-        let store = validated_pinned_store(&certificates)?;
+        let store = validated_store(&certificates, true)?;
         Ok(Self::PinnedLeaves {
             roots: Arc::new(store),
             leaves: certificates,
@@ -97,21 +97,14 @@ impl From<Arc<RootCertStore>> for TrustAnchors {
     }
 }
 
-fn validated_store(certificates: &[CertificateDer<'static>]) -> Result<RootCertStore, Error> {
-    if certificates.is_empty() {
-        return Err(Error::new(Kind::Config, "no CA certificate"));
-    }
-    ca_store(certificates)
-        .map_err(|error| Error::caused(Kind::Config, "invalid CA certificate", error))
-}
-
-fn validated_pinned_store(
+fn validated_store(
     certificates: &[CertificateDer<'static>],
+    allow_pinned_leaves: bool,
 ) -> Result<RootCertStore, Error> {
     if certificates.is_empty() {
         return Err(Error::new(Kind::Config, "no CA certificate"));
     }
-    pinned_ca_store(certificates)
+    ca_store(certificates, allow_pinned_leaves)
         .map_err(|error| Error::caused(Kind::Config, "invalid CA certificate", error))
 }
 
@@ -128,31 +121,25 @@ fn is_ca_certificate(certificate: &CertificateDer<'static>) -> Result<bool, rust
         && key_usage.is_none_or(|extension| extension.value.key_cert_sign()))
 }
 
-fn ca_store(certificates: &[CertificateDer<'static>]) -> Result<RootCertStore, rustls::Error> {
+fn ca_store(
+    certificates: &[CertificateDer<'static>],
+    allow_pinned_leaves: bool,
+) -> Result<RootCertStore, rustls::Error> {
     let mut store = RootCertStore::empty();
     for certificate in certificates {
-        store.add(certificate.clone())?;
-        if !is_ca_certificate(certificate)? {
+        let prior = store.roots.len();
+        store.add(CertificateDer::from(certificate.as_ref()))?;
+        if is_ca_certificate(certificate)? {
+            continue;
+        }
+        if !allow_pinned_leaves {
             return Err(rustls::Error::InvalidCertificate(
                 rustls::CertificateError::InvalidPurpose,
             ));
         }
+        store.roots.truncate(prior);
     }
     Ok(store)
-}
-
-fn pinned_ca_store(
-    certificates: &[CertificateDer<'static>],
-) -> Result<RootCertStore, rustls::Error> {
-    let mut ca_store = RootCertStore::empty();
-    let mut validated = RootCertStore::empty();
-    for certificate in certificates {
-        validated.add(certificate.clone())?;
-        if is_ca_certificate(certificate)? {
-            ca_store.add(certificate.clone())?;
-        }
-    }
-    Ok(ca_store)
 }
 
 struct Framed {
@@ -161,7 +148,7 @@ struct Framed {
 }
 
 fn frame(pem_bytes: &[u8]) -> Result<Framed, Error> {
-    let mut text = Vec::with_capacity(pem_bytes.len());
+    let mut text = Vec::with_capacity(pem_bytes.len() + 1);
     let mut blocks = 0;
     let mut inside = false;
     for line in pem_bytes.split(|byte| *byte == b'\n').map(trim_space) {
@@ -214,7 +201,8 @@ pub fn load_trust_anchors(path: &Path) -> Result<TrustAnchors, Error> {
 
 pub fn parse_trust_anchors(pem_bytes: &[u8]) -> Result<TrustAnchors, Error> {
     let certificates = parse_pem_certificates(pem_bytes)?;
-    let roots = ca_store(&certificates).map_err(|error| caused("invalid certificate", error))?;
+    let roots =
+        ca_store(&certificates, false).map_err(|error| caused("invalid certificate", error))?;
     Ok(TrustAnchors::WebPki(Arc::new(roots)))
 }
 
@@ -227,7 +215,7 @@ pub fn load_pinned_trust_anchors(path: &Path) -> Result<TrustAnchors, Error> {
 pub fn parse_pinned_trust_anchors(pem_bytes: &[u8]) -> Result<TrustAnchors, Error> {
     let certificates = parse_pem_certificates(pem_bytes)?;
     let ca_store =
-        pinned_ca_store(&certificates).map_err(|error| caused("invalid certificate", error))?;
+        ca_store(&certificates, true).map_err(|error| caused("invalid certificate", error))?;
     Ok(TrustAnchors::PinnedLeaves {
         roots: Arc::new(ca_store),
         leaves: certificates,

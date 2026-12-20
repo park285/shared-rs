@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -136,6 +137,183 @@ async fn full_duplex_echo(request: http::Request<RequestBody>) -> http::Response
         }
     });
     http::Response::new(ChannelBody { rx })
+}
+
+#[tokio::test]
+async fn ready_upload_runs_on_the_sending_task() {
+    let identity = pair();
+    let running = start(&identity, super::echo);
+    let client = client(&identity.authority, running.address);
+    let sending = tokio::task::try_id();
+    let body = http_body_util::Full::new(Bytes::from_static(b"ready")).map_frame(move |frame| {
+        assert_eq!(tokio::task::try_id(), sending);
+        frame
+    });
+    let request = post(running.address, "/ready").map(|_| body);
+    let response = client.send(request).await.expect("response");
+    assert_eq!(response.head.status, StatusCode::OK);
+    let _ = response.body.collect().await.expect("body");
+    let _ = running.stop.send(());
+    assert_eq!(running.serving.await.expect("serve"), Drained::Complete);
+}
+
+#[tokio::test]
+async fn immediately_ready_empty_frames_yield_before_the_upload_finishes() {
+    let identity = pair();
+    let running = start(&identity, super::echo);
+    let client = client(&identity.authority, running.address);
+    let streaming = Arc::new(AtomicBool::new(false));
+    let observing = Arc::clone(&streaming);
+    let mut steps: VecDeque<_> = (0..1024).map(|_| Ok(Frame::data(Bytes::new()))).collect();
+    steps.push_back(Ok(Frame::data(Bytes::from_static(b"end"))));
+    let body = ScriptedBody { steps }.map_frame(move |frame| {
+        streaming.store(
+            frame.data_ref().is_some_and(Bytes::is_empty),
+            Ordering::Release,
+        );
+        frame
+    });
+    let request = post(running.address, "/ready-frames").map(|_| body);
+    let response = tokio::spawn(async move {
+        let mut send = std::pin::pin!(client.send(request));
+        let mut yielded = false;
+        let result = std::future::poll_fn(|context| {
+            let state = send.as_mut().poll(context);
+            yielded |= state.is_pending() && observing.load(Ordering::Acquire);
+            state
+        })
+        .await;
+        assert!(yielded);
+        result
+    })
+    .await
+    .expect("send task")
+    .expect("response");
+    assert_eq!(response.head.status, StatusCode::OK);
+    let _ = response.body.collect().await.expect("body");
+    let _ = running.stop.send(());
+    assert_eq!(running.serving.await.expect("serve"), Drained::Complete);
+}
+
+struct FailingUpload {
+    failed: Arc<AtomicBool>,
+}
+
+impl Body for FailingUpload {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<BodyStep>> {
+        while tokio::task::coop::has_budget_remaining() {
+            std::task::ready!(tokio::task::coop::poll_proceed(context)).made_progress();
+        }
+        self.failed.store(true, Ordering::Release);
+        Poll::Ready(Some(Err(io::Error::other("read failed"))))
+    }
+}
+
+#[tokio::test]
+async fn an_upload_error_before_the_head_stops_the_exchange_without_yielding() {
+    let identity = pair();
+    let running = start(&identity, super::echo);
+    let client = client(&identity.authority, running.address);
+    let failed = Arc::new(AtomicBool::new(false));
+    let request = post(running.address, "/upload-error").map(|_| FailingUpload {
+        failed: Arc::clone(&failed),
+    });
+    let error = tokio::spawn(async move {
+        let mut send = std::pin::pin!(client.send(request));
+        std::future::poll_fn(|context| {
+            let result = send.as_mut().poll(context);
+            assert!(!failed.load(Ordering::Acquire) || matches!(result, Poll::Ready(Err(_))));
+            result
+        })
+        .await
+    })
+    .await
+    .expect("send task")
+    .expect_err("body failure");
+    assert_eq!(error.kind(), Kind::Failed);
+    assert!(error.to_string().contains("read h3 request body"));
+    let _ = running.stop.send(());
+    assert_eq!(running.serving.await.expect("serve"), Drained::Complete);
+}
+
+fn observe_upload(
+    mut body: RequestBody,
+    seen: mpsc::UnboundedSender<Bytes>,
+) -> http::Response<ChannelBody> {
+    let (tx, rx) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(Ok(frame)) = body.frame().await {
+            if let Ok(data) = frame.into_data() {
+                let _ = seen.send(data);
+            }
+        }
+        drop(tx);
+    });
+    http::Response::new(ChannelBody { rx })
+}
+
+#[tokio::test]
+async fn cancelling_before_response_headers_drops_the_upload() {
+    let identity = pair();
+    let (started, mut seen) = mpsc::unbounded_channel();
+    let running = super::start_with(
+        &identity,
+        move |request| {
+            started.send(()).expect("observer");
+            super::echo(request)
+        },
+        Duration::from_secs(2),
+        |options| options.body_read_timeout = None,
+    );
+    let client = client(&identity.authority, running.address);
+    let (tx, rx) = mpsc::unbounded_channel();
+    let request = post(running.address, "/cancel").map(|_| ChannelBody { rx });
+    let mut send = Box::pin(client.send(request));
+    tokio::select! {
+        observed = seen.recv() => observed.expect("request head"),
+        result = &mut send => panic!("unexpected result: {result:?}"),
+        () = tokio::time::sleep(Duration::from_secs(3)) => panic!("request never arrived"),
+    }
+    drop(send);
+    tokio::time::timeout(Duration::from_secs(3), tx.closed())
+        .await
+        .expect("cancellation must drop the upload");
+    let _ = running.stop.send(());
+    assert_eq!(running.serving.await.expect("serve"), Drained::Complete);
+}
+
+#[tokio::test]
+async fn unread_response_keeps_the_upload_running_until_it_is_dropped() {
+    let identity = pair();
+    let (seen, mut received) = mpsc::unbounded_channel();
+    let running = super::start_with(
+        &identity,
+        move |request| std::future::ready(observe_upload(request.into_body(), seen.clone())),
+        Duration::from_secs(2),
+        |options| options.body_read_timeout = None,
+    );
+    let client = client(&identity.authority, running.address);
+    let (tx, rx) = mpsc::unbounded_channel();
+    let request = post(running.address, "/unread").map(|_| ChannelBody { rx });
+    let response = tokio::time::timeout(Duration::from_secs(3), client.send(request))
+        .await
+        .expect("early headers")
+        .expect("response");
+    let data = Bytes::from_static(b"late");
+    tx.send(Ok(Frame::data(data.clone()))).expect("upload");
+    let observed = tokio::time::timeout(Duration::from_secs(3), received.recv())
+        .await
+        .expect("upload must progress without polling the response");
+    assert_eq!(observed, Some(data));
+    drop(response);
+    tokio::time::timeout(Duration::from_secs(3), tx.closed())
+        .await
+        .expect("dropping response must cancel upload");
+    let _ = running.stop.send(());
+    assert_eq!(running.serving.await.expect("serve"), Drained::Complete);
 }
 
 #[tokio::test]

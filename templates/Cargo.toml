@@ -1,0 +1,28 @@
+[package]
+name = "iris-shared-templates"
+version = "0.1.0"
+description = "Validated, scoped message templates and immutable render snapshots for iris-stack"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+keywords = ["iris", "templates", "messages"]
+categories = ["template-engine"]
+
+[lib]
+name = "templates"
+path = "src/lib.rs"
+
+[features]
+minijinja = ["dep:minijinja"]
+
+[dependencies]
+minijinja = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
