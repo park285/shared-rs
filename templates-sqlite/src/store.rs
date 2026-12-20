@@ -58,14 +58,30 @@ impl SqliteStore {
         let request = prepare(Arc::clone(&contract), initial, op, None).await?;
         tokio::spawn(async move {
             let path = spawn_blocking(move || reserve(path)).await??;
-            let db = Db::open(path, Options::default()).await?;
-            db.migrate(MIGRATIONS).await?;
-            let record = request.commit(&db).await?;
-            let snapshot = Snapshot {
-                generation: record.generation,
-                catalog: Arc::clone(&request.catalog),
+            let db = match Db::open(path.clone(), Options::default()).await {
+                Ok(db) => db,
+                Err(error) => {
+                    let _ = spawn_blocking(move || cleanup_reserved(path.as_path())).await;
+                    return Err(error.into());
+                }
             };
-            Ok(Self::start(db, contract, snapshot))
+            let result = async {
+                db.migrate(MIGRATIONS).await?;
+                let record = request.commit(&db).await?;
+                Ok::<_, Error>(Snapshot {
+                    generation: record.generation,
+                    catalog: Arc::clone(&request.catalog),
+                })
+            }
+            .await;
+            match result {
+                Ok(snapshot) => Ok(Self::start(db, contract, snapshot)),
+                Err(error) => {
+                    let _ = db.close().await;
+                    let _ = spawn_blocking(move || cleanup_reserved(path.as_path())).await;
+                    Err(error)
+                }
+            }
         })
         .await?
     }
@@ -81,13 +97,22 @@ impl SqliteStore {
         })
         .await??;
         let db = Db::open(path, Options::default()).await?;
-        if !db.read(read::initialized).await? {
-            return Err(Error::NotFound);
-        }
-        db.migrate(MIGRATIONS).await?;
         let contract = Arc::new(contract);
-        let snapshot = load_active(&db, Arc::clone(&contract)).await?;
-        Ok(Self::start(db, contract, snapshot))
+        let result = async {
+            if !db.read(read::initialized).await? {
+                return Err(Error::NotFound);
+            }
+            db.migrate(MIGRATIONS).await?;
+            load_active(&db, Arc::clone(&contract)).await
+        }
+        .await;
+        match result {
+            Ok(snapshot) => Ok(Self::start(db, contract, snapshot)),
+            Err(error) => {
+                let _ = db.close().await;
+                Err(error)
+            }
+        }
     }
 
     fn start(db: Db, contract: Arc<Contract>, snapshot: Snapshot) -> Self {
@@ -259,6 +284,15 @@ impl SqliteStore {
         self.inner.closed.store(true, Ordering::Release);
         *guard = None;
         Ok(self.inner.db.close().await?)
+    }
+}
+
+fn cleanup_reserved(path: &Path) {
+    let _ = fs::remove_file(path);
+    for suffix in ["-wal", "-shm", ".lock"] {
+        let mut companion = path.as_os_str().to_owned();
+        companion.push(suffix);
+        let _ = fs::remove_file(companion);
     }
 }
 

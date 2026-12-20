@@ -338,3 +338,24 @@ async fn uncertain_outcomes_require_a_matching_durable_operation() {
     ));
     assert_eq!(store.history(None, 10).await.unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn failed_open_closes_database_without_leaving_wal_companions() {
+    let dir = TempDir::new().unwrap();
+    let db_path = path(&dir);
+    let store = create(&db_path).await;
+    store.close().await.unwrap();
+
+    let wal = PathBuf::from(format!("{}-wal", db_path.display()));
+    let shm = PathBuf::from(format!("{}-shm", db_path.display()));
+    assert!(!wal.exists());
+    assert!(!shm.exists());
+
+    let other = Contract::new("game/1", [Spec::simple(key(), &["question"])]).unwrap();
+    assert!(matches!(
+        SqliteStore::open(&db_path, other).await,
+        Err(Error::Template(_))
+    ));
+    assert!(!wal.exists());
+    assert!(!shm.exists());
+}

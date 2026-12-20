@@ -2,9 +2,11 @@
 
 ## 미출시
 
-- `iris-shared-templates` 0.1.0에서 키별 변수와 샘플을 검사하고 방별 문구를 한 번만 치환합니다. MiniJinja를 선택적으로 사용할 수 있습니다.
-- `iris-shared-templates-sqlite` 0.1.0에서 문구 묶음의 미리보기, 게시 충돌과 중복 요청 처리, 이력 조회, 롤백과 재기동 복원을 지원합니다.
-- `templates`에 채널별 문구, 서식 일괄 렌더링과 MiniJinja 필터 등록을 추가했습니다. `templates_sqlite`의 `SnapshotPublisher`와 `TemplateReader`로 여러 프로세스가 같은 게시본을 사용할 수 있습니다.
+## v0.3.8 - 2026-12-20
+
+- `iris-shared-templates` 0.1.0과 `iris-shared-templates-sqlite` 0.1.0을 배포합니다. 키별 변수·샘플 검증, 방·채널 범위 재정의, 일괄 렌더링, 선택적 MiniJinja 필터, SQLite 게시 이력·충돌·중복 작업 처리·롤백, 다중 프로세스 `SnapshotPublisher`/`TemplateReader`를 지원합니다.
+- `templates_sqlite`에서 기동·내보내기 시 손상된 파생 스냅샷 파일을 자가 복구하고, 스냅샷 쓰기 크기 상한과 `O_NOFOLLOW` 열기 및 `create`/`open` 실패 시 DB 종료·임시 파일 정리를 보강했습니다.
+- `iris-shared-h3` 0.3.4와 `iris-shared-healthprobe` 0.3.4를 배포합니다. 요청 본문 전송과 응답 헤더 대기를 함께 진행하고, 고정 인증서 신뢰 저장소 구성 시 중복 등록과 `RootCertStore::add` 내부 순서 결합을 제거했습니다.
 
 ## v0.3.7 - 2026-12-16
 
@@ -19,12 +21,3 @@
 - `workercontract`는 구조화된 지표와 Prometheus 출력에서 같은 관측·계산 코드를 사용합니다.
 - `kakaoformat`의 이스케이프와 링크 처리, `logging`의 스팬 필드 복사와 점 구분 키 병합 비용을 줄였습니다.
 - `httputil`의 분할 본문 읽기와 `healthprobe`의 HTTP/3 설정·연결 재사용을 개선했습니다. `sqlitedb`는 유휴 연결을 정리할 때 유지할 연결을 새 벡터로 옮기지 않습니다.
-
-## v0.3.5 - 2026-12-13
-
-- `iris-shared-h3` 0.3.2와 `iris-shared-sqlitedb` 0.3.1을 배포합니다.
-
-- HTTP/3 서버는 주소 확인 후 연결을 배정합니다. 요청 헤더는 64 KiB, 양방향 스트림은 연결당 64개로 제한하고 유휴 연결에 서버가 유지 신호를 보내지 않습니다. 다른 사용자가 쓸 수 있는 개인 키 파일은 거부합니다.
-- SQLite 연결은 쓰기·읽기 모두 임시 저장소를 메모리(`PRAGMA temp_store = memory`)로 설정해 임시 파일 시스템 용량 제한에 의존하지 않습니다.
-
-- Tokio 1.54.2와 aws-lc-rs 1.20.0을 반영하고 동시성 시험에 Shuttle 0.9.12를 사용합니다.

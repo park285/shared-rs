@@ -141,6 +141,26 @@ fn pinned_trust_anchors_keep_non_ca_leaves_out_of_root_store() {
 }
 
 #[test]
+fn pinned_bundle_validates_every_leaf_and_preserves_only_ca_anchors_in_order() {
+    let first = certificate();
+    let second = certificate();
+    let leaf = non_ca_certificate();
+    let mixed = format!("{leaf}{first}{leaf}{second}{leaf}");
+    let pinned = parse_pinned_trust_anchors(mixed.as_bytes()).expect("mixed bundle");
+    let authorities = parse_trust_anchors(format!("{first}{second}").as_bytes()).expect("CAs");
+    assert_eq!(pinned.len(), 5);
+    assert_eq!(pinned.store().roots, authorities.store().roots);
+    let invalid =
+        format!("{mixed}-----BEGIN CERTIFICATE-----\naW52YWxpZA==\n-----END CERTIFICATE-----\n");
+    assert_eq!(
+        parse_pinned_trust_anchors(invalid.as_bytes())
+            .expect_err("invalid DER")
+            .kind(),
+        Kind::Config
+    );
+}
+
+#[test]
 fn webpki_loaders_reject_non_ca_and_non_cert_sign_certificates() {
     let leaf_pem = non_ca_certificate();
     let err = parse_trust_anchors(leaf_pem.as_bytes()).expect_err("non-CA leaf");

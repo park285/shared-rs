@@ -179,6 +179,24 @@ fn opened(
     Poll::Ready(result)
 }
 
+fn poll_open_bidi(
+    connection: &quinn::Connection,
+    slot: &mut Option<Opening>,
+    deliveries: &Deliveries,
+    context: &mut Context<'_>,
+) -> Poll<Result<Bidi, StreamErrorIncoming>> {
+    let result = ready!(opened(
+        slot,
+        || {
+            let quic = connection.clone();
+            Box::pin(async move { quic.open_bi().await })
+        },
+        context,
+    ));
+    let (send, recv) = result.map_err(stream_connection_error)?;
+    Poll::Ready(Ok(Bidi::new(send, recv, deliveries.clone())))
+}
+
 impl quic::Connection<Bytes> for Connection {
     type RecvStream = h3_quinn::RecvStream;
     type OpenStreams = Opener;
@@ -194,10 +212,12 @@ impl quic::Connection<Bytes> for Connection {
         &mut self,
         context: &mut Context<'_>,
     ) -> Poll<Result<Self::BidiStream, ConnectionErrorIncoming>> {
-        let quic = self.quic.clone();
         let accepted = ready!(opened(
             &mut self.accepting,
-            || Box::pin(async move { quic.accept_bi().await }),
+            || {
+                let quic = self.quic.clone();
+                Box::pin(async move { quic.accept_bi().await })
+            },
             context,
         ));
         let (send, recv) = accepted.map_err(connection_error)?;
@@ -222,14 +242,7 @@ impl quic::OpenStreams<Bytes> for Connection {
         &mut self,
         context: &mut Context<'_>,
     ) -> Poll<Result<Self::BidiStream, StreamErrorIncoming>> {
-        let quic = self.quic.clone();
-        let opened = ready!(opened(
-            &mut self.opening,
-            || Box::pin(async move { quic.open_bi().await }),
-            context,
-        ));
-        let (send, recv) = opened.map_err(stream_connection_error)?;
-        Poll::Ready(Ok(Bidi::new(send, recv, self.deliveries.clone())))
+        poll_open_bidi(&self.quic, &mut self.opening, &self.deliveries, context)
     }
 
     fn poll_open_send(
@@ -259,14 +272,7 @@ impl quic::OpenStreams<Bytes> for Opener {
         &mut self,
         context: &mut Context<'_>,
     ) -> Poll<Result<Self::BidiStream, StreamErrorIncoming>> {
-        let quic = self.quic.clone();
-        let opened = ready!(opened(
-            &mut self.opening,
-            || Box::pin(async move { quic.open_bi().await }),
-            context,
-        ));
-        let (send, recv) = opened.map_err(stream_connection_error)?;
-        Poll::Ready(Ok(Bidi::new(send, recv, self.deliveries.clone())))
+        poll_open_bidi(&self.quic, &mut self.opening, &self.deliveries, context)
     }
 
     fn poll_open_send(

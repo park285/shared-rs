@@ -255,20 +255,12 @@ enum RecvStage {
 type UploadHandle = JoinHandle<Result<(), Error>>;
 type FramePoll = Poll<Option<Result<Frame<Bytes>, Error>>>;
 
-struct AbortOnDrop(Option<UploadHandle>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        if let Some(handle) = self.0.take() {
-            handle.abort();
-        }
-    }
-}
+type PendingUpload = DropGuard<UploadHandle, fn(UploadHandle)>;
 
 pub struct RecvBody {
     stream: ClientRecvStream,
     stage: RecvStage,
-    _upload: Option<AbortOnDrop>,
+    _upload: Option<PendingUpload>,
     _connection: Arc<Connection>,
 }
 
@@ -281,7 +273,7 @@ impl fmt::Debug for RecvBody {
 impl RecvBody {
     const fn new(
         stream: ClientRecvStream,
-        upload: Option<AbortOnDrop>,
+        upload: Option<PendingUpload>,
         connection: Arc<Connection>,
     ) -> Self {
         Self {
@@ -423,6 +415,7 @@ where
                 other => Err(after_open_stream_error(other)),
             };
         }
+        tokio::task::consume_budget().await;
     }
     match send_stream.finish().await {
         Ok(()) | Err(StreamError::RemoteTerminate { .. }) => Ok(()),
@@ -444,23 +437,10 @@ async fn recv_response_head(
     }
 }
 
-async fn join_upload(upload: &mut AbortOnDrop) -> Result<(), Error> {
-    let Some(handle) = upload.0.as_mut() else {
-        return Ok(());
-    };
-    let result = handle.await;
-    upload.0 = None;
-    match result {
-        Ok(outcome) => outcome,
-        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
-        Err(_) => Err(Error::new(Kind::Failed, "h3 request upload cancelled")),
-    }
-}
-
 struct ExchangedHead {
     head: http::response::Parts,
     recv_stream: ClientRecvStream,
-    upload: Option<AbortOnDrop>,
+    upload: Option<PendingUpload>,
 }
 
 async fn drive_exchange<B>(
@@ -472,25 +452,26 @@ where
     B: Body<Data = Bytes> + Send + 'static,
     B::Error: Into<Source>,
 {
-    let mut upload = AbortOnDrop(Some(tokio::spawn(upload_body(send_stream, body))));
-    let mut upload_done = false;
-    loop {
+    let mut upload = Box::pin(upload_body(send_stream, body));
+    let (head, upload) = {
+        let mut response = std::pin::pin!(recv_response_head(&mut recv_stream));
         tokio::select! {
-            head = recv_response_head(&mut recv_stream) => {
-                let head = head?;
-                let pending = (!upload_done).then(|| AbortOnDrop(upload.0.take()));
-                return Ok(ExchangedHead {
-                    head,
-                    recv_stream,
-                    upload: pending,
-                });
+            result = &mut upload => {
+                result?;
+                (response.await?, None)
             }
-            joined = join_upload(&mut upload), if !upload_done => {
-                joined?;
-                upload_done = true;
+            received = &mut response => {
+                let head = received?;
+                let pending: PendingUpload = DropGuard::new(tokio::spawn(upload), |task| task.abort());
+                (head, Some(pending))
             }
         }
-    }
+    };
+    Ok(ExchangedHead {
+        head,
+        recv_stream,
+        upload,
+    })
 }
 
 impl Connection {
@@ -576,7 +557,7 @@ impl Response {
     const fn new(
         head: http::response::Parts,
         stream: ClientRecvStream,
-        upload: Option<AbortOnDrop>,
+        upload: Option<PendingUpload>,
         connection: Arc<Connection>,
     ) -> Self {
         Self {

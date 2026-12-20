@@ -24,6 +24,7 @@ minijinja = ["templates/minijinja"]
 
 [dependencies]
 aws-lc-rs.workspace = true
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlitedb.workspace = true

@@ -4,6 +4,8 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use rustix::fs::{Mode, OFlags};
+use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 use templates::Bundle;
@@ -27,10 +29,19 @@ pub struct Document<B> {
 impl Document<Bundle> {
     pub fn load(directory: &Path) -> Result<Self, Error> {
         let path = directory.join(NAME);
-        if !fs::symlink_metadata(&path)?.is_file() {
+        let fd = match rustix::fs::open(
+            &path,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(Errno::LOOP) => return Err(Error::SnapshotFile),
+            Err(error) => return Err(io::Error::from(error).into()),
+        };
+        let file = File::from(fd);
+        if !file.metadata()?.is_file() {
             return Err(Error::SnapshotFile);
         }
-        let file = File::open(path)?;
         let mut bytes = Vec::new();
         file.take(LIMIT + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > LIMIT {
@@ -148,7 +159,7 @@ impl Directory {
                 actual,
             });
         }
-        if self.needs_update(snapshot, exported.is_some())? {
+        if self.needs_update(snapshot)? {
             self.replace(snapshot)?;
             *exported = None;
         }
@@ -159,10 +170,10 @@ impl Directory {
         Ok(())
     }
 
-    fn needs_update(&self, snapshot: &Snapshot, initialized: bool) -> Result<bool, Error> {
+    fn needs_update(&self, snapshot: &Snapshot) -> Result<bool, Error> {
         let previous = match Document::load(&self.path) {
             Err(Error::File(error)) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
-            Err(Error::InvalidSnapshot) if initialized => return Ok(true),
+            Err(Error::InvalidSnapshot) => return Ok(true),
             result => result?,
         };
         if previous.generation > snapshot.generation {
@@ -178,15 +189,26 @@ impl Directory {
         let path = self.path.join(NAME);
         let temporary = NamedTempFile::new_in(&self.path)?;
         let file = temporary.as_file();
-        let mut buffer = BufWriter::new(file);
+        let mut bounded = BoundedWriter {
+            inner: BufWriter::new(file),
+            limit: LIMIT,
+            written: 0,
+            exceeded: false,
+        };
         let doc = Document {
             version: VERSION,
             generation: snapshot.generation,
             bundle: snapshot.bundle(),
         };
-        serde_json::to_writer(&mut buffer, &doc)?;
-        buffer.flush()?;
-        drop(buffer);
+        let write_result = serde_json::to_writer(&mut bounded, &doc)
+            .map_err(Error::from)
+            .and_then(|()| bounded.flush().map_err(Error::from));
+        let exceeded = bounded.exceeded;
+        drop(bounded);
+        if exceeded {
+            return Err(Error::SnapshotFile);
+        }
+        write_result?;
         if file.metadata()?.len() > LIMIT {
             return Err(Error::SnapshotFile);
         }
@@ -194,5 +216,29 @@ impl Directory {
         file.sync_all()?;
         temporary.persist(path).map_err(|error| error.error)?;
         Ok(())
+    }
+}
+
+struct BoundedWriter<W> {
+    inner: W,
+    limit: u64,
+    written: u64,
+    exceeded: bool,
+}
+
+impl<W: Write> Write for BoundedWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let next = self.written.saturating_add(buf.len() as u64);
+        if next > self.limit {
+            self.exceeded = true;
+            return Err(io::Error::other("snapshot exceeds size limit"));
+        }
+        let count = self.inner.write(buf)?;
+        self.written = self.written.saturating_add(count as u64);
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
     }
 }

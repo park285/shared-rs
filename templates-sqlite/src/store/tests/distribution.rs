@@ -142,3 +142,75 @@ async fn readers_poll_without_notifications_and_can_start_with_the_writer_offlin
     let restarted = TemplateReader::open(&public, contract()).await.unwrap();
     assert_eq!(render(&restarted.snapshot()), "next room {x}");
 }
+
+#[tokio::test]
+async fn fresh_publisher_recovers_corrupted_snapshot_and_rejects_downgrade() {
+    let dir = TempDir::new().unwrap();
+    let public = dir.path().join("public");
+    let store = create(&path(&dir)).await;
+    store
+        .attach_publisher(SnapshotPublisher::open(&public).await.unwrap())
+        .await
+        .unwrap();
+    store.publish(op("edit", 1), bundle("next")).await.unwrap();
+    let file = public.join(FILE);
+    let second = fs::read(&file).unwrap();
+    store.close().await.unwrap();
+
+    fs::write(&file, b"truncated").unwrap();
+    let reopened = SqliteStore::open(&path(&dir), contract()).await.unwrap();
+    reopened
+        .attach_publisher(SnapshotPublisher::open(&public).await.unwrap())
+        .await
+        .unwrap();
+    let reader = TemplateReader::open(&public, contract()).await.unwrap();
+    assert_eq!(reader.snapshot().generation, 2);
+    assert_eq!(render(&reader.snapshot()), "next room {x}");
+    reopened.close().await.unwrap();
+
+    let mut newer: serde_json::Value = serde_json::from_slice(&second).unwrap();
+    newer["generation"] = json!(9);
+    fs::write(&file, serde_json::to_vec(&newer).unwrap()).unwrap();
+    let reopened = SqliteStore::open(&path(&dir), contract()).await.unwrap();
+    assert!(matches!(
+        reopened
+            .attach_publisher(SnapshotPublisher::open(&public).await.unwrap())
+            .await,
+        Err(Error::Conflict {
+            expected: 2,
+            actual: 9
+        })
+    ));
+    reopened.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn snapshot_open_and_publish_reject_symlink_file() {
+    let dir = TempDir::new().unwrap();
+    let public = dir.path().join("public");
+    let store = create(&path(&dir)).await;
+    store
+        .attach_publisher(SnapshotPublisher::open(&public).await.unwrap())
+        .await
+        .unwrap();
+    let file = public.join(FILE);
+    let saved = fs::read(&file).unwrap();
+    store.close().await.unwrap();
+
+    let external = dir.path().join("external.json");
+    fs::write(&external, &saved).unwrap();
+    fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(&external, &file).unwrap();
+    let reopened = SqliteStore::open(&path(&dir), contract()).await.unwrap();
+    assert!(matches!(
+        reopened
+            .attach_publisher(SnapshotPublisher::open(&public).await.unwrap())
+            .await,
+        Err(Error::SnapshotFile)
+    ));
+    assert!(matches!(
+        TemplateReader::open(&public, contract()).await,
+        Err(Error::SnapshotFile)
+    ));
+    reopened.close().await.unwrap();
+}
