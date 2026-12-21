@@ -7,7 +7,7 @@ mod tests;
 use std::fmt;
 
 #[cfg(feature = "tokio")]
-pub use async_flight::{CancelPolicy, FlightOptions, SingleFlight, WaitLimit};
+pub use async_flight::{CancelPolicy, FlightContext, FlightOptions, SingleFlight, WaitLimit};
 pub use sync_flight::SyncFlight;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

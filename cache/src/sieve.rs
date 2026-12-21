@@ -59,8 +59,16 @@ impl<K, V> Slot<K, V> {
     }
 }
 
-fn expiries_in_order(older: Option<Instant>, newer: Option<Instant>) -> bool {
-    newer.is_none_or(|deadline| older.is_some_and(|prior| prior <= deadline))
+fn record_expiry_inversion(
+    first: &mut Option<Instant>,
+    older: Option<Instant>,
+    newer: Option<Instant>,
+) {
+    if let Some(deadline) = newer
+        && older.is_none_or(|prior| prior > deadline)
+    {
+        *first = Some(first.map_or(deadline, |at| at.min(deadline)));
+    }
 }
 
 impl<K: Clone, V: Clone> Clone for Slot<K, V> {
@@ -95,7 +103,7 @@ pub struct SieveCache<K, V> {
     head: Option<SlotId>,
     tail: Option<SlotId>,
     hand: Option<SlotId>,
-    expiries_ordered: bool,
+    first_inverted_expiry: Option<Instant>,
     bytes: usize,
 }
 
@@ -109,7 +117,7 @@ impl<K: Clone, V: Clone> Clone for SieveCache<K, V> {
             head: self.head,
             tail: self.tail,
             hand: self.hand,
-            expiries_ordered: self.expiries_ordered,
+            first_inverted_expiry: self.first_inverted_expiry,
             bytes: self.bytes,
         }
     }
@@ -136,7 +144,7 @@ impl<K: Clone + Eq + Hash, V> SieveCache<K, V> {
             head: None,
             tail: None,
             hand: None,
-            expiries_ordered: true,
+            first_inverted_expiry: None,
             bytes: 0,
         }
     }
@@ -360,7 +368,7 @@ impl<K: Clone + Eq + Hash, V> SieveCache<K, V> {
         self.head = None;
         self.tail = None;
         self.hand = None;
-        self.expiries_ordered = true;
+        self.first_inverted_expiry = None;
         self.bytes = 0;
     }
 
@@ -466,8 +474,8 @@ impl<K: Clone + Eq + Hash, V> SieveCache<K, V> {
         if self.limits.ttl.is_none() {
             return Removed::default();
         }
-        let ordered = self.expiries_ordered;
-        let mut cursor = if ordered {
+        let suffix_only = self.first_inverted_expiry.is_none_or(|at| now < at);
+        let mut cursor = if suffix_only {
             let Some((start, count)) = self.expired_suffix(now) else {
                 return Removed::default();
             };
@@ -477,21 +485,23 @@ impl<K: Clone + Eq + Hash, V> SieveCache<K, V> {
             self.head
         };
         let mut removed = Removed::default();
-        let mut survivors_ordered = true;
+        let mut first_inverted_expiry = None;
         let mut newer = None;
         while let Some(slot_id) = cursor {
             let Some(slot) = self.slots[slot_id.index()].as_ref() else {
                 break;
             };
             cursor = slot.next;
-            if ordered || slot.is_expired(now) {
+            if suffix_only || slot.is_expired(now) {
                 self.remove_into(slot_id, &mut removed, collected.as_deref_mut());
-            } else if survivors_ordered {
-                survivors_ordered = expiries_in_order(slot.expires_at, newer);
+            } else {
+                record_expiry_inversion(&mut first_inverted_expiry, slot.expires_at, newer);
                 newer = slot.expires_at;
             }
         }
-        self.expiries_ordered = survivors_ordered;
+        if !suffix_only {
+            self.first_inverted_expiry = first_inverted_expiry;
+        }
         removed
     }
 
@@ -678,10 +688,14 @@ impl<K: Clone + Eq + Hash, V> SieveCache<K, V> {
         if let Some(prev_head) = old_head
             && let Some(node) = self.slots[prev_head.index()].as_mut()
         {
-            self.expiries_ordered &= expiries_in_order(node.expires_at, entry.expires_at);
+            record_expiry_inversion(
+                &mut self.first_inverted_expiry,
+                node.expires_at,
+                entry.expires_at,
+            );
             node.prev = Some(slot_id);
         } else {
-            self.expiries_ordered = true;
+            self.first_inverted_expiry = None;
             self.tail = Some(slot_id);
         }
         self.head = Some(slot_id);

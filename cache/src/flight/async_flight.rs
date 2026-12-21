@@ -11,8 +11,11 @@ use tokio::time::Instant;
 
 use crate::flight::{FlightError, FlightOutcome};
 
+type FlightResult<T> = Result<FlightOutcome<T>, FlightError>;
+type Started<C, W> = (Arc<FlightContext<C>>, W);
 type Shared<T> = Option<Result<T, FlightError>>;
-type SharedState<K, T> = Arc<Mutex<Calls<K, T>>>;
+type Registry<K, T, C> = Mutex<Calls<K, T, C>>;
+type SharedState<K, T, C> = Arc<Registry<K, T, C>>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CancelPolicy {
@@ -68,20 +71,39 @@ struct FlightControl {
     abort: Option<AbortHandle>,
 }
 
-type SharedControl = Arc<Mutex<FlightControl>>;
+pub struct FlightContext<C> {
+    data: C,
+    control: Mutex<FlightControl>,
+}
 
-struct Call<T> {
+impl<C> FlightContext<C> {
+    pub const fn data(&self) -> &C {
+        &self.data
+    }
+
+    pub fn is_abandoned(&self) -> bool {
+        lock_async(&self.control).aborted
+    }
+}
+
+impl<C> fmt::Debug for FlightContext<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FlightContext").finish_non_exhaustive()
+    }
+}
+
+struct Call<T, C> {
     rx: watch::Receiver<Shared<T>>,
-    control: SharedControl,
+    context: Arc<FlightContext<C>>,
 }
 
-type Calls<K, T> = HashMap<K, Call<T>>;
+type Calls<K, T, C> = HashMap<K, Call<T, C>>;
 
-pub struct SingleFlight<K, T> {
-    state: SharedState<K, T>,
+pub struct SingleFlight<K, T, C = ()> {
+    state: SharedState<K, T, C>,
 }
 
-impl<K, T> fmt::Debug for SingleFlight<K, T> {
+impl<K, T, C> fmt::Debug for SingleFlight<K, T, C> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut debug = formatter.debug_struct("SingleFlight");
         match try_lock_async(&self.state) {
@@ -92,39 +114,40 @@ impl<K, T> fmt::Debug for SingleFlight<K, T> {
     }
 }
 
-impl<K, T> Default for SingleFlight<K, T>
+impl<K, T, C> Default for SingleFlight<K, T, C>
 where
     K: Clone + Eq + Hash + Send + Sync + 'static,
     T: Clone + Send + Sync + 'static,
+    C: Send + Sync + 'static,
 {
     fn default() -> Self {
         Self::new()
     }
 }
 
-struct TaskGuard<K: Eq + Hash, T> {
-    state: SharedState<K, T>,
+struct TaskGuard<K: Eq + Hash, T, C> {
+    state: SharedState<K, T, C>,
     key: K,
     tx: watch::Sender<Shared<T>>,
-    control: SharedControl,
+    context: Arc<FlightContext<C>>,
     completed: bool,
 }
 
-impl<K: Eq + Hash, T> TaskGuard<K, T> {
+impl<K: Eq + Hash, T, C> TaskGuard<K, T, C> {
     fn complete(mut self, value: T) {
         self.completed = true;
-        remove_if_same(&self.state, &self.key, &self.control);
+        remove_if_same(&self.state, &self.key, &self.context);
         let _ = self.tx.send_replace(Some(Ok(value)));
     }
 }
 
-impl<K: Eq + Hash, T> Drop for TaskGuard<K, T> {
+impl<K: Eq + Hash, T, C> Drop for TaskGuard<K, T, C> {
     fn drop(&mut self) {
         if self.completed {
             return;
         }
-        remove_if_same(&self.state, &self.key, &self.control);
-        let error = if lock_async(&self.control).aborted {
+        remove_if_same(&self.state, &self.key, &self.context);
+        let error = if self.context.is_abandoned() {
             FlightError::Abandoned
         } else {
             FlightError::Panicked
@@ -133,17 +156,17 @@ impl<K: Eq + Hash, T> Drop for TaskGuard<K, T> {
     }
 }
 
-struct Waiter<K: Eq + Hash, T> {
-    state: SharedState<K, T>,
+struct Waiter<K: Eq + Hash, T, C> {
+    state: SharedState<K, T, C>,
     key: K,
     rx: watch::Receiver<Shared<T>>,
-    control: SharedControl,
+    context: Arc<FlightContext<C>>,
     coalesced: bool,
     done: bool,
 }
 
-impl<K: Eq + Hash + Send, T: Clone + Send + Sync> Waiter<K, T> {
-    async fn wait(mut self, limit: Option<WaitLimit>) -> Result<FlightOutcome<T>, FlightError> {
+impl<K: Eq + Hash + Send, T: Clone + Send + Sync, C: Send + Sync> Waiter<K, T, C> {
+    async fn wait(mut self, limit: Option<WaitLimit>) -> FlightResult<T> {
         let received = self.rx.wait_for(Option::is_some);
         let waited = match limit {
             Some(WaitLimit::Timeout(duration)) => tokio::time::timeout(duration, received)
@@ -180,21 +203,21 @@ impl FlightControl {
     }
 }
 
-impl<K: Eq + Hash, T> Drop for Waiter<K, T> {
+impl<K: Eq + Hash, T, C> Drop for Waiter<K, T, C> {
     fn drop(&mut self) {
         if self.done {
             return;
         }
-        let abandoned = lock_async(&self.control).detach_waiter();
+        let abandoned = lock_async(&self.context.control).detach_waiter();
         if abandoned {
-            remove_if_same(&self.state, &self.key, &self.control);
+            remove_if_same(&self.state, &self.key, &self.context);
         }
     }
 }
 
-enum Acquired<K: Eq + Hash, T> {
-    Joined(Waiter<K, T>),
-    Started(Waiter<K, T>, TaskGuard<K, T>),
+enum Acquired<K: Eq + Hash, T, C> {
+    Joined(Waiter<K, T, C>),
+    Started(Waiter<K, T, C>, TaskGuard<K, T, C>),
 }
 
 impl<K, T> SingleFlight<K, T>
@@ -202,12 +225,6 @@ where
     K: Clone + Eq + Hash + Send + Sync + 'static,
     T: Clone + Send + Sync + 'static,
 {
-    pub fn new() -> Self {
-        Self {
-            state: Arc::new(Mutex::new(HashMap::new())),
-        }
-    }
-
     pub async fn run<F, Fut>(
         &self,
         key: K,
@@ -218,21 +235,59 @@ where
         F: FnOnce() -> Fut,
         Fut: Future<Output = T> + Send + 'static,
     {
-        let waiter = match self.acquire(key, options.cancel) {
+        self.launch(key, options.cancel, |_| work())
+            .wait(options.wait_limit)
+            .await
+    }
+}
+
+impl<K, T, C> SingleFlight<K, T, C>
+where
+    K: Clone + Eq + Hash + Send + Sync + 'static,
+    T: Clone + Send + Sync + 'static,
+    C: Send + Sync + 'static,
+{
+    pub fn new() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn start_with<F, Fut>(
+        &self,
+        key: K,
+        options: FlightOptions,
+        work: F,
+    ) -> Started<C, impl Future<Output = FlightResult<T>> + Send + 'static>
+    where
+        C: Default,
+        F: FnOnce(Arc<FlightContext<C>>) -> Fut,
+        Fut: Future<Output = T> + Send + 'static,
+    {
+        let waiter = self.launch(key, options.cancel, |context| work(Arc::clone(context)));
+        (Arc::clone(&waiter.context), waiter.wait(options.wait_limit))
+    }
+
+    fn launch<F, Fut>(&self, key: K, cancel: CancelPolicy, work: F) -> Waiter<K, T, C>
+    where
+        C: Default,
+        F: FnOnce(&Arc<FlightContext<C>>) -> Fut,
+        Fut: Future<Output = T> + Send + 'static,
+    {
+        match self.acquire(key, cancel, C::default()) {
             Acquired::Joined(waiter) => waiter,
             Acquired::Started(waiter, guard) => {
-                let fut = work();
+                let fut = work(&waiter.context);
                 let handle = tokio::spawn(async move {
                     let value = fut.await;
                     guard.complete(value);
                 });
-                if options.cancel == CancelPolicy::AbortWhenAbandoned {
-                    attach_abort(&waiter.control, handle.abort_handle());
+                if cancel == CancelPolicy::AbortWhenAbandoned {
+                    attach_abort(&waiter.context.control, handle.abort_handle());
                 }
                 waiter
             }
-        };
-        waiter.wait(options.wait_limit).await
+        }
     }
 
     pub fn retain(&self, mut keep: impl FnMut(&K) -> bool) {
@@ -247,46 +302,54 @@ where
         self.len() == 0
     }
 
-    fn acquire(&self, key: K, cancel: CancelPolicy) -> Acquired<K, T> {
+    fn acquire(&self, key: K, cancel: CancelPolicy, data: C) -> Acquired<K, T, C> {
         let mut calls = lock_async(&self.state);
         if let Some(waiter) = self.try_join(&calls, &key, cancel) {
             return Acquired::Joined(waiter);
         }
         let (tx, rx) = watch::channel(None);
-        let control = Arc::new(Mutex::new(FlightControl {
-            waiters: 1,
-            abort_when_abandoned: cancel == CancelPolicy::AbortWhenAbandoned,
-            aborted: false,
-            abort: None,
-        }));
+        let context = Arc::new(FlightContext {
+            data,
+            control: Mutex::new(FlightControl {
+                waiters: 1,
+                abort_when_abandoned: cancel == CancelPolicy::AbortWhenAbandoned,
+                aborted: false,
+                abort: None,
+            }),
+        });
         calls.insert(
             key.clone(),
             Call {
                 rx: rx.clone(),
-                control: Arc::clone(&control),
+                context: Arc::clone(&context),
             },
         );
         let guard = TaskGuard {
             state: Arc::clone(&self.state),
             key: key.clone(),
             tx,
-            control: Arc::clone(&control),
+            context: Arc::clone(&context),
             completed: false,
         };
         let waiter = Waiter {
             state: Arc::clone(&self.state),
             key,
             rx,
-            control,
+            context,
             coalesced: false,
             done: false,
         };
         Acquired::Started(waiter, guard)
     }
 
-    fn try_join(&self, calls: &Calls<K, T>, key: &K, cancel: CancelPolicy) -> Option<Waiter<K, T>> {
+    fn try_join(
+        &self,
+        calls: &Calls<K, T, C>,
+        key: &K,
+        cancel: CancelPolicy,
+    ) -> Option<Waiter<K, T, C>> {
         let call = calls.get(key)?;
-        let mut control = lock_async(&call.control);
+        let mut control = lock_async(&call.context.control);
         if control.aborted {
             return None;
         }
@@ -299,14 +362,14 @@ where
             state: Arc::clone(&self.state),
             key: key.clone(),
             rx: call.rx.clone(),
-            control: Arc::clone(&call.control),
+            context: Arc::clone(&call.context),
             coalesced: true,
             done: false,
         })
     }
 }
 
-fn attach_abort(control: &SharedControl, abort: AbortHandle) {
+fn attach_abort(control: &Mutex<FlightControl>, abort: AbortHandle) {
     let mut control = lock_async(control);
     if control.aborted {
         abort.abort();
@@ -327,11 +390,15 @@ fn try_lock_async<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
     }
 }
 
-fn remove_if_same<K: Eq + Hash, T>(state: &Mutex<Calls<K, T>>, key: &K, control: &SharedControl) {
+fn remove_if_same<K: Eq + Hash, T, C>(
+    state: &Registry<K, T, C>,
+    key: &K,
+    context: &Arc<FlightContext<C>>,
+) {
     let mut calls = lock_async(state);
     if calls
         .get(key)
-        .is_some_and(|call| Arc::ptr_eq(&call.control, control))
+        .is_some_and(|call| Arc::ptr_eq(&call.context, context))
     {
         calls.remove(key);
     }

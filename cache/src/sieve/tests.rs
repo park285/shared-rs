@@ -57,12 +57,13 @@ fn assert_list_invariants<K: Clone + Eq + Hash + std::fmt::Debug, V>(cache: &Sie
         backward.push(id);
         back_cursor = slot.prev;
     }
-    if cache.expiries_ordered {
-        let deadlines = backward.iter().map(|&id| {
-            let deadline = cache.slots[id.index()].as_ref().unwrap().expires_at;
-            (deadline.is_none(), deadline)
-        });
-        assert!(deadlines.is_sorted());
+    let deadline = |id: SlotId| cache.slots[id.index()].as_ref().unwrap().expires_at;
+    for &[older, newer] in backward.as_slice().array_windows() {
+        if let Some(at) = deadline(newer)
+            && deadline(older).is_none_or(|prior| prior > at)
+        {
+            assert!(cache.first_inverted_expiry.is_some_and(|first| first <= at));
+        }
     }
     backward.reverse();
     assert_eq!(
@@ -334,12 +335,35 @@ fn an_unbounded_deadline_cannot_hide_a_later_insertion_that_expires() {
             expires_at,
         });
     }
-    assert!(!cache.expiries_ordered);
+    assert!(cache.first_inverted_expiry.is_some());
     let mut values = Vec::new();
     let removed = cache.purge_expired_into(start, &mut values);
     assert_eq!((removed.count, values), (2, vec![2, 0]));
-    assert!(cache.expiries_ordered);
+    assert!(cache.first_inverted_expiry.is_none());
     assert_eq!(cache.purge_expired(start), Removed::default());
+    assert_invariants(&cache);
+}
+
+#[test]
+fn expiring_the_tail_preserves_earlier_deadlines_inside_the_list() {
+    let start = Instant::now();
+    let at = |seconds| start + Duration::from_secs(seconds);
+    let mut cache = SieveCache::new(Limits::with_ttl(6, Duration::from_secs(10)));
+    for seconds in [0, 10, 5, 15, 3, 20] {
+        let _ = cache.insert_at(seconds, seconds, at(seconds));
+    }
+    let mut removed = Vec::new();
+    let _ = cache.purge_expired_into(at(10), &mut removed);
+    assert_eq!(removed, [0]);
+    let _ = cache.insert_at(21, 21, at(21));
+    let admit = cache.insert_with(22, 22, InsertOptions::only_if_room(0).at(at(13)));
+    assert!(admit.stored);
+    assert_eq!(admit.evicted.expired, 1);
+    assert!(!cache.contains_key_at(&3, start));
+    let _ = cache.purge_expired_into(at(15), &mut removed);
+    assert_eq!(removed, [0, 5]);
+    let _ = cache.purge_expired_into(at(23), &mut removed);
+    assert_eq!(removed, [0, 5, 22, 10]);
     assert_invariants(&cache);
 }
 
