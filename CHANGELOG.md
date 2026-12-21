@@ -2,6 +2,8 @@
 
 ## 미출시
 
+- `iris-shared-cache`의 `SyncFlight`와 `SingleFlight`가 같은 키의 항목을 숫자 실행 ID 대신 실행마다 만드는 공유 객체의 동일성으로 구분합니다. `retain`으로 분리한 이전 작업이 끝나도 같은 키의 새 작업을 지우지 않는 기존 동작과 공개 API는 같습니다.
+
 ## v0.3.8 - 2026-12-20
 
 - `iris-shared-templates` 0.1.0과 `iris-shared-templates-sqlite` 0.1.0을 배포합니다. 키별 변수·샘플 검증, 방·채널 범위 재정의, 일괄 렌더링, 선택적 MiniJinja 필터, SQLite 게시 이력·충돌·중복 작업 처리·롤백, 다중 프로세스 `SnapshotPublisher`/`TemplateReader`를 지원합니다.

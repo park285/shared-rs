@@ -12,7 +12,7 @@ use tokio::time::Instant;
 use crate::flight::{FlightError, FlightOutcome};
 
 type Shared<T> = Option<Result<T, FlightError>>;
-type SharedState<K, T> = Arc<Mutex<AsyncState<K, T>>>;
+type SharedState<K, T> = Arc<Mutex<Calls<K, T>>>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CancelPolicy {
@@ -71,15 +71,11 @@ struct FlightControl {
 type SharedControl = Arc<Mutex<FlightControl>>;
 
 struct Call<T> {
-    id: u64,
     rx: watch::Receiver<Shared<T>>,
     control: SharedControl,
 }
 
-struct AsyncState<K, T> {
-    next_id: u64,
-    calls: HashMap<K, Call<T>>,
-}
+type Calls<K, T> = HashMap<K, Call<T>>;
 
 pub struct SingleFlight<K, T> {
     state: SharedState<K, T>,
@@ -89,7 +85,7 @@ impl<K, T> fmt::Debug for SingleFlight<K, T> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut debug = formatter.debug_struct("SingleFlight");
         match try_lock_async(&self.state) {
-            Some(state) => debug.field("inflight", &state.calls.len()),
+            Some(calls) => debug.field("inflight", &calls.len()),
             None => debug.field("inflight", &"<locked>"),
         };
         debug.finish()
@@ -109,7 +105,6 @@ where
 struct TaskGuard<K: Eq + Hash, T> {
     state: SharedState<K, T>,
     key: K,
-    id: u64,
     tx: watch::Sender<Shared<T>>,
     control: SharedControl,
     completed: bool,
@@ -118,7 +113,7 @@ struct TaskGuard<K: Eq + Hash, T> {
 impl<K: Eq + Hash, T> TaskGuard<K, T> {
     fn complete(mut self, value: T) {
         self.completed = true;
-        remove_if_same(&self.state, &self.key, self.id);
+        remove_if_same(&self.state, &self.key, &self.control);
         let _ = self.tx.send_replace(Some(Ok(value)));
     }
 }
@@ -128,7 +123,7 @@ impl<K: Eq + Hash, T> Drop for TaskGuard<K, T> {
         if self.completed {
             return;
         }
-        remove_if_same(&self.state, &self.key, self.id);
+        remove_if_same(&self.state, &self.key, &self.control);
         let error = if lock_async(&self.control).aborted {
             FlightError::Abandoned
         } else {
@@ -141,7 +136,6 @@ impl<K: Eq + Hash, T> Drop for TaskGuard<K, T> {
 struct Waiter<K: Eq + Hash, T> {
     state: SharedState<K, T>,
     key: K,
-    id: u64,
     rx: watch::Receiver<Shared<T>>,
     control: SharedControl,
     coalesced: bool,
@@ -193,7 +187,7 @@ impl<K: Eq + Hash, T> Drop for Waiter<K, T> {
         }
         let abandoned = lock_async(&self.control).detach_waiter();
         if abandoned {
-            remove_if_same(&self.state, &self.key, self.id);
+            remove_if_same(&self.state, &self.key, &self.control);
         }
     }
 }
@@ -210,10 +204,7 @@ where
 {
     pub fn new() -> Self {
         Self {
-            state: Arc::new(Mutex::new(AsyncState {
-                next_id: 0,
-                calls: HashMap::new(),
-            })),
+            state: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -245,11 +236,11 @@ where
     }
 
     pub fn retain(&self, mut keep: impl FnMut(&K) -> bool) {
-        lock_async(&self.state).calls.retain(|key, _| keep(key));
+        lock_async(&self.state).retain(|key, _| keep(key));
     }
 
     pub fn len(&self) -> usize {
-        lock_async(&self.state).calls.len()
+        lock_async(&self.state).len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -257,12 +248,10 @@ where
     }
 
     fn acquire(&self, key: K, cancel: CancelPolicy) -> Acquired<K, T> {
-        let mut state = lock_async(&self.state);
-        if let Some(waiter) = self.try_join(&state, &key, cancel) {
+        let mut calls = lock_async(&self.state);
+        if let Some(waiter) = self.try_join(&calls, &key, cancel) {
             return Acquired::Joined(waiter);
         }
-        state.next_id = state.next_id.wrapping_add(1);
-        let id = state.next_id;
         let (tx, rx) = watch::channel(None);
         let control = Arc::new(Mutex::new(FlightControl {
             waiters: 1,
@@ -270,10 +259,9 @@ where
             aborted: false,
             abort: None,
         }));
-        state.calls.insert(
+        calls.insert(
             key.clone(),
             Call {
-                id,
                 rx: rx.clone(),
                 control: Arc::clone(&control),
             },
@@ -281,7 +269,6 @@ where
         let guard = TaskGuard {
             state: Arc::clone(&self.state),
             key: key.clone(),
-            id,
             tx,
             control: Arc::clone(&control),
             completed: false,
@@ -289,7 +276,6 @@ where
         let waiter = Waiter {
             state: Arc::clone(&self.state),
             key,
-            id,
             rx,
             control,
             coalesced: false,
@@ -298,13 +284,8 @@ where
         Acquired::Started(waiter, guard)
     }
 
-    fn try_join(
-        &self,
-        state: &AsyncState<K, T>,
-        key: &K,
-        cancel: CancelPolicy,
-    ) -> Option<Waiter<K, T>> {
-        let call = state.calls.get(key)?;
+    fn try_join(&self, calls: &Calls<K, T>, key: &K, cancel: CancelPolicy) -> Option<Waiter<K, T>> {
+        let call = calls.get(key)?;
         let mut control = lock_async(&call.control);
         if control.aborted {
             return None;
@@ -317,7 +298,6 @@ where
         Some(Waiter {
             state: Arc::clone(&self.state),
             key: key.clone(),
-            id: call.id,
             rx: call.rx.clone(),
             control: Arc::clone(&call.control),
             coalesced: true,
@@ -347,9 +327,12 @@ fn try_lock_async<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
     }
 }
 
-fn remove_if_same<K: Eq + Hash, T>(state: &Mutex<AsyncState<K, T>>, key: &K, id: u64) {
-    let mut state = lock_async(state);
-    if state.calls.get(key).is_some_and(|call| call.id == id) {
-        state.calls.remove(key);
+fn remove_if_same<K: Eq + Hash, T>(state: &Mutex<Calls<K, T>>, key: &K, control: &SharedControl) {
+    let mut calls = lock_async(state);
+    if calls
+        .get(key)
+        .is_some_and(|call| Arc::ptr_eq(&call.control, control))
+    {
+        calls.remove(key);
     }
 }

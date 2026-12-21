@@ -60,6 +60,7 @@ mod sync_tests {
 
     fn run_generation_leader(
         flight: GenSyncFlight,
+        value: usize,
         entered: Arc<Barrier>,
         release: Arc<Barrier>,
     ) -> SyncHandle {
@@ -67,9 +68,28 @@ mod sync_tests {
             flight.run((1, 0), || {
                 entered.wait();
                 release.wait();
-                10
+                value
             })
         })
+    }
+
+    fn join_generation_follower(flight: &GenSyncFlight, runs: &Arc<AtomicUsize>) -> SyncHandle {
+        let waiting = flight.observe_waiters(&(1, 0));
+        let follower = thread::spawn({
+            let (flight, runs) = (Arc::clone(flight), Arc::clone(runs));
+            move || flight.run((1, 0), || runs.fetch_add(1, Ordering::SeqCst))
+        });
+        wait_for_followers(&waiting, 1);
+        follower
+    }
+
+    fn joined(handle: SyncHandle) -> (usize, bool) {
+        let out = handle.join().expect("joined").expect("ok");
+        (out.value, out.coalesced)
+    }
+
+    fn gate() -> (Arc<Barrier>, Arc<Barrier>) {
+        (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)))
     }
 
     #[test]
@@ -209,6 +229,7 @@ mod sync_tests {
         let release = Arc::new(Barrier::new(2));
         let leader = run_generation_leader(
             Arc::clone(&flight),
+            10,
             Arc::clone(&entered),
             Arc::clone(&release),
         );
@@ -229,6 +250,53 @@ mod sync_tests {
                 flight.is_empty(),
             ),
             (1, true, 20, false, 10, true)
+        );
+    }
+
+    #[test]
+    fn sync_flight_detached_call_keeps_the_next_call_for_its_key() {
+        let flight: GenSyncFlight = Arc::new(SyncFlight::new());
+        let runs = Arc::new(AtomicUsize::new(0));
+        let (a_entered, a_release) = gate();
+        let a = run_generation_leader(
+            Arc::clone(&flight),
+            10,
+            Arc::clone(&a_entered),
+            Arc::clone(&a_release),
+        );
+        a_entered.wait();
+        let a_follower = join_generation_follower(&flight, &runs);
+        flight.retain(|(generation, _)| *generation != 1);
+        let detached = flight.is_empty();
+        let (b_entered, b_release) = gate();
+        let b = run_generation_leader(
+            Arc::clone(&flight),
+            20,
+            Arc::clone(&b_entered),
+            Arc::clone(&b_release),
+        );
+        b_entered.wait();
+        a_release.wait();
+        let first = (joined(a), joined(a_follower), flight.len());
+        let c = join_generation_follower(&flight, &runs);
+        b_release.wait();
+        assert_eq!(
+            (
+                detached,
+                first,
+                joined(b),
+                joined(c),
+                runs.load(Ordering::SeqCst),
+                flight.is_empty()
+            ),
+            (
+                true,
+                ((10, false), (10, true), 1),
+                (20, false),
+                (20, true),
+                0,
+                true
+            )
         );
     }
 }
@@ -573,6 +641,7 @@ mod async_tests {
 
     async fn run_generation_async(
         flight: GenAsyncFlight,
+        value: usize,
         started: Arc<Notify>,
         release: Arc<Notify>,
     ) -> Result<FlightOutcome<usize>, FlightError> {
@@ -580,9 +649,50 @@ mod async_tests {
             .run((1, 0), FlightOptions::detach(), || async move {
                 started.notify_one();
                 release.notified().await;
-                10
+                value
             })
             .await
+    }
+
+    async fn run_generation_follower_async(
+        flight: GenAsyncFlight,
+        runs: Arc<AtomicUsize>,
+    ) -> Result<FlightOutcome<usize>, FlightError> {
+        flight
+            .run((1, 0), FlightOptions::detach(), || async move {
+                runs.fetch_add(1, Ordering::SeqCst)
+            })
+            .await
+    }
+
+    type GenerationTask = tokio::task::JoinHandle<Result<FlightOutcome<usize>, FlightError>>;
+
+    async fn start_generation(
+        flight: &GenAsyncFlight,
+        value: usize,
+    ) -> (GenerationTask, Arc<Notify>) {
+        let (started, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        let task = tokio::spawn(run_generation_async(
+            Arc::clone(flight),
+            value,
+            Arc::clone(&started),
+            Arc::clone(&release),
+        ));
+        started.notified().await;
+        (task, release)
+    }
+
+    async fn join_generation(flight: &GenAsyncFlight, runs: &Arc<AtomicUsize>) -> GenerationTask {
+        spawn_pending(run_generation_follower_async(
+            Arc::clone(flight),
+            Arc::clone(runs),
+        ))
+        .await
+    }
+
+    async fn generation_outcome(task: GenerationTask) -> (usize, bool) {
+        let out = task.await.expect("joined").expect("ok");
+        (out.value, out.coalesced)
     }
 
     #[tokio::test]
@@ -593,6 +703,7 @@ mod async_tests {
 
         let old = tokio::spawn(run_generation_async(
             Arc::clone(&flight),
+            10,
             Arc::clone(&started),
             Arc::clone(&release),
         ));
@@ -615,6 +726,44 @@ mod async_tests {
                 flight.is_empty()
             ),
             (true, 20, false, 10, true)
+        );
+    }
+
+    #[tokio::test]
+    async fn single_flight_detached_call_keeps_the_next_call_for_its_key() {
+        let flight: GenAsyncFlight = Arc::new(SingleFlight::new());
+        let runs = Arc::new(AtomicUsize::new(0));
+        let (a, a_release) = start_generation(&flight, 10).await;
+        let a_follower = join_generation(&flight, &runs).await;
+        flight.retain(|(generation, _)| *generation != 1);
+        let detached = flight.is_empty();
+        let (b, b_release) = start_generation(&flight, 20).await;
+        a_release.notify_one();
+        let a_results = (
+            generation_outcome(a).await,
+            generation_outcome(a_follower).await,
+        );
+        let b_kept = flight.len();
+        let c = join_generation(&flight, &runs).await;
+        b_release.notify_one();
+        let b_results = (generation_outcome(b).await, generation_outcome(c).await);
+        assert_eq!(
+            (
+                detached,
+                a_results,
+                b_kept,
+                b_results,
+                runs.load(Ordering::SeqCst),
+                flight.is_empty()
+            ),
+            (
+                true,
+                ((10, false), (10, true)),
+                1,
+                ((20, false), (20, true)),
+                0,
+                true
+            )
         );
     }
 
