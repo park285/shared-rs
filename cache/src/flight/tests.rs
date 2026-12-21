@@ -1,3 +1,6 @@
+#[cfg(all(feature = "tokio", not(shuttle)))]
+mod context;
+
 #[cfg(not(shuttle))]
 mod sync_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};

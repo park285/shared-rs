@@ -49,7 +49,7 @@ bash scripts/ci/verify-tools.sh formal --require tla/SqliteWriterGate --require 
 
 | 라이브러리 | 동작과 경계 |
 |---|---|
-| `cache` | `SieveCache`는 항목 수·총 바이트·단일 항목 크기를 제한합니다. TTL 만료 순서가 유지되면 오래된 쪽에서 첫 유효 항목까지 검사합니다. `insert_at` 등으로 순서가 뒤바뀌면 전체를 검사하며, `purge_expired_into`의 수집 순서는 유지합니다. `ConcurrentSieveCache`는 `RwLock`으로 접근을 조정합니다. 같은 키의 초기화 함수는 동시에 실행될 수 있습니다. 작업 자체를 합칠 때는 `SyncFlight` 또는 `tokio` 기능의 `SingleFlight`를 사용합니다. `Generations`는 64개 스트라이프로 커밋을 조정합니다. |
+| `cache` | `SieveCache`는 항목 수·총 바이트·단일 항목 크기를 제한합니다. `insert_at` 등으로 TTL 만료 순서가 뒤바뀌어도 목록 중간에 만료 항목이 생길 수 있는 시각까지는 전체 검사를 건너뜁니다. `purge_expired_into`는 만료 항목을 최근에 넣은 순서로 돌려줍니다. `ConcurrentSieveCache`는 `RwLock`으로 접근을 조정합니다. 같은 키의 초기화 함수는 동시에 실행될 수 있습니다. 작업 자체를 합칠 때는 `SyncFlight` 또는 `tokio` 기능의 `SingleFlight`를 사용합니다. `Generations`는 64개 스트라이프로 커밋을 조정합니다. |
 | `envutil` | `Env::parse<T>`는 `FromStr`로 값을 해석하고 `Env::path`는 OS 경로를 보존합니다. `Env::secret`의 결과인 `SecretString`은 `Debug` 출력에서 값을 가리고 해제 시 내용을 지웁니다. |
 | `jsonv` | `Syntax::STRICT`와 `STRICT_EXACT`는 이스케이프를 해석한 뒤 같은 객체 안의 중복 키를 거부합니다. 작은 객체는 키 목록을 사용하고, 커지면 해시 집합으로 전환합니다. 이스케이프가 없는 문자열은 원문에서 빌릴 수 있습니다. 건너뛴 필드와 `RawJson`에도 문자열, 숫자와 중복 키 검사를 적용합니다. |
 | `httputil` | `read_limited`는 선언된 크기 하한과 실제로 수신한 바이트 합계를 검사합니다. 단일 `Bytes` 프레임은 그대로 반환하며 두 번째 유효 프레임에서 병합 버퍼를 만듭니다. `constant_time_eq`는 HMAC-SHA256 결과를 상수 시간에 비교합니다. |
@@ -132,6 +132,7 @@ cargo run --locked -p iris-shared-templates-sqlite --features minijinja --exampl
 
 - `Admit::OnlyIfRoom`은 만료된 항목을 정리할 수 있지만 유효한 다른 항목을 밀어내지 않습니다. 새 값의 저장 여부와 제거 사유는 `InsertOutcome`과 `EvictionReport`로 확인합니다.
 - 비동기 `SingleFlight`에서 `FlightOptions::detach()`는 대기자가 떠나도 작업을 계속합니다. 모든 대기자가 `abort_when_abandoned()`를 선택하면 마지막 대기자가 떠날 때 작업을 취소할 수 있습니다. 대기 한도는 `with_timeout` 또는 `with_deadline`으로 지정합니다.
+- `SingleFlight<K, T, C>::start_with()`는 호출 즉시 작업을 시작하거나 같은 키의 실행에 합류합니다. 반환된 `FlightContext::data()`는 같은 실행의 대기자와 작업이 함께 쓰는 `C`의 기본값으로 시작합니다. 비용이 큰 상태는 `OnceLock`으로 한 번만 초기화할 수 있습니다. 대기용 Future를 버리면 대기에서 빠집니다. 모든 대기자가 취소에 동의하고 마지막 대기자까지 떠나면 별도 실행기에 넘긴 작업도 `is_abandoned()`로 실행 직전에 취소 여부를 확인할 수 있습니다. 이미 시작한 동기 작업을 강제로 멈추지는 않습니다. `retain`으로 분리하거나 취소한 뒤 같은 키로 시작한 실행은 이전 상태를 물려받지 않습니다.
 - `DbPath`에는 파일 이름을 포함한 정규화된 절대 경로를 전달합니다. 루트 경로 `/`나 상위 디렉터리로 이동하는 경로는 거부됩니다.
 - `ExecutorTracker::start_workers`와 `begin_attempt`가 돌려주는 `WorkerGuard`와 `AttemptGuard`는 각각 작업자와 시도의 수명이 끝날 때까지 보관합니다. 가드가 해제되면 해당 집계에서도 빠집니다.
 
