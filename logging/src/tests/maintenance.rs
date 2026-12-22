@@ -1,5 +1,6 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
+use std::num::NonZeroU64;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -20,8 +21,8 @@ fn stamp(ago: Duration) -> String {
 fn plan(dir: &Path, max_backups: u64, compress: bool) -> Plan {
     Plan {
         path: dir.join("bot.log"),
-        max_backups,
-        max_age_days: 1,
+        max_backups: NonZeroU64::new(max_backups).expect("nonzero backup limit"),
+        max_age_days: NonZeroU64::MIN,
         compress,
         clock: std::sync::Arc::new(clock as fn() -> std::time::SystemTime),
     }
@@ -167,7 +168,7 @@ fn age_limits_beyond_the_calendar_keep_every_backup_without_panicking() {
     let [recent, middle, older, stale] = seed(dir.path());
     for days in [110_000, 5_000_000, u64::from(u32::MAX) + 1, u64::MAX] {
         let unbounded = Plan {
-            max_age_days: days,
+            max_age_days: NonZeroU64::new(days).expect("nonzero age limit"),
             ..plan(dir.path(), 10, false)
         };
         assert_eq!(unbounded.cutoff().is_some(), days == 110_000, "days {days}");

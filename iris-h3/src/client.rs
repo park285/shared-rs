@@ -6,7 +6,6 @@ use std::future::Future;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -80,12 +79,6 @@ impl fmt::Debug for ClientOptions {
 }
 
 #[derive(Clone, Debug)]
-struct EndpointSlot {
-    generation: Option<u64>,
-    endpoint: quinn::Endpoint,
-}
-
-#[derive(Clone, Debug)]
 pub struct ClientEndpoint(quinn::Endpoint);
 
 impl ClientEndpoint {
@@ -99,7 +92,7 @@ impl ClientEndpoint {
 }
 
 enum Endpoints {
-    Private([Option<EndpointSlot>; 2]),
+    Private([Option<quinn::Endpoint>; 2]),
     Shared(quinn::Endpoint),
 }
 
@@ -115,8 +108,6 @@ pub struct Client {
     cached: Mutex<Option<Arc<Connection>>>,
     dialing: tokio::sync::Mutex<()>,
     endpoints: Mutex<Endpoints>,
-    endpoint_generation: AtomicU64,
-    closed_flag: AtomicBool,
     closed: watch::Sender<bool>,
 }
 
@@ -157,14 +148,12 @@ impl Client {
             cached: Mutex::default(),
             dialing: tokio::sync::Mutex::new(()),
             endpoints: Mutex::new(endpoints),
-            endpoint_generation: AtomicU64::new(0),
-            closed_flag: AtomicBool::new(false),
             closed: watch::Sender::new(false),
         }
     }
 
     fn is_closed(&self) -> bool {
-        self.closed_flag.load(Ordering::Acquire) || *self.closed.borrow()
+        *self.closed.borrow()
     }
 
     fn endpoints(&self) -> std::sync::MutexGuard<'_, Endpoints> {
@@ -173,32 +162,22 @@ impl Client {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn endpoint(&self, address: SocketAddr) -> Result<EndpointSlot, Error> {
+    fn endpoint(&self, address: SocketAddr) -> Result<quinn::Endpoint, Error> {
         let mut endpoints = self.endpoints();
         if self.is_closed() {
             return Err(closed());
         }
         let slots = match &mut *endpoints {
-            Endpoints::Shared(endpoint) => {
-                return Ok(EndpointSlot {
-                    generation: None,
-                    endpoint: endpoint.clone(),
-                });
-            }
+            Endpoints::Shared(endpoint) => return Ok(endpoint.clone()),
             Endpoints::Private(slots) => slots,
         };
         let slot = &mut slots[usize::from(address.is_ipv6())];
-        if let Some(entry) = slot {
-            return Ok(entry.clone());
+        if let Some(endpoint) = slot {
+            return Ok(endpoint.clone());
         }
         let endpoint = client_endpoint(address)?;
-        let generation = self.endpoint_generation.fetch_add(1, Ordering::Relaxed) + 1;
-        let entry = EndpointSlot {
-            generation: Some(generation),
-            endpoint,
-        };
-        *slot = Some(entry.clone());
-        Ok(entry)
+        *slot = Some(endpoint.clone());
+        Ok(endpoint)
     }
 
     async fn attempt(&self, address: SocketAddr) -> Result<Connection, Failure> {
@@ -214,10 +193,7 @@ impl Client {
             .server_name
             .as_deref()
             .unwrap_or_else(|| dial_host(&self.options.host).0);
-        let EndpointSlot {
-            generation,
-            endpoint,
-        } = self.endpoint(address).map_err(|error| {
+        let endpoint = self.endpoint(address).map_err(|error| {
             if error.kind() == Kind::Closed {
                 Failure::Final(error)
             } else {
@@ -225,29 +201,20 @@ impl Client {
             }
         })?;
         let connecting = start(&endpoint, &self.config, address, server_name).map_err(|error| {
-            if matches!(error, quinn::ConnectError::EndpointStopping)
-                && let Some(generation) = generation
-            {
-                self.clear_stopping_endpoint(address, generation);
+            if matches!(error, quinn::ConnectError::EndpointStopping) {
+                self.clear_stopping_endpoint(address);
             }
             Failure::Address(Error::wrapped(Kind::Failed, error))
         })?;
-        establish(endpoint, connecting, None)
+        establish(endpoint, connecting)
             .await
             .map_err(Failure::handshake)
     }
 
-    fn clear_stopping_endpoint(&self, address: SocketAddr, generation: u64) {
+    fn clear_stopping_endpoint(&self, address: SocketAddr) {
         let mut endpoints = self.endpoints();
-        let Endpoints::Private(slots) = &mut *endpoints else {
-            return;
-        };
-        let slot = &mut slots[usize::from(address.is_ipv6())];
-        if slot
-            .as_ref()
-            .is_some_and(|entry| entry.generation == Some(generation))
-        {
-            *slot = None;
+        if let Endpoints::Private(slots) = &mut *endpoints {
+            slots[usize::from(address.is_ipv6())] = None;
         }
     }
 
@@ -340,16 +307,14 @@ impl Client {
     }
 
     fn begin_close(&self) -> [Option<quinn::Endpoint>; 2] {
-        self.closed_flag.store(true, Ordering::Release);
         self.closed.send_replace(true);
         let connection = self.cache().take();
         if let Some(connection) = connection {
             connection.close();
         }
-        let Endpoints::Private(slots) = std::mem::take(&mut *self.endpoints()) else {
+        let Endpoints::Private(endpoints) = std::mem::take(&mut *self.endpoints()) else {
             return [None, None];
         };
-        let endpoints = slots.map(|slot| slot.map(|entry| entry.endpoint));
         for endpoint in endpoints.iter().flatten() {
             endpoint.close(0_u32.into(), b"");
         }

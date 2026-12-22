@@ -599,15 +599,12 @@ name = "iris-shared-kakaoformat"
 version = "0.2.1"
 dependencies = [
  "pulldown-cmark",
- "serde",
- "serde_json",
 ]
 
 [[package]]
 name = "iris-shared-logging"
 version = "0.2.3"
 dependencies = [
- "aws-lc-rs",
  "bytes",
  "flate2",
  "iris-shared-jsonv",
@@ -616,7 +613,6 @@ dependencies = [
  "regex",
  "rustix",
  "ryu",
- "serde",
  "serde_json",
  "shuttle",
  "tempfile",

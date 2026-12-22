@@ -6,13 +6,14 @@ use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use envutil::Env;
 use iris_h3::ClientEndpoint;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::task::{JoinHandle, JoinSet};
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use crate::probe::SETTINGS_ENV;
 use crate::{CLI_TIMEOUT, CliCommand, CliError, TargetUrl, execute};
@@ -21,6 +22,7 @@ const SOCKET: &str = "\0iris-healthprobe-v1";
 const MAX_CHECKS: usize = 4;
 const MAX_MESSAGE: usize = 1024;
 const SUCCESS: &[u8] = b"ok";
+const ACCEPT_RETRY: Duration = Duration::from_secs(1);
 
 #[must_use]
 #[derive(Debug)]
@@ -41,11 +43,7 @@ impl ContainerProbe {
         let listener = UnixListener::bind(socket)?;
         let endpoint = ClientEndpoint::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
         let uid = fs::metadata("/proc/self")?.uid();
-        let task = tokio::spawn(async move {
-            if let Err(error) = serve(listener, Arc::new(plan), uid, endpoint).await {
-                eprintln!("container healthcheck listener stopped: {error}");
-            }
-        });
+        let task = tokio::spawn(serve(listener, Arc::new(plan), uid, endpoint));
         Ok(Self { task })
     }
 }
@@ -117,12 +115,19 @@ impl Plan {
     }
 }
 
-async fn serve(
-    listener: UnixListener,
-    plan: Arc<Plan>,
-    uid: u32,
-    endpoint: ClientEndpoint,
-) -> io::Result<()> {
+async fn accept(listener: &UnixListener) -> UnixStream {
+    loop {
+        match listener.accept().await {
+            Ok((stream, _)) => return stream,
+            Err(error) => {
+                eprintln!("container healthcheck accept failed: {error}");
+                sleep(ACCEPT_RETRY).await;
+            }
+        }
+    }
+}
+
+async fn serve(listener: UnixListener, plan: Arc<Plan>, uid: u32, endpoint: ClientEndpoint) {
     let mut checks = JoinSet::new();
     loop {
         tokio::select! {
@@ -132,8 +137,7 @@ async fn serve(
                     eprintln!("container healthcheck task failed: {error}");
                 }
             }
-            accepted = listener.accept() => {
-                let (stream, _) = accepted?;
+            stream = accept(&listener) => {
                 if checks.len() >= MAX_CHECKS || !stream.peer_cred().is_ok_and(|peer| {
                     peer.uid() == uid && peer.pid().is_some_and(|pid| pid > 0)
                 }) {

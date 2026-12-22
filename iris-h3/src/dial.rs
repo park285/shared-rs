@@ -94,7 +94,7 @@ pub async fn connect(
         let endpoint = client_endpoint(address).map_err(Failure::Address)?;
         let connecting = start(&endpoint, config, address, server_name)
             .map_err(|error| Failure::Address(Error::wrapped(Kind::Failed, error)))?;
-        establish(endpoint, connecting, None)
+        establish(endpoint, connecting)
             .await
             .map_err(Failure::handshake)
     };

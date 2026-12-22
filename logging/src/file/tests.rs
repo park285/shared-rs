@@ -1,6 +1,8 @@
 #[cfg(not(shuttle))]
 use std::fs;
 #[cfg(not(shuttle))]
+use std::path::Path;
+#[cfg(not(shuttle))]
 use std::sync::Arc;
 #[cfg(not(shuttle))]
 use std::sync::atomic::Ordering;
@@ -28,10 +30,20 @@ const fn clock() -> SystemTime {
 }
 
 #[cfg(not(shuttle))]
+fn make_fifo(path: &Path) {
+    let made = std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .expect("mkfifo");
+    assert!(made.success());
+}
+
+#[cfg(not(shuttle))]
 #[test]
 fn lines_sent_while_closing_are_counted_as_dropped_without_blocking() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("bot.log");
+    make_fifo(&path);
     let counters = Arc::new(Counters::default());
     let queue = Arc::new(
         FileQueue::start(FileLane::new(Settings {
@@ -43,7 +55,6 @@ fn lines_sent_while_closing_are_counted_as_dropped_without_blocking() {
         }))
         .expect("file writer"),
     );
-    let stalled = lock(&queue.lane.active);
     for index in 0..64 {
         queue.send(Bytes::from(format!("queued {index}\n")));
     }
@@ -58,8 +69,9 @@ fn lines_sent_while_closing_are_counted_as_dropped_without_blocking() {
     queue.send(Bytes::from_static(b"late\n"));
     assert!(started.elapsed() < Duration::from_millis(100));
     assert_eq!(counters.file_dropped.load(Ordering::Relaxed), 1);
-    drop(stalled);
+    let reader = fs::File::open(&path).expect("unblock the stalled open");
     closing.join().expect("close");
+    drop(reader);
     queue.send(Bytes::from_static(b"after-close\n"));
     assert_eq!(counters.file_dropped.load(Ordering::Relaxed), 2);
     let written = fs::read_to_string(&path).expect("log file");
@@ -73,11 +85,7 @@ fn lines_sent_while_closing_are_counted_as_dropped_without_blocking() {
 fn close_waits_at_most_close_timeout_for_a_stalled_writer() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("bot.log");
-    let made = std::process::Command::new("mkfifo")
-        .arg(&path)
-        .status()
-        .expect("mkfifo");
-    assert!(made.success());
+    make_fifo(&path);
     let counters = Arc::new(Counters::default());
     let queue = FileQueue::start(FileLane::new(Settings {
         path: path.clone(),
@@ -129,11 +137,7 @@ fn drop_closes_file_queue_without_explicit_close() {
 fn abandon_stops_worker_loop_without_double_counting() {
     let dir = tempfile::tempdir().expect("tempdir");
     let fifo = dir.path().join("abandoned.log");
-    let made = std::process::Command::new("mkfifo")
-        .arg(&fifo)
-        .status()
-        .expect("mkfifo");
-    assert!(made.success());
+    make_fifo(&fifo);
     let counters = Arc::new(Counters::default());
     let stalled = FileQueue::start(FileLane::new(Settings {
         path: fifo.clone(),

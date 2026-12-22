@@ -103,10 +103,8 @@ fn prune(plan: &Plan, archive: &Path, suffix: &str) -> io::Result<()> {
         );
     }
     files.sort_by_key(|(_, at)| Reverse(*at));
-    let limit = usize::try_from(plan.max_backups).unwrap_or(usize::MAX);
-    if limit > 0 {
-        remove.extend(files.iter().skip(limit).map(|(name, _)| name.clone()));
-    }
+    let limit = usize::try_from(plan.max_backups.get()).unwrap_or(usize::MAX);
+    remove.extend(files.iter().skip(limit).map(|(name, _)| name.clone()));
     remove.sort();
     remove.dedup();
     for name in remove {

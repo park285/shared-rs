@@ -127,15 +127,11 @@ fn scalar_worker_value(family: Family, entry: &WorkerObservation<'_>) -> Option<
     match family {
         Family::Enabled => Some(MetricValue::Flag(exec.enabled)),
         Family::ConfiguredWorkers => Some(MetricValue::Count(exec.configured_workers as u64)),
-        Family::RunningWorkers => {
-            running_tuple(entry).map(|(running, _, _)| MetricValue::Count(running))
-        }
-        Family::InFlight => {
-            running_tuple(entry).map(|(_, in_flight, _)| MetricValue::Count(in_flight))
-        }
-        Family::OldestInFlightAge => {
-            running_tuple(entry).map(|(_, _, oldest)| MetricValue::Seconds { millis: oldest })
-        }
+        Family::RunningWorkers => exec.running_workers.map(MetricValue::Count),
+        Family::InFlight => exec.in_flight.map(MetricValue::Count),
+        Family::OldestInFlightAge => exec
+            .oldest_in_flight_age_ms
+            .map(|millis| MetricValue::Seconds { millis }),
         Family::AttemptTimeout => entry
             .worker
             .executor
@@ -156,32 +152,16 @@ fn scalar_worker_value(family: Family, entry: &WorkerObservation<'_>) -> Option<
         }
         Family::QueueBounded => Some(MetricValue::Flag(queue.bounded)),
         Family::QueueCapacity => queue.capacity.map(|cap| MetricValue::Count(cap as u64)),
-        Family::QueueDepth => queue
-            .depth
-            .zip(queue.oldest_queued_age_ms)
-            .map(|(depth, _)| MetricValue::Count(depth)),
+        Family::QueueDepth => queue.depth.map(MetricValue::Count),
         Family::OldestQueuedAge => queue
-            .depth
-            .zip(queue.oldest_queued_age_ms)
-            .map(|(_, age)| MetricValue::Seconds { millis: age }),
+            .oldest_queued_age_ms
+            .map(|millis| MetricValue::Seconds { millis }),
         Family::QueueSnapshotSuccess => Some(MetricValue::Flag(
             queue.snapshot_status == QueueSnapshotStatus::Current,
         )),
         Family::QueueSnapshotLastSuccess => queue
             .last_success_at_epoch_ms
             .map(|millis| MetricValue::Timestamp { millis }),
-        _ => None,
-    }
-}
-
-const fn running_tuple(entry: &WorkerObservation<'_>) -> Option<(u64, u64, u64)> {
-    let exec = &entry.diagnostics.executor;
-    match (
-        exec.running_workers,
-        exec.in_flight,
-        exec.oldest_in_flight_age_ms,
-    ) {
-        (Some(running), Some(in_flight), Some(oldest)) => Some((running, in_flight, oldest)),
         _ => None,
     }
 }

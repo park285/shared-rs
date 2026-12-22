@@ -36,15 +36,19 @@ struct FileLedger {
 
 #[derive(Debug)]
 pub struct FileQueue {
-    lane: Arc<FileLane>,
+    counters: Arc<Counters>,
     ledger: Arc<Mutex<FileLedger>>,
     writer: Mutex<Option<JoinHandle<()>>>,
     stopped: Stopped,
+    #[cfg(all(test, not(shuttle)))]
+    path: PathBuf,
 }
 
 impl FileQueue {
-    pub fn start(lane: FileLane) -> io::Result<Self> {
-        let lane = Arc::new(lane);
+    pub fn start(mut lane: FileLane) -> io::Result<Self> {
+        let counters = Arc::clone(&lane.counters);
+        #[cfg(all(test, not(shuttle)))]
+        let path = lane.path.clone();
         let (sender, receiver) = mpsc::sync_channel::<Bytes>(FILE_QUEUE_DEPTH);
         let (stopped, waiter) = mpsc::sync_channel(1);
         let ledger = Arc::new(Mutex::new(FileLedger {
@@ -52,22 +56,23 @@ impl FileQueue {
             unsettled: 0,
             abandoned: false,
         }));
-        let owned_lane = Arc::clone(&lane);
         let owned_ledger = Arc::clone(&ledger);
         let writer = thread::Builder::new()
             .name("log-file".to_owned())
-            .spawn(move || run_writer(&owned_lane, &owned_ledger, &receiver, &stopped))?;
+            .spawn(move || run_writer(&mut lane, &owned_ledger, &receiver, &stopped))?;
         Ok(Self {
-            lane,
+            counters,
             ledger,
             writer: Mutex::new(Some(writer)),
             stopped: Stopped::from_receiver(waiter),
+            #[cfg(all(test, not(shuttle)))]
+            path,
         })
     }
 
     #[cfg(all(test, not(shuttle)))]
     pub fn path(&self) -> &Path {
-        self.lane.path()
+        &self.path
     }
 
     pub fn send(&self, line: Bytes) {
@@ -83,10 +88,7 @@ impl FileQueue {
         };
         drop(ledger);
         if !accepted {
-            self.lane
-                .counters
-                .file_dropped
-                .fetch_add(1, Ordering::Relaxed);
+            self.counters.file_dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -111,8 +113,7 @@ impl FileQueue {
         let dropped = std::mem::take(&mut ledger.unsettled);
         drop(ledger);
         if dropped > 0 {
-            self.lane
-                .counters
+            self.counters
                 .file_dropped
                 .fetch_add(dropped, Ordering::Relaxed);
         }
@@ -120,7 +121,7 @@ impl FileQueue {
 }
 
 fn run_writer(
-    lane: &FileLane,
+    lane: &mut FileLane,
     ledger: &Mutex<FileLedger>,
     receiver: &mpsc::Receiver<Bytes>,
     stopped: &SyncSender<()>,
@@ -133,7 +134,7 @@ fn run_writer(
     stopped.try_send(()).ok();
 }
 
-fn write_and_settle(lane: &FileLane, ledger: &Mutex<FileLedger>, bytes: &[u8]) -> bool {
+fn write_and_settle(lane: &mut FileLane, ledger: &Mutex<FileLedger>, bytes: &[u8]) -> bool {
     if lock(ledger).abandoned {
         return false;
     }
@@ -157,16 +158,11 @@ pub struct FileLane {
     path: PathBuf,
     names: Names,
     max_bytes: u64,
-    active: Mutex<Active>,
+    file: Option<File>,
+    size: u64,
     trigger: Arc<Trigger>,
     counters: Arc<Counters>,
     clock: Arc<dyn Clock>,
-}
-
-#[derive(Debug, Default)]
-struct Active {
-    file: Option<File>,
-    size: u64,
 }
 
 #[derive(Debug)]
@@ -184,22 +180,16 @@ impl FileLane {
             names: Names::of(&base_name(&settings.path)),
             path: settings.path,
             max_bytes: settings.max_bytes,
-            active: Mutex::new(Active::default()),
+            file: None,
+            size: 0,
             trigger: settings.trigger,
             counters: settings.counters,
             clock: settings.clock,
         }
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    pub fn write(&self, line: &[u8]) {
-        let mut active = lock(&self.active);
-        let outcome = self.write_locked(&mut active, line);
-        drop(active);
-        match outcome {
+    pub fn write(&mut self, line: &[u8]) {
+        match self.append(line) {
             Ok(false) => {}
             Ok(true) => self.trigger.fire(),
             Err(_) => {
@@ -210,7 +200,7 @@ impl FileLane {
         }
     }
 
-    fn write_locked(&self, active: &mut Active, line: &[u8]) -> io::Result<bool> {
+    fn append(&mut self, line: &[u8]) -> io::Result<bool> {
         let length = line.len() as u64;
         if length > self.max_bytes {
             return Err(io::Error::other(format!(
@@ -218,53 +208,53 @@ impl FileLane {
                 self.max_bytes
             )));
         }
-        let mut maintain = if active.file.is_none() {
-            self.open_existing_or_new(active, length)?;
+        let mut maintain = if self.file.is_none() {
+            self.open_existing_or_new(length)?;
             true
         } else {
             false
         };
-        if active.size.saturating_add(length) > self.max_bytes {
-            active.size = current_size(active)?;
-            if active.size.saturating_add(length) > self.max_bytes {
-                self.rotate(active)?;
+        if self.size.saturating_add(length) > self.max_bytes {
+            self.size = self.current_size()?;
+            if self.size.saturating_add(length) > self.max_bytes {
+                self.rotate()?;
                 maintain = true;
             }
         }
-        let file = active
+        let file = self
             .file
             .as_mut()
             .ok_or_else(|| io::Error::other("log file is not open"))?;
         file.write_all(line)?;
-        active.size += length;
+        self.size += length;
         Ok(maintain)
     }
 
-    fn open_existing_or_new(&self, active: &mut Active, length: u64) -> io::Result<()> {
+    fn open_existing_or_new(&mut self, length: u64) -> io::Result<()> {
         let observed = match fs::symlink_metadata(&self.path) {
             Ok(observed) => observed,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return self.open_new(active),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return self.open_new(),
             Err(error) => return Err(error),
         };
         if observed.len().saturating_add(length) > self.max_bytes {
-            return self.rotate(active);
+            return self.rotate();
         }
         match open_append(&self.path, &observed) {
             Ok(file) => {
-                active.file = Some(file);
-                active.size = observed.len();
+                self.file = Some(file);
+                self.size = observed.len();
                 Ok(())
             }
-            Err(_) => self.open_new(active),
+            Err(_) => self.open_new(),
         }
     }
 
-    fn rotate(&self, active: &mut Active) -> io::Result<()> {
-        active.file = None;
-        self.open_new(active)
+    fn rotate(&mut self) -> io::Result<()> {
+        self.file = None;
+        self.open_new()
     }
 
-    fn open_new(&self, active: &mut Active) -> io::Result<()> {
+    fn open_new(&mut self) -> io::Result<()> {
         match fs::symlink_metadata(&self.path) {
             Ok(_) => fs::rename(&self.path, self.free_backup()?)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -277,9 +267,15 @@ impl FileLane {
             }
             created => created?,
         };
-        active.file = Some(file);
-        active.size = 0;
+        self.file = Some(file);
+        self.size = 0;
         Ok(())
+    }
+
+    fn current_size(&self) -> io::Result<u64> {
+        self.file
+            .as_ref()
+            .map_or(Ok(0), |file| file.metadata().map(|meta| meta.len()))
     }
 
     fn free_backup(&self) -> io::Result<PathBuf> {
@@ -318,13 +314,6 @@ fn taken(dir: &Path, name: &str) -> bool {
     ]
     .iter()
     .any(|path| fs::symlink_metadata(path).is_ok())
-}
-
-fn current_size(active: &Active) -> io::Result<u64> {
-    active
-        .file
-        .as_ref()
-        .map_or(Ok(0), |file| file.metadata().map(|meta| meta.len()))
 }
 
 fn open_append(path: &Path, observed: &fs::Metadata) -> io::Result<File> {

@@ -230,3 +230,38 @@ async fn each_trigger_checks_both_ports_and_reloads_trust_without_returning_bodi
     stop(first).await;
     stop(second).await;
 }
+
+const ACCEPT_ERROR_CHILD: &str = "HEALTHPROBE_ACCEPT_ERROR_CHILD";
+
+#[tokio::test]
+async fn an_accept_error_does_not_end_the_listener() {
+    if std::env::var_os(ACCEPT_ERROR_CHILD).is_none() {
+        let script = concat!(
+            "ulimit -n 64 && exec \"$0\" --exact ",
+            "container::tests::an_accept_error_does_not_end_the_listener"
+        );
+        let status = std::process::Command::new("sh")
+            .args(["-c", script])
+            .arg(std::env::current_exe().expect("test binary"))
+            .env(ACCEPT_ERROR_CHILD, "1")
+            .status()
+            .expect("child");
+        assert!(status.success());
+        return;
+    }
+    let name = socket();
+    let plan = Plan::new(&Env::default(), &["https://127.0.0.1:30001/ready"]).expect("plan");
+    let _guard = ContainerProbe::bind(&name, plan).expect("bind");
+    let mut files = Vec::new();
+    while let Ok(file) = fs::File::open("/dev/null") {
+        files.push(file);
+    }
+    files.pop();
+    let client = UnixStream::connect(&name).await.expect("last descriptor");
+    sleep(Duration::from_millis(100)).await;
+    drop((files, client));
+    let error = exchange(&name, pid(), b"wrong")
+        .await
+        .expect_err("mismatch");
+    assert!(error.to_string().contains("target mismatch"), "{error}");
+}

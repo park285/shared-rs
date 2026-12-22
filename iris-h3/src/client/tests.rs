@@ -230,7 +230,6 @@ async fn a_stopped_endpoint_is_replaced_on_the_next_dial() {
     client
         .endpoint(address)
         .expect("endpoint")
-        .endpoint
         .close(0_u32.into(), b"");
     let first = outcome(&client, address).await;
     let second = outcome(&client, address).await;
@@ -572,7 +571,7 @@ async fn dropping_a_client_closes_its_connection_and_endpoints() {
     let response = client.send(request(address)).await.expect("response");
     assert_eq!(read_all(response.body).await, b"");
     let closed = client.closed.subscribe();
-    let cached_endpoint = client.endpoint(address).expect("endpoint").endpoint;
+    let cached_endpoint = client.endpoint(address).expect("endpoint");
     let config = client.config.clone();
     drop(client);
     assert!(*closed.borrow());
@@ -690,7 +689,6 @@ fn close_racing_with_post_dial_cache_store_closes_the_fresh_connection() {
         .recv_timeout(Duration::from_secs(2))
         .expect("server accepts");
     std::thread::sleep(Duration::from_millis(50));
-    client.closed_flag.store(true, Ordering::Release);
     client.closed.send_replace(true);
     drop(hold);
     let dialed = connecting.join().expect("connect thread");

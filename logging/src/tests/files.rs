@@ -54,7 +54,7 @@ fn line(byte: u8, length: usize) -> Vec<u8> {
 #[test]
 fn external_truncate_keeps_appending_at_the_new_end_without_rotating() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let (lane, counters, path) = lane(dir.path(), 1000);
+    let (mut lane, counters, path) = lane(dir.path(), 1000);
     lane.write(&line(b'a', 900));
     OpenOptions::new()
         .write(true)
@@ -80,7 +80,7 @@ fn a_removed_log_dir_is_recreated_on_the_next_rotation() {
     let root = tempfile::tempdir().expect("tempdir");
     let logs = root.path().join("logs");
     perm::ensure_dir(&logs).expect("log dir");
-    let (lane, counters, path) = lane(&logs, 100);
+    let (mut lane, counters, path) = lane(&logs, 100);
     lane.write(&line(b'a', 80));
     fs::remove_dir_all(&logs).expect("remove");
     lane.write(&line(b'b', 80));
@@ -94,7 +94,7 @@ fn a_removed_log_dir_is_recreated_on_the_next_rotation() {
 #[test]
 fn same_millisecond_rotations_get_distinct_backup_names() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let (lane, _, path) = lane(dir.path(), 100);
+    let (mut lane, _, path) = lane(dir.path(), 100);
     for byte in *b"abc" {
         lane.write(&line(byte, 80));
     }
@@ -116,7 +116,7 @@ fn same_millisecond_rotations_get_distinct_backup_names() {
 #[test]
 fn lines_larger_than_the_file_limit_fail_and_are_counted() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let (lane, counters, path) = lane(dir.path(), 100);
+    let (mut lane, counters, path) = lane(dir.path(), 100);
     lane.write(&line(b'x', 150));
     assert_eq!(counters.file_write_failed.load(Ordering::Relaxed), 1);
     assert_eq!(fs::metadata(path).expect("meta").len(), 0);
@@ -126,7 +126,7 @@ fn lines_larger_than_the_file_limit_fail_and_are_counted() {
 fn an_existing_file_rotates_only_when_exceeding_max_bytes() {
     let dir = tempfile::tempdir().expect("tempdir");
     fs::write(dir.path().join("bot.log"), line(b'o', 95)).expect("seed");
-    let (lane, _, path) = lane(dir.path(), 100);
+    let (mut lane, _, path) = lane(dir.path(), 100);
     lane.write(&line(b'n', 5));
     let mut expected = line(b'o', 95);
     expected.extend_from_slice(&line(b'n', 5));
@@ -254,7 +254,7 @@ fn a_write_that_cannot_open_the_file_is_counted_and_the_next_write_recovers() {
     let dir = tempfile::tempdir().expect("tempdir");
     let logs = dir.path().join("logs");
     fs::create_dir(&logs).expect("logs");
-    let (lane, counters, path) = lane(&logs, 1 << 20);
+    let (mut lane, counters, path) = lane(&logs, 1 << 20);
     fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).expect("read-only file");
     fs::set_permissions(&logs, fs::Permissions::from_mode(0o500)).expect("read-only dir");
     lane.write(&line(b'a', 10));
