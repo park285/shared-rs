@@ -48,6 +48,53 @@ fn escapes_preserve_utf8_and_reset_the_prefix_only_at_line_breaks() {
 }
 
 #[test]
+fn escapes_resume_after_ordinary_runs() {
+    for length in [7, 8, 9, 15, 16, 17, 1000] {
+        for run in ["x".repeat(length), "한".repeat(length)] {
+            for (rest, expected) in [
+                ("*", "\\*"),
+                ("< x", "< x"),
+                ("<x", "\\<x"),
+                ("<", "<"),
+                ("1. - > x", "1. - > x"),
+                ("\n- x", "\n\\- x"),
+                ("\n1. x", "\n1\\. x"),
+                ("\n1.x", "\n1.x"),
+            ] {
+                assert_eq!(
+                    escape_markdown(&format!("{run}{rest}")),
+                    format!("{run}{expected}"),
+                    "{length} {rest:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn escapes_list_markers_after_long_digit_runs() {
+    for length in [7, 8, 9, 15, 16, 17] {
+        let digits = "7".repeat(length);
+        for (rest, expected) in [
+            (". x", "\\. x"),
+            (".\tx", "\\.\tx"),
+            (".", "\\."),
+            (") x", "\\) x"),
+            (")\tx", "\\)\tx"),
+            (")", "\\)"),
+            (".7 x", ".7 x"),
+            (" 7. x", " 7. x"),
+        ] {
+            assert_eq!(
+                escape_markdown(&format!("{digits}{rest}")),
+                format!("{digits}{expected}"),
+                "{length} {rest:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn escaped_pipes_stay_inside_table_cells() {
     let input = format!(
         "| expression | description |\n| --- | --- |\n| {} | preserved |",
