@@ -155,10 +155,16 @@ fn observation_series_follow_availability() {
     assert_eq!(
         [
             workers_in(family(&families, "queue_depth")),
-            workers_in(family(&families, "running_workers"))
+            workers_in(family(&families, "oldest_queued_age_seconds")),
+            workers_in(family(&families, "running_workers")),
+            workers_in(family(&families, "in_flight")),
+            workers_in(family(&families, "oldest_in_flight_age_seconds"))
         ],
         [
             ["command", "compaction", "draw", "summary"],
+            ["command", "compaction", "draw", "summary"],
+            ["command", "compaction", "summary", "webhook_inbox"],
+            ["command", "compaction", "summary", "webhook_inbox"],
             ["command", "compaction", "summary", "webhook_inbox"],
         ]
     );

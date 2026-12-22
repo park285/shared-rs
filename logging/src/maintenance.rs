@@ -2,6 +2,7 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
+use std::num::NonZeroU64;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -43,8 +44,8 @@ impl Trigger {
 #[derive(Clone)]
 pub struct Plan {
     pub path: PathBuf,
-    pub max_backups: u64,
-    pub max_age_days: u64,
+    pub max_backups: NonZeroU64,
+    pub max_age_days: NonZeroU64,
     pub compress: bool,
     pub clock: Arc<dyn Clock>,
 }
@@ -110,10 +111,7 @@ impl Plan {
     }
 
     pub fn cutoff(&self) -> Option<Timestamp> {
-        if self.max_age_days == 0 {
-            return None;
-        }
-        let age = DAY.checked_mul(u32::try_from(self.max_age_days).ok()?)?;
+        let age = DAY.checked_mul(u32::try_from(self.max_age_days.get()).ok()?)?;
         let at = self.clock.now().checked_sub(age)?;
         Timestamp::try_from(at).ok()
     }
@@ -145,8 +143,8 @@ impl Plan {
     }
 
     fn over_limit(&self, files: &mut Vec<Backup>) -> Vec<Backup> {
-        let limit = usize::try_from(self.max_backups).unwrap_or(usize::MAX);
-        if limit == 0 || limit >= files.len() {
+        let limit = usize::try_from(self.max_backups.get()).unwrap_or(usize::MAX);
+        if limit >= files.len() {
             return Vec::new();
         }
         let mut preserved = HashSet::new();

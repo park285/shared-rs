@@ -210,19 +210,14 @@ pub fn start(
 pub async fn establish(
     endpoint: quinn::Endpoint,
     connecting: quinn::Connecting,
-    deadline: Option<Instant>,
 ) -> Result<Connection, Error> {
-    let (quic, mut driver, sender) = within(deadline, async {
-        let quic = connecting.await.map_err(|error| connection_error(&error))?;
-        negotiated_h3(&quic)?;
-        let (driver, sender) = h3::client::builder()
-            .max_field_section_size(MAX_RESPONSE_FIELD_SECTION_SIZE)
-            .build(h3_quinn::Connection::new(quic.clone()))
-            .await
-            .map_err(failed)?;
-        Ok((quic, driver, sender))
-    })
-    .await?;
+    let quic = connecting.await.map_err(|error| connection_error(&error))?;
+    negotiated_h3(&quic)?;
+    let (mut driver, sender) = h3::client::builder()
+        .max_field_section_size(MAX_RESPONSE_FIELD_SECTION_SIZE)
+        .build(h3_quinn::Connection::new(quic.clone()))
+        .await
+        .map_err(failed)?;
     let ended = Arc::new(AtomicBool::new(false));
     let task = tokio::spawn({
         let ended = Arc::clone(&ended);

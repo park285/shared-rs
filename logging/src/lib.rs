@@ -17,6 +17,7 @@ mod zone;
 
 use std::env;
 use std::io::{self, Write};
+use std::num::NonZeroU64;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -265,17 +266,16 @@ impl Builder {
 #[derive(Clone, Copy)]
 struct Limits {
     bytes: u64,
-    backups: u64,
-    age_days: u64,
+    backups: NonZeroU64,
+    age_days: NonZeroU64,
 }
 
 impl Limits {
     fn of(config: &Config) -> Result<Self, Error> {
-        let positive = |value: u64| Some(value).filter(|value| *value > 0);
-        let limits = positive(config.max_size_mb)
-            .and_then(|size| size.checked_mul(MEGABYTE))
-            .zip(positive(config.max_backups))
-            .zip(positive(config.max_age_days));
+        let limits = NonZeroU64::new(config.max_size_mb)
+            .and_then(|size| size.get().checked_mul(MEGABYTE))
+            .zip(NonZeroU64::new(config.max_backups))
+            .zip(NonZeroU64::new(config.max_age_days));
         limits
             .map(|((bytes, backups), age_days)| Self {
                 bytes,
