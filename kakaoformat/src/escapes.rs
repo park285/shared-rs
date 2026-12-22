@@ -1,8 +1,14 @@
+#[cfg(test)]
+mod tests;
+
 pub fn escape_markdown(input: &str) -> String {
     let mut output = String::with_capacity(input.len() + input.len() / 4);
     let mut prefix = Prefix::Indent;
     let mut copied = 0;
     for (index, byte) in input.bytes().enumerate() {
+        if !TEXT_STOPS[usize::from(byte)] && matches!(prefix, Prefix::Text) {
+            continue;
+        }
         if prefix.needs_escape(byte, input.as_bytes().get(index + 1).copied()) {
             output.push_str(&input[copied..index]);
             output.push('\\');
@@ -13,6 +19,19 @@ pub fn escape_markdown(input: &str) -> String {
     output.push_str(&input[copied..]);
     output
 }
+
+static TEXT_STOPS: [bool; 256] = {
+    let mut stops = [false; 256];
+    let mut byte = u8::MIN;
+    loop {
+        stops[byte as usize] = Prefix::Text.needs_escape(byte, Some(b'x'))
+            || !matches!(Prefix::Text.advance(byte), Prefix::Text);
+        if byte == u8::MAX {
+            break stops;
+        }
+        byte += 1;
+    }
+};
 
 #[derive(Clone, Copy)]
 enum Prefix {
