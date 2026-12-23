@@ -68,7 +68,7 @@ async fn open_applies_durable_settings() {
 }
 
 fn runs_kept_by_cached_statements(connection: &Connection) -> rusqlite::Result<Vec<i32>> {
-    let statements: Vec<String> = (0..32).map(|value| format!("SELECT {value}")).collect();
+    let statements: Vec<String> = (0..256).map(|value| format!("SELECT {value}")).collect();
     for sql in &statements {
         connection
             .prepare_cached(sql)?
@@ -97,7 +97,7 @@ async fn writer_and_readers_reuse_more_than_sixteen_cached_statements() {
         .read(|connection| Ok::<_, Error>(runs_kept_by_cached_statements(connection)?))
         .await
         .expect("reader statements");
-    assert_eq!((writer, reader), (vec![1; 32], vec![1; 32]));
+    assert_eq!((writer, reader), (vec![1; 256], vec![1; 256]));
     db.close().await.expect("close");
 }
 
