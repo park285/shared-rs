@@ -47,7 +47,7 @@ fn run_with(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         {
             return container::request(operands).await.map(|()| None);
         }
-        execute(args, env, None).await
+        execute(args, env, None, Instant::now() + CLI_TIMEOUT).await
     });
     runtime.shutdown_background();
     cli::report(outcome, out, err)
@@ -57,13 +57,13 @@ async fn execute(
     args: &[String],
     env: &Env,
     endpoint: Option<&ClientEndpoint>,
+    deadline: Instant,
 ) -> Result<Option<Bytes>, CliError> {
     let settings = Arc::new(
         Settings::from_env(env)
             .map_err(|error| CliError::Failed(render(&error)))?
             .with_endpoint(endpoint),
     );
-    let deadline = Instant::now() + CLI_TIMEOUT;
     let opened = Arc::clone(&settings);
     let fetch = move |target: String, key: Option<HeaderValue>| {
         let settings = Arc::clone(&settings);

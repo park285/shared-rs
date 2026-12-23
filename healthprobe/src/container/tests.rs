@@ -231,6 +231,31 @@ async fn each_trigger_checks_both_ports_and_reloads_trust_without_returning_bodi
     stop(second).await;
 }
 
+#[tokio::test]
+async fn a_target_that_never_answers_is_named_within_the_client_deadline() {
+    let server = serve_h3(SERVER_NAME, |_| std::future::pending());
+    let target = format!("https://{}/health", server.address);
+    let env = Env::from_pairs([
+        (
+            "HEALTHCHECK_CA_CERT_FILE",
+            server.certificate.to_str().expect("path"),
+        ),
+        ("HEALTHCHECK_SERVER_NAME", SERVER_NAME),
+    ]);
+    let name = socket();
+    let plan = Plan::new(&env, &[&target]).expect("plan");
+    let _guard = ContainerProbe::bind(&name, plan).expect("bind");
+    let error = timeout(CLI_TIMEOUT, exchange(&name, pid(), target.as_bytes()))
+        .await
+        .expect("reply before the client deadline")
+        .expect_err("hung target")
+        .to_string();
+    assert!(
+        error.contains(&target) && error.contains("deadline exceeded"),
+        "{error}"
+    );
+}
+
 const ACCEPT_ERROR_CHILD: &str = "HEALTHPROBE_ACCEPT_ERROR_CHILD";
 
 #[tokio::test]

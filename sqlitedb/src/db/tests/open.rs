@@ -2,7 +2,7 @@ use std::fs::{self, DirBuilder, Permissions};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::time::Duration;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, StatementStatus};
 use tempfile::TempDir;
 
 use super::{db_path, exec, open, options, query};
@@ -64,6 +64,40 @@ async fn open_applies_durable_settings() {
     );
     assert_eq!(reader, (vec![1, 1, 2], true));
     assert_ne!(format!("{db:?}"), "");
+    db.close().await.expect("close");
+}
+
+fn runs_kept_by_cached_statements(connection: &Connection) -> rusqlite::Result<Vec<i32>> {
+    let statements: Vec<String> = (0..32).map(|value| format!("SELECT {value}")).collect();
+    for sql in &statements {
+        connection
+            .prepare_cached(sql)?
+            .query_row([], |row| row.get::<_, i64>(0))?;
+    }
+    statements
+        .iter()
+        .map(|sql| {
+            let statement = connection.prepare_cached(sql)?;
+            Ok(statement.get_status(StatementStatus::Run))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn writer_and_readers_reuse_more_than_sixteen_cached_statements() {
+    let dir = TempDir::new().expect("dir");
+    let db = open(&db_path(&dir), &options()).await;
+    let writer = db
+        .write(WriteOptions::default(), |transaction| {
+            runs_kept_by_cached_statements(transaction)
+        })
+        .await
+        .expect("writer statements");
+    let reader = db
+        .read(|connection| Ok::<_, Error>(runs_kept_by_cached_statements(connection)?))
+        .await
+        .expect("reader statements");
+    assert_eq!((writer, reader), (vec![1; 32], vec![1; 32]));
     db.close().await.expect("close");
 }
 
