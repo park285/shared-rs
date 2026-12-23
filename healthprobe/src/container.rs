@@ -13,7 +13,7 @@ use iris_h3::ClientEndpoint;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::task::{JoinHandle, JoinSet};
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
 use crate::probe::SETTINGS_ENV;
 use crate::{CLI_TIMEOUT, CliCommand, CliError, TargetUrl, execute};
@@ -23,6 +23,8 @@ const MAX_CHECKS: usize = 4;
 const MAX_MESSAGE: usize = 1024;
 const SUCCESS: &[u8] = b"ok";
 const ACCEPT_RETRY: Duration = Duration::from_secs(1);
+const CHECK_BUDGET: Duration = Duration::from_millis(3750);
+const _: () = assert!(CHECK_BUDGET.as_millis() < CLI_TIMEOUT.as_millis());
 
 #[must_use]
 #[derive(Debug)]
@@ -97,13 +99,18 @@ impl Plan {
         Ok(Self { args, request, env })
     }
 
-    async fn check(&self, mut stream: UnixStream, endpoint: &ClientEndpoint) -> io::Result<()> {
+    async fn check(
+        &self,
+        mut stream: UnixStream,
+        endpoint: &ClientEndpoint,
+        deadline: Instant,
+    ) -> io::Result<()> {
         if read_message(&mut stream).await? != self.request {
             return stream
                 .write_all(b"container healthcheck target mismatch")
                 .await;
         }
-        match execute(&self.args, &self.env, Some(endpoint)).await {
+        match execute(&self.args, &self.env, Some(endpoint), deadline).await {
             Ok(None) => stream.write_all(SUCCESS).await,
             Ok(Some(_)) => stream.write_all(b"unexpected body mode").await,
             Err(error) => {
@@ -143,10 +150,11 @@ async fn serve(listener: UnixListener, plan: Arc<Plan>, uid: u32, endpoint: Clie
                 }) {
                     continue;
                 }
+                let deadline = Instant::now() + CHECK_BUDGET;
                 let plan = Arc::clone(&plan);
                 let endpoint = endpoint.clone();
                 checks.spawn(async move {
-                    let _ = timeout(CLI_TIMEOUT, plan.check(stream, &endpoint)).await;
+                    let _ = timeout(CLI_TIMEOUT, plan.check(stream, &endpoint, deadline)).await;
                 });
             }
         }

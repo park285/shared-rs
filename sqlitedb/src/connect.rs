@@ -4,6 +4,7 @@ use rusqlite::{Connection, OpenFlags};
 use crate::{DbPath, Error, Options};
 
 const WRITER_SETTINGS_SQL: &str = include_str!("../queries/writer_settings.sql");
+const STATEMENT_CACHE_CAPACITY: usize = 256;
 
 pub fn writer(path: &DbPath, options: &Options, create: bool) -> Result<Connection, Error> {
     let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
@@ -35,6 +36,7 @@ pub fn reader(path: &DbPath, options: &Options) -> Result<Connection, Error> {
 fn open(path: &DbPath, flags: OpenFlags, pragmas: &str) -> Result<Connection, Error> {
     let connection = Connection::open_with_flags(path.as_path(), flags)
         .map_err(Error::sqlite("open connection"))?;
+    connection.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
     for config in [
         DbConfig::SQLITE_DBCONFIG_DQS_DML,
         DbConfig::SQLITE_DBCONFIG_DQS_DDL,
