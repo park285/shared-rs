@@ -198,7 +198,8 @@ impl<'de> Parser<'de> {
         self.pos - start
     }
 
-    fn consume_int(&mut self) -> Result<(), Invalid> {
+    pub(crate) fn number(&mut self) -> Result<Number<'de>, Invalid> {
+        let start = self.pos;
         if self.peek() == Some(b'-') {
             self.pos += 1;
         }
@@ -214,20 +215,13 @@ impl<'de> Parser<'de> {
             }
             _ => return Err(self.fail(Reason::Syntax)),
         }
-        Ok(())
-    }
-
-    fn consume_fraction(&mut self) -> Result<(), Invalid> {
+        let integer_end = self.pos;
         if self.peek() == Some(b'.') {
             self.pos += 1;
             if self.digits() == 0 {
                 return Err(self.fail(Reason::Syntax));
             }
         }
-        Ok(())
-    }
-
-    fn consume_exponent(&mut self) -> Result<(), Invalid> {
         if let Some(b'e' | b'E') = self.peek() {
             self.pos += 1;
             if let Some(b'+' | b'-') = self.peek() {
@@ -237,15 +231,6 @@ impl<'de> Parser<'de> {
                 return Err(self.fail(Reason::Syntax));
             }
         }
-        Ok(())
-    }
-
-    pub(crate) fn number(&mut self) -> Result<Number<'de>, Invalid> {
-        let start = self.pos;
-        self.consume_int()?;
-        let integer_end = self.pos;
-        self.consume_fraction()?;
-        self.consume_exponent()?;
         if !is_token_boundary(self.peek()) {
             return Err(self.fail(Reason::Syntax));
         }

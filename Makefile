@@ -2,13 +2,20 @@ SHELL := /bin/bash
 unexport CDPATH
 
 PACKAGES := all
-CLIPPY_PACKAGE_ARGS = $(if $(filter all,$(PACKAGES)),,$(foreach package,$(PACKAGES),--package $(package)))
-RUST_PACKAGE_ARGS = $(if $(filter all,$(PACKAGES)),--workspace,$(foreach package,$(PACKAGES),-p $(package)))
+RUST_PACKAGES := $(sort $(PACKAGES))
+RUST_PACKAGE_ARGS := $(if $(filter all,$(RUST_PACKAGES)),--workspace,$(addprefix --package=,$(RUST_PACKAGES)))
 
 .PHONY: rust
 rust:
+	$(if $(RUST_PACKAGES),,$(error PACKAGES must name a crate or all))
 	cargo fmt --all -- --check
-	python3 -I scripts/ci/cargo-clippy-gate.py . $(CLIPPY_PACKAGE_ARGS)
+	@set -eo pipefail; \
+	packages='$(RUST_PACKAGES)'; \
+	if [[ "$(RUST_PACKAGE_ARGS)" == --workspace ]]; then \
+		packages="$$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[].name')"; \
+	fi; \
+	for pkg in $$packages; do cargo clippy --locked --all-targets -p "$$pkg" -- -D warnings; done
+	cargo clippy --locked --all-targets $(RUST_PACKAGE_ARGS) --all-features -- -D warnings
 	@set -e; umask 0002; \
 	stack=$${IRIS_STACK_ROOT:-}; \
 	if [[ -z $$stack && $$PWD == */iris-stack/.worktrees/*/shared-rs ]]; then stack=$${PWD%/.worktrees/*}; fi; \

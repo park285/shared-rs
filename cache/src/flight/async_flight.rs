@@ -12,10 +12,9 @@ use tokio::time::Instant;
 use crate::flight::{FlightError, FlightOutcome};
 
 type FlightResult<T> = Result<FlightOutcome<T>, FlightError>;
-type Started<C, W> = (Arc<FlightContext<C>>, W);
 type Shared<T> = Option<Result<T, FlightError>>;
-type Registry<K, T, C> = Mutex<Calls<K, T, C>>;
-type SharedState<K, T, C> = Arc<Registry<K, T, C>>;
+type Calls<K, T, C> = HashMap<K, Call<T, C>>;
+type SharedState<K, T, C> = Arc<Mutex<Calls<K, T, C>>>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CancelPolicy {
@@ -96,8 +95,6 @@ struct Call<T, C> {
     rx: watch::Receiver<Shared<T>>,
     context: Arc<FlightContext<C>>,
 }
-
-type Calls<K, T, C> = HashMap<K, Call<T, C>>;
 
 pub struct SingleFlight<K, T, C = ()> {
     state: SharedState<K, T, C>,
@@ -258,7 +255,10 @@ where
         key: K,
         options: FlightOptions,
         work: F,
-    ) -> Started<C, impl Future<Output = FlightResult<T>> + Send + 'static>
+    ) -> (
+        Arc<FlightContext<C>>,
+        impl Future<Output = FlightResult<T>> + Send + 'static,
+    )
     where
         C: Default,
         F: FnOnce(Arc<FlightContext<C>>) -> Fut,
@@ -391,7 +391,7 @@ fn try_lock_async<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
 }
 
 fn remove_if_same<K: Eq + Hash, T, C>(
-    state: &Registry<K, T, C>,
+    state: &Mutex<Calls<K, T, C>>,
     key: &K,
     context: &Arc<FlightContext<C>>,
 ) {

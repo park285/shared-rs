@@ -147,7 +147,7 @@ fn check_spec(spec: &Spec) -> Result<(), Problem> {
     Ok(())
 }
 
-fn valid_engine(spec: &Spec) -> bool {
+const fn valid_engine(spec: &Spec) -> bool {
     match spec.engine {
         Engine::Simple => true,
         Engine::Literal => spec.required.is_empty() && spec.optional.is_empty(),
