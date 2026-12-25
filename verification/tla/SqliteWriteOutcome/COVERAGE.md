@@ -15,13 +15,20 @@ COMMIT 오류를 미시작으로 처리하면 반영됐을 수 있는 작업을 
 | `Restore` | `Writer::transact`에서 재사용 가능한 연결에 두 번째 `Budget::settle`을 적용한다. 실패하면 연결을 폐기하고 이미 결정된 쓰기 결과는 보존한다. |
 | `Close` | `Db::close`의 진입 차단과 `Writer::close`의 슬롯 닫기를 분리한다. 먼저 진입해 대기하던 작업은 닫힌 슬롯을 만날 수 있다. |
 
-`BudgetIsLocal`은 각 작업에서 사용하는 기한의 소유자를 비교한다. `DeadlineBeforeCommit`은 커밋 진입 판정을 검사한다. 이 검사와 실제 COMMIT 완료 사이에 기한이 지날 수 있다. `DiscardFailedConnection`은 다음 작업의 시작 시 폐기 대상 슬롯을 재사용하는지 검사한다.
+`BudgetIsLocal`은 각 작업에서 사용하는 기한의 소유자를 비교한다.
+`DeadlineBeforeCommit`은 커밋 진입 판정을 검사한다.
+이 검사와 실제 COMMIT 완료 사이에 기한이 지날 수 있다.
+`DiscardFailedConnection`은 다음 작업의 시작 시 폐기 대상 슬롯을 재사용하는지 검사한다.
 
 ## 결과와 반증
 
 쓰기 2건과 종료 1회에서 생성 28,569개, 고유 10,539개, 깊이 21이다. `ThreeWrites.cfg`는 쓰기 3건에서 생성 1,420,714개, 고유 456,477개, 깊이 30이다. 모두 남은 상태 0개와 종료 0이다.
 
-`FiniteClose.cfg`는 쓰기 2건과 종료 1회에서 고유 10,539개 상태에 `EventuallyClosed`를 적용했다. 새 유입은 유한하고 블로킹 작업과 정리가 진행할 수 있으며, 계속 가능한 진행을 무한정 미루지 않는 `WF_vars(Advance)`를 가정한다. 이때 종료 요청, 슬롯 닫힘, 전체 작업 종료와 권한 반환이 결국 일어난다. 공정성을 뺀 임시 사본에서는 무한 정지로 종료 13이 나왔다. 다음 변형은 모두 의도한 불변식에서 종료 12로 실패했다.
+`FiniteClose.cfg`는 쓰기 2건과 종료 1회에서 고유 10,539개 상태에 `EventuallyClosed`를 적용했다.
+새 유입은 유한하고 블로킹 작업과 정리가 진행할 수 있으며, 계속 가능한 진행을 무한정 미루지 않는 `WF_vars(Advance)`를 가정한다.
+이때 종료 요청, 슬롯 닫힘, 전체 작업 종료와 권한 반환이 결국 일어난다.
+공정성을 뺀 임시 사본에서는 무한 정지로 종료 13이 나왔다.
+다음 변형은 모두 의도한 불변식에서 종료 12로 실패했다.
 
 | 변형 | 위반한 불변식 |
 |---|---|
@@ -37,14 +44,21 @@ COMMIT 오류를 미시작으로 처리하면 반영됐을 수 있는 작업을 
 | `AbortInterrupted` | `ApplyVerdict` |
 | `SuccessAsFailure` | `ConsistentResult` |
 
-`UnknownAsNotStarted`는 진입 → 권한 획득 → 시작 → 콜백 성공 → COMMIT 오류의 다섯 단계로 깨진다. `db/tests/write.rs`의 지연 외래 키 시험은 미반영이면서 결과 불명인 사례와 다음 작업의 성공을 확인한다. 연결이 실제로 폐기됐는지도 확인한다. `panic_after_insert_rolls_back_and_discards_the_connection`은 INSERT 뒤 패닉에서 원래 행이 남지 않고 연결 및 권한이 해제되며 다음 쓰기만 남는지 확인한다. `close_passes_queued_normal_writes_but_follows_earlier_high_priority_writes`는 종료 직전 대기 중이던 두 쓰기 중 선행 고우선순위 쓰기만 재개방 뒤 남는지 검사한다. 이 순서는 실제 Gate 시험에서 확인하며 본 모델의 `Grant`는 순서를 제약하지 않는다.
+`UnknownAsNotStarted`는 진입 → 권한 획득 → 시작 → 콜백 성공 → COMMIT 오류의 다섯 단계로 깨진다.
+`db/tests/write.rs`의 지연 외래 키 시험은 미반영이면서 결과 불명인 사례와 다음 작업의 성공을 확인한다.
+연결이 실제로 폐기됐는지도 확인한다.
+`panic_after_insert_rolls_back_and_discards_the_connection`은 INSERT 뒤 패닉에서 원래 행이 남지 않고 연결 및 권한이 해제되며 다음 쓰기만 남는지 확인한다.
+`close_passes_queued_normal_writes_but_follows_earlier_high_priority_writes`는 종료 직전 대기 중이던 두 쓰기 중 선행 고우선순위 쓰기만 재개방 뒤 남는지 검사한다.
+이 순서는 실제 Gate 시험에서 확인하며 본 모델의 `Grant`는 순서를 제약하지 않는다.
 
 ```sh
 TLC_WORKERS=2 bash scripts/ci/verify-tools.sh formal
 cargo test --locked -p iris-shared-sqlitedb --lib -- writer::tests:: db::tests::write:: db::tests::close::
 ```
 
-실제 SQLite 파일 복구, 외부 프로세스, 패닉 중 프로세스 강제 종료, 미시작 오류 세부 분류와 연결 초기화 세부 단계는 모델 밖이다. 복원 실패와 롤백 실패는 모델에서 비결정적으로 선택하며 실DB에서 강제로 발생시키지 않았다. COMMIT 오류 뒤 실제로 반영된 경우는 보수적인 가능성으로만 다룬다.
+실제 SQLite 파일 복구, 외부 프로세스, 패닉 중 프로세스 강제 종료, 미시작 오류 세부 분류와 연결 초기화 세부 단계는 모델 밖이다.
+복원 실패와 롤백 실패는 모델에서 비결정적으로 선택하며 실DB에서 강제로 발생시키지 않았다.
+COMMIT 오류 뒤 실제로 반영된 경우는 보수적인 가능성으로만 다룬다.
 
 동기화 커밋: 53807e8ee2aa953d866c18aa55ce72359d41498a. 구현과 함께 이 변경에서 추가한 대조 시험도 검토했다. `seal.sha256`이 대조한 구현·시험·모델과 Tokio·rusqlite 버전을 감시한다.
 

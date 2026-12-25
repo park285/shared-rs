@@ -41,19 +41,13 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
         run: |
           [[ "$(git rev-parse HEAD)" == "$HEAD_SHA" ]] || exit 1
-          if [[ "${EVENT_NAME}" == "workflow_dispatch" || "${EVENT_NAME}" == "push" ]]; then
-            echo "scope=all" >> "${GITHUB_OUTPUT}"
-            exit 0
+          scope=all
+          if [[ "$EVENT_NAME" == pull_request && -n "$PR_BASE" ]] && git cat-file -e "${PR_BASE}^{commit}" 2>/dev/null; then
+            source scripts/ci/select-packages.sh
+            merge_base="$(git merge-base "$PR_BASE" "$HEAD_SHA")"
+            scope="$(select_rust_scope "$merge_base" "$HEAD_SHA")"
           fi
-          base_ref="${PR_BASE}"
-          if [[ -z "${base_ref}" || "${base_ref}" == "0000000000000000000000000000000000000000" ]] || ! git cat-file -e "${base_ref}^{commit}" 2>/dev/null; then
-            echo "scope=all" >> "${GITHUB_OUTPUT}"
-            exit 0
-          fi
-          source scripts/ci/select-packages.sh
-          merge_base="$(git merge-base "${base_ref}" "${HEAD_SHA}")"
-          scope="$(select_rust_scope "${merge_base}" "${HEAD_SHA}")"
-          echo "scope=${scope}" >> "${GITHUB_OUTPUT}"
+          echo "scope=$scope" >> "$GITHUB_OUTPUT"
 
       - name: Formal verification
         id: formal
@@ -62,14 +56,7 @@ jobs:
 
       - name: Install pinned Rust toolchain
         if: ${{ steps.detect.outputs.scope != 'none' }}
-        run: |
-          channel="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
-          if [[ -z "${channel}" ]]; then
-            echo "rust-toolchain.toml channel not found" >&2
-            exit 1
-          fi
-          rustup toolchain install "${channel}" --component rustfmt --component clippy --profile minimal
-          rustup default "${channel}"
+        run: rustup toolchain install --no-self-update
 
       - name: Rust crates
         id: rust

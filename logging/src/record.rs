@@ -132,25 +132,21 @@ impl JsonMerger {
 
     pub fn insert_entries(&mut self, entries: impl IntoIterator<Item = Entry>) {
         for entry in entries {
-            self.insert_one(entry);
-        }
-    }
-
-    fn insert_one(&mut self, entry: Entry) {
-        let (mut name, tail) = field_path(entry.name, self.policy.dotted_groups);
-        let mut target = if RESERVED_KEYS.contains(&name) {
-            &mut self.reserved
-        } else {
-            self.capture.set(entry.name, entry.capture);
-            &mut self.obj
-        };
-        if let Some(tail) = tail {
-            for segment in tail.split('.') {
-                target = target.ensure_child(name);
-                name = segment;
+            let (mut name, tail) = field_path(entry.name, self.policy.dotted_groups);
+            let mut target = if RESERVED_KEYS.contains(&name) {
+                &mut self.reserved
+            } else {
+                self.capture.set(entry.name, entry.capture);
+                &mut self.obj
+            };
+            if let Some(tail) = tail {
+                for segment in tail.split('.') {
+                    target = target.ensure_child(name);
+                    name = segment;
+                }
             }
+            target.set_scalar(Cow::Borrowed(name), entry.value);
         }
-        target.set_scalar(Cow::Borrowed(name), entry.value);
     }
 
     pub fn finish(mut self) -> (JsonObj, Capture) {
@@ -165,12 +161,9 @@ impl JsonObj {
     }
 
     pub fn finish(&mut self, reserved: Self) {
-        if !reserved.is_empty() {
-            self.attach_reserved(reserved);
+        if reserved.is_empty() {
+            return;
         }
-    }
-
-    fn attach_reserved(&mut self, reserved: Self) {
         let mut bucket = String::from("fields");
         loop {
             let Some(index) = self.entries.iter().position(|(key, _)| **key == *bucket) else {
@@ -188,22 +181,14 @@ impl JsonObj {
 
     fn merge_object(&mut self, other: Self) {
         for (key, value) in other.entries {
-            match value {
-                JsonVal::Raw(bytes) => self.set_scalar(key, bytes),
-                JsonVal::Object(nested) => self.merge_nested(key, nested),
+            let Some((_, existing)) = self.entries.iter_mut().find(|(name, _)| *name == key) else {
+                self.entries.push((key, value));
+                continue;
+            };
+            match (existing, value) {
+                (JsonVal::Object(target), JsonVal::Object(nested)) => target.merge_object(nested),
+                (target, value) => *target = value,
             }
-        }
-    }
-
-    fn merge_nested(&mut self, key: Cow<'static, str>, nested: Self) {
-        if let Some(index) = self.entries.iter().position(|(name, _)| *name == key) {
-            if let JsonVal::Object(existing) = &mut self.entries[index].1 {
-                existing.merge_object(nested);
-            } else {
-                self.entries[index].1 = JsonVal::Object(nested);
-            }
-        } else {
-            self.entries.push((key, JsonVal::Object(nested)));
         }
     }
 
@@ -237,15 +222,6 @@ impl JsonObj {
             .iter()
             .map(|(k, v)| k.len() + v.estimated_bytes() + 4)
             .sum()
-    }
-
-    pub fn write_members(&self, out: &mut Vec<u8>) {
-        for (key, value) in &self.entries {
-            out.push(b',');
-            json::string(out, key);
-            out.push(b':');
-            value.write(out);
-        }
     }
 
     fn write_object_body(&self, out: &mut Vec<u8>) {
@@ -503,11 +479,13 @@ impl Header<'_> {
         }
         out.extend_from_slice(b",\"msg\":");
         json::string(&mut out, self.msg);
-        obj.write_members(&mut out);
+        if !obj.is_empty() {
+            out.push(b',');
+            obj.write_object_body(&mut out);
+        }
         out.extend_from_slice(b"}\n");
         Bytes::from(out)
     }
-
     pub fn capture(&self) -> Capture {
         let mut capture = Capture::default();
         capture.text("time", self.time);

@@ -58,7 +58,7 @@ fn assert_list_invariants<K: Clone + Eq + Hash + std::fmt::Debug, V>(cache: &Sie
         back_cursor = slot.prev;
     }
     let deadline = |id: SlotId| cache.slots[id.index()].as_ref().unwrap().expires_at;
-    for &[older, newer] in backward.as_slice().array_windows() {
+    for &[older, newer] in backward.array_windows() {
         if let Some(at) = deadline(newer)
             && deadline(older).is_none_or(|prior| prior > at)
         {

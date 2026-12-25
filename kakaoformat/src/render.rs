@@ -512,24 +512,20 @@ impl<'a> Renderer<'a> {
             return;
         };
         table.end = table.end.max(range.end);
-        let mut table_lines = self.table_lines;
-        let output = table.finish(self.input, &mut table_lines);
-        self.table_lines = table_lines;
-        match output {
+        match table.finish(self.input, &mut self.table_lines) {
             TableOutput::Formatted(text) => self.write_text(&text),
-            TableOutput::Raw { text, line_start } => self.write_raw_table(text, line_start),
+            TableOutput::Raw { text, line_start } => {
+                let this = &mut *self;
+                if line_start {
+                    this.flush_pending_sep();
+                }
+                this.output.push_str(text);
+                this.at_line_start = false;
+            }
         }
         if let Some(top) = self.containers.last_mut() {
             top.finish_block(PrevBlock::Other, true);
         }
-    }
-
-    fn write_raw_table(&mut self, text: &str, line_start: bool) {
-        if line_start {
-            self.flush_pending_sep();
-        }
-        self.output.push_str(text);
-        self.at_line_start = false;
     }
 
     fn start_link(&mut self, link_type: LinkType, destination: CowStr<'a>) {
@@ -660,20 +656,16 @@ impl<'a> Renderer<'a> {
                 self.output.push('\n');
                 self.at_line_start = true;
             }
-            self.write_part(part);
+            if part.is_empty() {
+                continue;
+            }
+            self.flush_pending_sep();
+            if self.at_line_start {
+                self.emit_prefixes(self.containers.len());
+                self.at_line_start = false;
+            }
+            self.output.push_str(part);
         }
-    }
-
-    fn write_part(&mut self, part: &str) {
-        if part.is_empty() {
-            return;
-        }
-        self.flush_pending_sep();
-        if self.at_line_start {
-            self.emit_prefixes(self.containers.len());
-            self.at_line_start = false;
-        }
-        self.output.push_str(part);
     }
 
     fn ensure_item_headers(&mut self) {
@@ -783,23 +775,14 @@ fn blank_line(input: &str, start: usize) -> bool {
     } else {
         start
     };
-    let Some(line_break) = text[..start].iter().rposition(|&byte| byte == b'\n') else {
+    let Some((before, current)) = text[..start].rsplit_once(|&byte| byte == b'\n') else {
         return false;
     };
-    let depth: usize = text[line_break..start]
+    let previous = before
+        .rsplit_once(|&byte| byte == b'\n')
+        .map_or(before, |(_, line)| line);
+    let mut quotes = current.iter().filter(|&&byte| byte == b'>');
+    previous
         .iter()
-        .map(|&byte| usize::from(byte == b'>'))
-        .sum();
-    let previous_start = text[..line_break]
-        .iter()
-        .rposition(|&byte| byte == b'\n')
-        .map_or(0, |position| position + 1);
-    let mut quotes = 0;
-    text[previous_start..line_break].iter().all(|&byte| {
-        if byte == b'>' {
-            quotes += 1;
-            return quotes <= depth;
-        }
-        byte.is_ascii_whitespace()
-    })
+        .all(|&byte| byte.is_ascii_whitespace() || (byte == b'>' && quotes.next().is_some()))
 }
