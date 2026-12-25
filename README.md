@@ -43,7 +43,7 @@ bash scripts/ci/verify-tools.sh formal --require tla/SqliteWriterGate --require 
 
 형식 검증은 [쓰기 권한 이전](verification/tla/SqliteWriterGate/COVERAGE.md), [커밋 결과](verification/tla/SqliteWriteOutcome/COVERAGE.md), [대기열 순서](verification/lean/WriterQueueOrder/COVERAGE.md)를 다룹니다. 각 문서에 가정과 대조 시험을 기록했습니다.
 
-`make rust`는 `cargo fmt` 확인, clippy 게이트, `cargo test --workspace --locked`를 실행합니다. `make rust-audit`는 `cargo audit`와 `cargo deny`를 실행합니다. 로컬 pre-push는 정확한 변경 범위에서 문서와 코드가 섞여도 영향받는 crate를 선택하며, 공통 설정 변경이나 `FULL_PRE_PUSH=true`는 전체를 검사합니다. 보안 검사는 선택 범위와 무관하게 전체를 유지합니다. crate 선택은 Cargo metadata의 일반·개발·조건부 의존성을 따라 소비자까지 포함하며 CI와 로컬이 같은 분류 함수를 씁니다. `make rust PACKAGES="iris-shared-jsonv iris-shared-logging iris-shared-workercontract"`처럼 직접 범위를 지정할 수도 있습니다.
+`make rust`는 `cargo fmt` 확인, 패키지별 기본 기능과 작업공간 전체 기능의 `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`를 실행합니다. `make rust-audit`는 `cargo audit`와 `cargo deny`를 실행합니다. 로컬 pre-push는 정확한 변경 범위에서 문서와 코드가 섞여도 영향받는 crate를 선택하며, 공통 설정 변경이나 `FULL_PRE_PUSH=true`는 전체를 검사합니다. 보안 검사는 선택 범위와 무관하게 전체를 유지합니다. CI와 로컬 모두 `jq`로 Cargo metadata의 일반·개발·빌드·조건부 의존성을 따라 소비자까지 선택합니다. `make rust PACKAGES="iris-shared-jsonv iris-shared-logging iris-shared-workercontract"`처럼 직접 범위를 지정할 수도 있습니다.
 
 ## 크레이트별 동작과 경계
 
