@@ -8,7 +8,6 @@ use std::sync::Arc;
 use bytes::Bytes;
 use http::header::{CONTENT_TYPE, HeaderValue};
 use http::{Response, StatusCode};
-use serde::Serialize;
 
 use crate::checker::{ProfileFileChecker, ProfileFileStatus};
 use crate::counters::{Counters, WorkerTotals};
@@ -16,6 +15,7 @@ use crate::diagnostics::{
     DiagnosticsEnvelope, ExecutorDiagnostics, ProfileDiagnostics, QueueDiagnostics,
     WorkerDiagnostics,
 };
+pub use crate::diagnostics::{QueueBackend, QueueScope};
 use crate::profile::{DurationMode, LoadedProfile, WorkerProfile};
 use crate::sampler::{
     QUEUE_SAMPLE_INTERVAL, QUEUE_SAMPLE_TIMEOUT, QueueSnapshot, QueueSnapshotErrorCode,
@@ -29,42 +29,6 @@ pub const RUNTIME: &str = "rust";
 pub type ExecutorSource = Box<dyn Fn() -> Option<ExecutorSnapshot> + Send + Sync>;
 pub type QueueSource = Box<dyn Fn() -> QueueSnapshot + Send + Sync>;
 pub type TotalsSource = Box<dyn Fn() -> WorkerTotals + Send + Sync>;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum QueueBackend {
-    Memory,
-    Sqlite,
-    Postgres,
-    Valkey,
-}
-
-impl QueueBackend {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Memory => "memory",
-            Self::Sqlite => "sqlite",
-            Self::Postgres => "postgres",
-            Self::Valkey => "valkey",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum QueueScope {
-    Process,
-    Shared,
-}
-
-impl QueueScope {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Process => "process",
-            Self::Shared => "shared",
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QueueTarget {

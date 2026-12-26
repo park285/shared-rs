@@ -143,6 +143,24 @@ impl Env {
     }
 }
 
+impl dotenv::Target for Env {
+    fn bool_flag(&self, key: &str) -> Result<Option<bool>, Error> {
+        self.bool(key)
+    }
+
+    fn path_value(&self, key: &str) -> Option<PathBuf> {
+        self.path(key)
+    }
+
+    fn contains_key(&self, key: &str) -> bool {
+        self.contains(key)
+    }
+
+    fn insert_pair(&mut self, key: &str, value: &str) {
+        self.insert(key, value);
+    }
+}
+
 fn matches_any_ignore_ascii_case(value: &str, candidates: &[&str]) -> bool {
     candidates
         .iter()

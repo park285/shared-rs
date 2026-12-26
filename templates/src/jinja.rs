@@ -10,44 +10,57 @@ use crate::Problem;
 
 pub type Register = fn(&mut Environment<'_>);
 
+pub fn new_environment(register: Option<Register>) -> Result<Environment<'static>, Problem> {
+    let mut env = Environment::new();
+    if let Some(register) = register {
+        register(&mut env);
+    }
+    env.set_syntax(
+        SyntaxConfig::builder()
+            .keep_trailing_newline(true)
+            .build()?,
+    );
+    env.set_undefined_behavior(UndefinedBehavior::Strict);
+    env.set_auto_escape_callback(|_| AutoEscape::None);
+    env.set_fuel(Some(200_000));
+    env.set_recursion_limit(64);
+    Ok(env)
+}
+
 #[derive(Debug)]
 pub struct Jinja {
-    env: Environment<'static>,
+    template_id: String,
     names: BTreeSet<String>,
 }
 
 impl Jinja {
-    pub fn parse(body: &str, register: Option<Register>) -> crate::Parsed<Self> {
-        let mut env = Environment::new();
-        if let Some(register) = register {
-            register(&mut env);
-        }
-        env.set_syntax(
-            SyntaxConfig::builder()
-                .keep_trailing_newline(true)
-                .build()?,
-        );
-        env.set_undefined_behavior(UndefinedBehavior::Strict);
-        env.set_auto_escape_callback(|_| AutoEscape::None);
-        env.set_fuel(Some(200_000));
-        env.set_recursion_limit(64);
-        env.add_template_owned("message", body.to_owned())?;
+    pub fn parse(
+        env: &mut Environment<'static>,
+        template_id: String,
+        body: &str,
+    ) -> crate::Parsed<Self> {
+        env.add_template_owned(template_id.clone(), body.to_owned())?;
         let names: BTreeSet<_> = env
-            .get_template("message")?
+            .get_template(&template_id)?
             .undeclared_variables(false)
             .into_iter()
             .filter(|name| !env.globals().any(|(global, _)| name == global))
             .collect();
         Ok((
             Self {
-                env,
+                template_id,
                 names: names.clone(),
             },
             names,
         ))
     }
 
-    pub fn render(&self, args: &Value, limit: usize) -> Result<String, Problem> {
+    pub fn render(
+        &self,
+        env: &Environment<'static>,
+        args: &Value,
+        limit: usize,
+    ) -> Result<String, Problem> {
         let context: Value = self
             .names
             .iter()
@@ -58,9 +71,8 @@ impl Jinja {
             limit,
             exceeded: false,
         };
-        let result = self
-            .env
-            .get_template("message")?
+        let result = env
+            .get_template(&self.template_id)?
             .render_captured_to(Serde(context), &mut output);
         if output.exceeded {
             return Err(Problem::TooLong);

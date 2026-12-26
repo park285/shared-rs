@@ -13,6 +13,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use jiff::Timestamp;
 
+use rustix::fs::{Mode, OFlags};
+
 use super::backup::Names;
 use super::maintenance::Trigger;
 use super::perm::{self, FILE_MODE};
@@ -314,7 +316,9 @@ fn taken(dir: &Path, name: &str) -> bool {
 }
 
 fn open_append(path: &Path, observed: &fs::Metadata) -> io::Result<File> {
-    let file = OpenOptions::new().append(true).open(path)?;
+    let flags = OFlags::WRONLY | OFlags::APPEND | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let fd = rustix::fs::open(path, flags, Mode::empty()).map_err(io::Error::from)?;
+    let file = File::from(fd);
     let opened = file.metadata()?;
     if !opened.is_file() || opened.dev() != observed.dev() || opened.ino() != observed.ino() {
         return Err(io::Error::other("log path changed while opening"));

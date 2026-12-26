@@ -163,15 +163,33 @@ struct Writer {
 
 impl Writer {
     fn run(mut self, receiver: &Receiver<Queued>, stopped: &SyncSender<()>) {
-        for line in receiver {
-            let written = self
-                .target
-                .write_all(&line.bytes)
-                .and_then(|()| self.target.flush())
-                .is_ok();
+        let mut pending_flush = 0_usize;
+        let mut next = receiver.recv().ok();
+        while let Some(line) = next.take() {
+            let mut written = self.target.write_all(&line.bytes).is_ok();
+            pending_flush += 1;
+            if written && pending_flush < 64 {
+                if let Ok(queued) = receiver.try_recv() {
+                    next = Some(queued);
+                } else {
+                    written = self.target.flush().is_ok();
+                    pending_flush = 0;
+                }
+            } else {
+                if written {
+                    written = self.target.flush().is_ok();
+                }
+                pending_flush = 0;
+            }
             if !self.settle(&line, written) {
                 return;
             }
+            if next.is_none() {
+                next = receiver.recv().ok();
+            }
+        }
+        if pending_flush > 0 {
+            let _ = self.target.flush();
         }
         self.write_summary();
         stopped.send(()).ok();

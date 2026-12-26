@@ -73,29 +73,69 @@ impl Capture {
 }
 
 #[derive(Clone, Debug)]
-pub struct Entry {
-    pub name: &'static str,
-    pub value: Bytes,
-    pub capture: Slot,
-}
-
-#[derive(Clone, Debug)]
-enum JsonVal {
+pub enum Scalar {
     Raw(Bytes),
-    Object(JsonObj),
+    Int(i128),
+    Uint(u128),
+    Float(f64),
+    Bool(bool),
 }
 
-impl JsonVal {
-    fn estimated_bytes(&self) -> usize {
+impl Scalar {
+    const fn estimated_bytes(&self) -> usize {
         match self {
             Self::Raw(bytes) => bytes.len(),
-            Self::Object(obj) => obj.estimated_bytes() + 2,
+            Self::Int(_) | Self::Uint(_) => 20,
+            Self::Float(_) => 24,
+            Self::Bool(_) => 5,
         }
     }
 
     fn write(&self, out: &mut Vec<u8>) {
         match self {
             Self::Raw(bytes) => out.extend_from_slice(bytes),
+            Self::Int(value) => {
+                out.extend_from_slice(itoa::Buffer::new().format(*value).as_bytes());
+            }
+            Self::Uint(value) => {
+                out.extend_from_slice(itoa::Buffer::new().format(*value).as_bytes());
+            }
+            Self::Float(value) => {
+                if value.is_finite() {
+                    out.extend_from_slice(ryu::Buffer::new().format_finite(*value).as_bytes());
+                } else {
+                    out.extend_from_slice(b"null");
+                }
+            }
+            Self::Bool(value) => out.extend_from_slice(if *value { b"true" } else { b"false" }),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub name: &'static str,
+    pub value: Scalar,
+    pub capture: Slot,
+}
+
+#[derive(Clone, Debug)]
+enum JsonVal {
+    Scalar(Scalar),
+    Object(JsonObj),
+}
+
+impl JsonVal {
+    fn estimated_bytes(&self) -> usize {
+        match self {
+            Self::Scalar(scalar) => scalar.estimated_bytes(),
+            Self::Object(obj) => obj.estimated_bytes() + 2,
+        }
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Scalar(scalar) => scalar.write(out),
             Self::Object(obj) => {
                 out.push(b'{');
                 obj.write_object_body(out);
@@ -192,11 +232,11 @@ impl JsonObj {
         }
     }
 
-    fn set_scalar(&mut self, key: Cow<'static, str>, value: Bytes) {
+    fn set_scalar(&mut self, key: Cow<'static, str>, value: Scalar) {
         if let Some(index) = self.entries.iter().position(|(name, _)| *name == key) {
-            self.entries[index].1 = JsonVal::Raw(value);
+            self.entries[index].1 = JsonVal::Scalar(value);
         } else {
-            self.entries.push((key, JsonVal::Raw(value)));
+            self.entries.push((key, JsonVal::Scalar(value)));
         }
     }
 
@@ -213,7 +253,7 @@ impl JsonObj {
         };
         match &mut self.entries[pos].1 {
             JsonVal::Object(obj) => obj,
-            JsonVal::Raw(_) => unreachable!(),
+            JsonVal::Scalar(_) => unreachable!(),
         }
     }
 
@@ -274,7 +314,7 @@ pub fn bounded(render: impl FnOnce(&mut Bounded) -> fmt::Result) -> Result<Strin
     }
 }
 
-pub fn encode_text(key: &str, value: &str, policy: Policy) -> (Bytes, Slot) {
+pub fn encode_text(key: &str, value: &str, policy: Policy) -> (Scalar, Slot) {
     let class = KeyClass::of(key, policy);
     if class == KeyClass::Masked {
         return encoded_string(key, REDACTED);
@@ -289,7 +329,7 @@ pub fn encode_rendered(
     key: &str,
     policy: Policy,
     render: impl FnOnce(&mut Bounded) -> fmt::Result,
-) -> (Bytes, Slot) {
+) -> (Scalar, Slot) {
     let class = KeyClass::of(key, policy);
     if class == KeyClass::Masked {
         return encoded_string(key, REDACTED);
@@ -301,37 +341,39 @@ pub fn encode_rendered(
     }
 }
 
-pub fn encode_error(key: &str, error: &(dyn Error + 'static), policy: Policy) -> (Bytes, Slot) {
+pub fn encode_error(key: &str, error: &(dyn Error + 'static), policy: Policy) -> (Scalar, Slot) {
     encode_rendered(key, policy, |text| chain(text, error))
 }
 
-pub fn encode_integer<I: itoa::Integer>(key: &str, value: I, policy: Policy) -> (Bytes, Slot) {
+pub fn encode_signed(key: &str, value: i128, policy: Policy) -> (Scalar, Slot) {
     if KeyClass::of(key, policy) == KeyClass::Masked {
         return encoded_string(key, REDACTED);
     }
-    (json::integer(value), Slot::Other)
+    (Scalar::Int(value), Slot::Other)
 }
 
-pub fn encode_bool(key: &str, value: bool, policy: Policy) -> (Bytes, Slot) {
+pub fn encode_unsigned(key: &str, value: u128, policy: Policy) -> (Scalar, Slot) {
     if KeyClass::of(key, policy) == KeyClass::Masked {
         return encoded_string(key, REDACTED);
     }
-    let raw = if value {
-        Bytes::from_static(b"true")
-    } else {
-        Bytes::from_static(b"false")
-    };
-    (raw, Slot::Other)
+    (Scalar::Uint(value), Slot::Other)
 }
 
-pub fn encode_float(key: &str, value: f64, policy: Policy) -> (Bytes, Slot) {
+pub fn encode_bool(key: &str, value: bool, policy: Policy) -> (Scalar, Slot) {
     if KeyClass::of(key, policy) == KeyClass::Masked {
         return encoded_string(key, REDACTED);
     }
-    (json::float(value), Slot::Other)
+    (Scalar::Bool(value), Slot::Other)
 }
 
-pub fn encode_bytes(key: &str, policy: Policy) -> (Bytes, Slot) {
+pub fn encode_float(key: &str, value: f64, policy: Policy) -> (Scalar, Slot) {
+    if KeyClass::of(key, policy) == KeyClass::Masked {
+        return encoded_string(key, REDACTED);
+    }
+    (Scalar::Float(value), Slot::Other)
+}
+
+pub fn encode_bytes(key: &str, policy: Policy) -> (Scalar, Slot) {
     let shown = match KeyClass::of(key, policy) {
         KeyClass::Masked => REDACTED,
         KeyClass::Broad | KeyClass::Plain => BLOCKED_UNSUPPORTED,
@@ -339,10 +381,10 @@ pub fn encode_bytes(key: &str, policy: Policy) -> (Bytes, Slot) {
     encoded_string(key, shown)
 }
 
-fn encoded_string(key: &str, text: &str) -> (Bytes, Slot) {
+fn encoded_string(key: &str, text: &str) -> (Scalar, Slot) {
     let mut out = Vec::with_capacity(text.len() + 2);
     json::string(&mut out, text);
-    let out = Bytes::from(out);
+    let out = Scalar::Raw(Bytes::from(out));
     if !CORRELATION_KEYS.contains(&key) {
         return (out, Slot::Other);
     }
@@ -372,7 +414,7 @@ pub struct Visitor<'a> {
 }
 
 impl Visitor<'_> {
-    fn push(&mut self, field: &Field, encoded: (Bytes, Slot)) {
+    fn push(&mut self, field: &Field, encoded: (Scalar, Slot)) {
         let name = field.name();
         let entry = Entry {
             name,
@@ -423,22 +465,22 @@ impl Visit for Visitor<'_> {
     }
 
     fn record_i64(&mut self, field: &Field, value: i64) {
-        let encoded = encode_integer(field.name(), value, self.policy);
+        let encoded = encode_signed(field.name(), i128::from(value), self.policy);
         self.push(field, encoded);
     }
 
     fn record_u64(&mut self, field: &Field, value: u64) {
-        let encoded = encode_integer(field.name(), value, self.policy);
+        let encoded = encode_unsigned(field.name(), u128::from(value), self.policy);
         self.push(field, encoded);
     }
 
     fn record_i128(&mut self, field: &Field, value: i128) {
-        let encoded = encode_integer(field.name(), value, self.policy);
+        let encoded = encode_signed(field.name(), value, self.policy);
         self.push(field, encoded);
     }
 
     fn record_u128(&mut self, field: &Field, value: u128) {
-        let encoded = encode_integer(field.name(), value, self.policy);
+        let encoded = encode_unsigned(field.name(), value, self.policy);
         self.push(field, encoded);
     }
 

@@ -47,8 +47,13 @@ fn the_prefilter_never_skips_a_pattern_match() {
         "주소 postgres://사용자:암호@db/app",
         "BEARER\tXYZ 키",
         "토큰=abc 그리고 password: 값",
+        "'secret': 'top-secret-value' and 'api_key'='k123'",
     ];
     for text in samples {
         assert_eq!(redact_diagnostic(text), unfiltered(text), "{text}");
     }
+    assert_eq!(
+        redact_diagnostic("'secret': 'top-secret-value'"),
+        "'secret': ***REDACTED***"
+    );
 }

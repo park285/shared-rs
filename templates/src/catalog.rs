@@ -1,3 +1,5 @@
+use std::borrow::Borrow;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
@@ -7,6 +9,48 @@ use crate::simple::{Simple, identifier};
 use crate::{
     Bundle, Engine, Entry, Error, Key, Message, Problem, RenderRequest, Scope, Spec, valid,
 };
+
+trait KeyLookup {
+    fn key_parts(&self) -> (&str, &str, &str);
+}
+
+impl KeyLookup for Key {
+    fn key_parts(&self) -> (&str, &str, &str) {
+        (&self.name, &self.locale, &self.variant)
+    }
+}
+
+impl KeyLookup for (&str, &str, &str) {
+    fn key_parts(&self) -> (&str, &str, &str) {
+        *self
+    }
+}
+
+impl<'a> Borrow<dyn KeyLookup + 'a> for Key {
+    fn borrow(&self) -> &(dyn KeyLookup + 'a) {
+        self
+    }
+}
+
+impl PartialEq for dyn KeyLookup + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.key_parts() == other.key_parts()
+    }
+}
+
+impl Eq for dyn KeyLookup + '_ {}
+
+impl PartialOrd for dyn KeyLookup + '_ {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for dyn KeyLookup + '_ {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.key_parts().cmp(&other.key_parts())
+    }
+}
 
 #[derive(Debug)]
 pub struct Contract {
@@ -61,9 +105,18 @@ impl Contract {
         }
         bundle.entries.sort_unstable();
         let mut compiled = BTreeMap::new();
-        for entry in &bundle.entries {
+        #[cfg(feature = "minijinja")]
+        let mut jinja_env: Option<minijinja::Environment<'static>> = None;
+        for (index, entry) in bundle.entries.iter().enumerate() {
             let key = &entry.key;
-            let template = self.compile(entry).map_err(|problem| key.error(problem))?;
+            let template = self
+                .compile(
+                    entry,
+                    index,
+                    #[cfg(feature = "minijinja")]
+                    &mut jinja_env,
+                )
+                .map_err(|problem| key.error(problem))?;
             let scopes = compiled.entry(key.clone()).or_insert_with(BTreeMap::new);
             if scopes.insert(entry.scope.clone(), template).is_some() {
                 return Err(key.error(Problem::Duplicate));
@@ -77,14 +130,24 @@ impl Contract {
                 return Err(key.error(Problem::MissingBase));
             }
         }
-        let catalog = Catalog { bundle, compiled };
+        let catalog = Catalog {
+            bundle,
+            compiled,
+            #[cfg(feature = "minijinja")]
+            jinja_env,
+        };
         if self.paired_channels {
             catalog.check_channels()?;
         }
         Ok(catalog)
     }
 
-    fn compile(&self, entry: &Entry) -> Result<Template, Problem> {
+    fn compile(
+        &self,
+        entry: &Entry,
+        index: usize,
+        #[cfg(feature = "minijinja")] jinja_env: &mut Option<minijinja::Environment<'static>>,
+    ) -> Result<Template, Problem> {
         let spec = self.specs.get(&entry.key).ok_or(Problem::UnknownKey)?;
         if entry.body.len() > spec.max_source_bytes
             || (spec.engine == Engine::Literal && entry.body.len() > spec.max_output_bytes)
@@ -99,8 +162,11 @@ impl Contract {
         let (program, names) = Program::parse(
             spec.engine,
             &entry.body,
+            index,
             #[cfg(feature = "minijinja")]
             self.register,
+            #[cfg(feature = "minijinja")]
+            jinja_env,
         )?;
         if let Some(name) = names.iter().find(|name| !spec.allows(name)) {
             return Err(Problem::Unknown(name.clone()));
@@ -117,10 +183,18 @@ impl Contract {
                 .into_iter()
                 .map(|name| (name, Value::String(String::new())))
                 .collect();
-            template.render(&empty)?;
+            template.render(
+                #[cfg(feature = "minijinja")]
+                jinja_env.as_ref(),
+                &empty,
+            )?;
         }
         for sample in &spec.samples {
-            template.render(sample)?;
+            template.render(
+                #[cfg(feature = "minijinja")]
+                jinja_env.as_ref(),
+                sample,
+            )?;
         }
         Ok(template)
     }
@@ -176,17 +250,27 @@ impl Program {
     fn parse(
         engine: Engine,
         body: &str,
+        index: usize,
         #[cfg(feature = "minijinja")] register: Option<crate::jinja::Register>,
+        #[cfg(feature = "minijinja")] jinja_env: &mut Option<minijinja::Environment<'static>>,
     ) -> crate::Parsed<Self> {
         match engine {
             Engine::Simple => {
+                let _ = index;
                 let (simple, names) = Simple::parse(body)?;
                 Ok((Self::Simple(simple), names))
             }
-            Engine::Literal => Ok((Self::Literal(body.into()), BTreeSet::new())),
+            Engine::Literal => {
+                let _ = index;
+                Ok((Self::Literal(body.into()), BTreeSet::new()))
+            }
             #[cfg(feature = "minijinja")]
             Engine::MiniJinja => {
-                let (jinja, names) = crate::jinja::Jinja::parse(body, register)?;
+                let env = match jinja_env {
+                    Some(env) => env,
+                    None => jinja_env.insert(crate::jinja::new_environment(register)?),
+                };
+                let (jinja, names) = crate::jinja::Jinja::parse(env, format!("t{index}"), body)?;
                 Ok((Self::Jinja(Box::new(jinja)), names))
             }
         }
@@ -200,12 +284,19 @@ struct Template {
 }
 
 impl Template {
-    fn render(&self, args: &Value) -> Result<String, Problem> {
+    fn render(
+        &self,
+        #[cfg(feature = "minijinja")] jinja_env: Option<&minijinja::Environment<'static>>,
+        args: &Value,
+    ) -> Result<String, Problem> {
         match &self.program {
             Program::Simple(simple) => simple.render(args, self.limit),
             Program::Literal(text) => Ok(text.clone()),
             #[cfg(feature = "minijinja")]
-            Program::Jinja(jinja) => jinja.render(args, self.limit),
+            Program::Jinja(jinja) => {
+                let env = jinja_env.ok_or(Problem::Syntax)?;
+                jinja.render(env, args, self.limit)
+            }
         }
     }
 }
@@ -214,6 +305,8 @@ impl Template {
 pub struct Catalog {
     bundle: Bundle,
     compiled: BTreeMap<Key, BTreeMap<Scope, Template>>,
+    #[cfg(feature = "minijinja")]
+    jinja_env: Option<minijinja::Environment<'static>>,
 }
 
 impl Catalog {
@@ -243,16 +336,32 @@ impl Catalog {
     }
 
     fn render(&self, key: &Key, scope: &Scope, args: &Value) -> Result<String, Error> {
+        self.render_parts((&key.name, &key.locale, &key.variant), scope, args)
+    }
+
+    fn render_parts(
+        &self,
+        parts: (&str, &str, &str),
+        scope: &Scope,
+        args: &Value,
+    ) -> Result<String, Error> {
+        let make_key = || Key::new(parts.0, parts.1, parts.2);
         let scopes = self
             .compiled
-            .get(key)
-            .ok_or_else(|| key.error(Problem::UnknownKey))?;
+            .get(&parts as &dyn KeyLookup)
+            .ok_or_else(|| make_key().error(Problem::UnknownKey))?;
         let template = scopes
             .get(scope)
             .or_else(|| scopes.get(&Scope::Global))
             .or_else(|| scopes.get(&Scope::Base))
-            .ok_or_else(|| key.error(Problem::MissingBase))?;
-        template.render(args).map_err(|problem| key.error(problem))
+            .ok_or_else(|| make_key().error(Problem::MissingBase))?;
+        template
+            .render(
+                #[cfg(feature = "minijinja")]
+                self.jinja_env.as_ref(),
+                args,
+            )
+            .map_err(|problem| make_key().error(problem))
     }
 
     pub fn for_channel<'a>(&'a self, channel: &str, locale: &'a str, variant: &'a str) -> View<'a> {
@@ -292,8 +401,10 @@ impl View<'_> {
     }
 
     pub fn render_key(&self, name: &str, args: &impl Serialize) -> Result<String, Error> {
-        let key = Key::new(name, self.locale, self.variant);
-        self.catalog
-            .render(&key, &self.scope, &serde_json::to_value(args)?)
+        self.catalog.render_parts(
+            (name, self.locale, self.variant),
+            &self.scope,
+            &serde_json::to_value(args)?,
+        )
     }
 }

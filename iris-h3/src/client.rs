@@ -302,7 +302,13 @@ impl Client {
                     .await
                     .map_err(SendOutcome::into_error)
             }
-            Err(other) => Err(other.into_error()),
+            Err(other) => {
+                let error = other.into_error();
+                if matches!(error.kind(), Kind::Unprocessed) {
+                    self.forget(&connection);
+                }
+                Err(error)
+            }
         }
     }
 

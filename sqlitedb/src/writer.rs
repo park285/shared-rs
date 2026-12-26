@@ -261,6 +261,7 @@ struct Budget<'a> {
     bound: &'a Bound,
     deadline: Option<Instant>,
     busy_timeout: Duration,
+    clamped: std::cell::Cell<bool>,
 }
 
 impl<'a> Budget<'a> {
@@ -269,6 +270,7 @@ impl<'a> Budget<'a> {
             bound,
             deadline,
             busy_timeout,
+            clamped: std::cell::Cell::new(false),
         }
     }
 
@@ -276,9 +278,12 @@ impl<'a> Budget<'a> {
         if let Some(deadline) = self.deadline {
             let remaining =
                 deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(1);
-            connection
-                .busy_timeout(remaining.min(self.busy_timeout))
-                .map_err(Error::sqlite("bound the busy wait"))?;
+            if remaining < self.busy_timeout {
+                connection
+                    .busy_timeout(remaining)
+                    .map_err(Error::sqlite("bound the busy wait"))?;
+                self.clamped.set(true);
+            }
         }
         self.bound.arm_deadline(self.deadline);
         Ok(())
@@ -286,7 +291,7 @@ impl<'a> Budget<'a> {
 
     fn settle(&self, connection: &Connection) -> Result<(), Error> {
         self.bound.clear();
-        if self.deadline.is_none() {
+        if !self.clamped.replace(false) {
             return Ok(());
         }
         connection
