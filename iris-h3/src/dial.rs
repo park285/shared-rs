@@ -18,6 +18,13 @@ const MAX_CANDIDATES: usize = 4;
 const ATTEMPT_DELAY: Duration = Duration::from_millis(250);
 
 pub fn candidates(addresses: &[SocketAddr], prefer_ipv6: bool) -> Vec<SocketAddr> {
+    ordered_candidates(addresses.iter().copied(), prefer_ipv6)
+}
+
+fn ordered_candidates(
+    addresses: impl IntoIterator<Item = SocketAddr>,
+    prefer_ipv6: bool,
+) -> Vec<SocketAddr> {
     let mut preferred = Vec::with_capacity(MAX_CANDIDATES);
     let mut other = Vec::with_capacity(MAX_CANDIDATES);
     for address in addresses {
@@ -26,27 +33,23 @@ pub fn candidates(addresses: &[SocketAddr], prefer_ipv6: bool) -> Vec<SocketAddr
         } else {
             &mut other
         };
-        if family.len() < MAX_CANDIDATES && !family.contains(address) {
-            family.push(*address);
+        if family.len() < MAX_CANDIDATES && !family.contains(&address) {
+            family.push(address);
         }
     }
-    let mut ordered = Vec::with_capacity(MAX_CANDIDATES);
-    let mut other = other.into_iter();
-    for address in preferred {
-        ordered.push(address);
-        ordered.extend(other.next());
-    }
-    ordered.extend(other);
-    ordered.truncate(MAX_CANDIDATES);
-    ordered
+    (0..preferred.len().max(other.len()))
+        .flat_map(|index| [preferred.get(index), other.get(index)])
+        .flatten()
+        .take(MAX_CANDIDATES)
+        .copied()
+        .collect()
 }
 
 pub async fn resolve(host: &str, port: u16, prefer_ipv6: bool) -> Result<Vec<SocketAddr>, Error> {
-    let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+    let addresses = tokio::net::lookup_host((host, port))
         .await
-        .map_err(|error| Error::caused(Kind::Resolve, "lookup IP address", error))?
-        .collect();
-    let ordered = candidates(&addresses, prefer_ipv6);
+        .map_err(|error| Error::caused(Kind::Resolve, "lookup IP address", error))?;
+    let ordered = ordered_candidates(addresses, prefer_ipv6);
     if ordered.is_empty() {
         return Err(Error::new(
             Kind::Resolve,

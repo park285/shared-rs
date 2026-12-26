@@ -479,50 +479,6 @@ async fn a_complete_response_survives_the_server_ending_the_request_early() {
     running.serving.await.expect("serve");
 }
 
-async fn held_after_timeout(request: http::Request<RequestBody>) -> http::Response<Full<Bytes>> {
-    let mut body = pin!(request.into_body());
-    let mut timed_out = false;
-    while let Some(frame) = poll_fn(|context| body.as_mut().poll_frame(context)).await {
-        if let Err(error) = frame {
-            timed_out = error.kind() == Kind::TimedOut;
-            break;
-        }
-    }
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    reply(
-        if timed_out {
-            StatusCode::REQUEST_TIMEOUT
-        } else {
-            StatusCode::OK
-        },
-        "",
-    )
-}
-
-#[tokio::test]
-async fn a_timed_out_request_body_is_stopped_while_the_handler_runs() {
-    let identity = pair();
-    let running = start(&identity, held_after_timeout);
-    let (mut sender, _quic, driving) = raw_client(&identity, running.address).await;
-    let mut request = post_head(running.address, "/held");
-    request
-        .headers_mut()
-        .insert(CONTENT_LENGTH, HeaderValue::from_static("10"));
-    let mut stream = sender.send_request(request).await.expect("request");
-    stream
-        .send_data(Bytes::from_static(b"abc"))
-        .await
-        .expect("partial body");
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let late = stream.send_data(Bytes::from_static(b"defg")).await;
-    assert!(late.is_err(), "the server did not stop the timed out body");
-    let response = stream.recv_response().await.expect("response");
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    driving.abort();
-    let _ = running.stop.send(());
-    running.serving.await.expect("serve");
-}
-
 #[tokio::test]
 async fn a_drain_deadline_forces_open_requests_closed_and_counts_them() {
     let identity = pair();

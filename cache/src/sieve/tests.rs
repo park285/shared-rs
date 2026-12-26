@@ -58,13 +58,17 @@ fn assert_list_invariants<K: Clone + Eq + Hash + std::fmt::Debug, V>(cache: &Sie
         back_cursor = slot.prev;
     }
     let deadline = |id: SlotId| cache.slots[id.index()].as_ref().unwrap().expires_at;
+    let mut inversions = 0;
     for &[older, newer] in backward.array_windows() {
         if let Some(at) = deadline(newer)
             && deadline(older).is_none_or(|prior| prior > at)
         {
-            assert!(cache.first_inverted_expiry.is_some_and(|first| first <= at));
+            inversions += 1;
+            assert!(cache.expiry.first.is_some_and(|first| first <= at));
         }
     }
+    assert_eq!(cache.expiry.inversions, inversions);
+    assert_eq!(cache.expiry.first.is_none(), inversions == 0);
     backward.reverse();
     assert_eq!(
         (forward.len(), total_bytes, forward),
@@ -177,6 +181,38 @@ fn overflowing_weight_evicts_instead_of_wrapping_total_bytes() {
         (true, false, true, 1, 1, 1)
     );
     assert_invariants(&cache);
+}
+
+#[test]
+fn fullness_at_the_byte_limit_depends_on_whether_zero_weight_is_admissible() {
+    for (limits, full) in [
+        (Limits::entries(2), false),
+        (Limits::entries(2).with_max_entry_bytes(usize::MAX), true),
+        (Limits::with_bytes(2, usize::MAX), true),
+    ] {
+        let mut cache = SieveCache::new(limits);
+        assert!(
+            cache
+                .insert_with("a", 1, InsertOptions::weighted(usize::MAX))
+                .stored
+        );
+        assert_eq!(cache.is_full(), full);
+        assert!(
+            !cache
+                .insert_with("b", 2, InsertOptions::only_if_room(1))
+                .stored
+        );
+        assert_eq!(
+            cache
+                .insert_with("b", 2, InsertOptions::only_if_room(0))
+                .stored,
+            !full
+        );
+        let replacement = cache.insert_with("a", 3, InsertOptions::only_if_room(usize::MAX));
+        assert!(replacement.stored && replacement.replaced);
+        assert_eq!(cache.bytes(), usize::MAX);
+        assert_invariants(&cache);
+    }
 }
 
 #[test]
@@ -335,12 +371,34 @@ fn an_unbounded_deadline_cannot_hide_a_later_insertion_that_expires() {
             expires_at,
         });
     }
-    assert!(cache.first_inverted_expiry.is_some());
+    assert!(cache.expiry.first.is_some());
     let mut values = Vec::new();
     let removed = cache.purge_expired_into(start, &mut values);
     assert_eq!((removed.count, values), (2, vec![2, 0]));
-    assert!(cache.first_inverted_expiry.is_none());
+    assert!(cache.expiry.first.is_none());
     assert_eq!(cache.purge_expired(start), Removed::default());
+    assert_invariants(&cache);
+}
+
+#[test]
+fn removing_between_inverted_deadlines_preserves_the_surviving_expiration() {
+    let base = Instant::now();
+    let at = |seconds| base + Duration::from_secs(seconds);
+    let mut cache = SieveCache::new(Limits::with_ttl(4, Duration::from_secs(10)));
+    for (key, time) in [(1, 9), (2, 6), (3, 0), (4, 8)] {
+        assert!(cache.insert_at(key, key, at(time)).stored);
+    }
+    assert_eq!(cache.remove(&2), Some(2));
+    assert_invariants(&cache);
+    let mut replaced = cache.clone();
+    let outcome = replaced.insert_at(3, 30, at(10));
+    assert_eq!(outcome.evicted.expired, 1);
+    assert_invariants(&replaced);
+    assert_eq!(replaced.purge_expired(at(18)).count, 1);
+    assert_eq!(replaced.get_at(&3, at(18)), Some(&30));
+    let mut expired = Vec::new();
+    cache.purge_expired_into(at(10), &mut expired);
+    assert_eq!(expired, [3]);
     assert_invariants(&cache);
 }
 
@@ -402,6 +460,72 @@ fn out_of_order_expirations_survive_replacement_clone_and_slot_reuse() {
     let _ = cache.insert_with(1, 8, InsertOptions::weighted(4).at(at(0)));
     assert_eq!(cache.purge_expired(at(10)), Removed { count: 1, bytes: 4 });
     assert_invariants(&cache);
+}
+
+#[test]
+fn a_mixed_sweep_keeps_the_hand_and_rebuilds_deadlines_across_removed_runs() {
+    let base = Instant::now();
+    let at = |seconds| base + Duration::from_secs(seconds);
+    let mut cache = SieveCache::new(Limits::with_ttl(8, Duration::from_secs(10)));
+    for (key, time) in [
+        (1, 18),
+        (2, 16),
+        (3, 0),
+        (4, 1),
+        (5, 6),
+        (6, 0),
+        (7, 15),
+        (8, 1),
+    ] {
+        assert!(
+            cache
+                .insert_with(key, key, InsertOptions::weighted(key).at(at(time)))
+                .stored
+        );
+    }
+    assert_eq!(cache.get_at(&1, base), Some(&1));
+    assert_eq!(cache.evict_one(), Some(2));
+    let mut values = vec![99];
+    let removed = cache.purge_expired_into(at(11), &mut values);
+    assert_eq!(
+        removed,
+        Removed {
+            count: 4,
+            bytes: 21
+        }
+    );
+    assert_eq!(values, [99, 8, 6, 4, 3]);
+    assert_eq!(cache.bytes(), 13);
+    assert_invariants(&cache);
+    let mut copy = cache.clone();
+    assert_eq!(copy.evict_one(), Some(5));
+    assert_eq!(cache.purge_expired(at(16)), Removed { count: 1, bytes: 5 });
+    assert_eq!(cache.purge_expired(at(25)), Removed { count: 1, bytes: 7 });
+    assert_eq!(cache.evict_one(), Some(1));
+    assert_invariants(&cache);
+}
+
+#[test]
+fn closing_a_gap_preserves_the_new_deadline_inversion_before_the_ordered_tail() {
+    let base = Instant::now();
+    let at = |seconds| base + Duration::from_secs(seconds);
+    let mut cache = SieveCache::new(Limits::with_ttl(8, Duration::from_secs(10)));
+    for (key, time) in [0, 1, 12, 14, 0, 2, 8, 10].into_iter().enumerate() {
+        assert!(cache.insert_at(key, key, at(time)).stored);
+    }
+    let mut values = Vec::new();
+    for (time, expected) in [
+        (12, &[5, 4, 1, 0][..]),
+        (18, &[6]),
+        (20, &[7]),
+        (22, &[2]),
+        (24, &[3]),
+    ] {
+        values.clear();
+        cache.purge_expired_into(at(time), &mut values);
+        assert_eq!(values, expected);
+        assert_invariants(&cache);
+    }
 }
 
 #[test]
@@ -469,6 +593,95 @@ fn sieve_retains_hot_entries_during_one_shot_scan_and_quiet_peek() {
     assert_eq!(
         (touch_hot, quiet_a, after_scan, wrap, cache.len()),
         (Some(1), (Some(2), Some(2)), (Some(1), None), true, 3)
+    );
+    assert_invariants(&cache);
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CollidingKey(u8);
+
+thread_local! {
+    static HASHES_LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+impl Hash for CollidingKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        if let Some(left) = HASHES_LEFT.get() {
+            if left == 0 {
+                std::panic::panic_any(self.0);
+            }
+            HASHES_LEFT.set(Some(left - 1));
+        }
+        0_u8.hash(state);
+    }
+}
+
+fn interrupted_insert(
+    cache: &mut SieveCache<CollidingKey, u8>,
+    options: InsertOptions,
+    successful_hashes: usize,
+) -> u8 {
+    std::thread::scope(|scope| {
+        let insert = scope.spawn(|| {
+            HASHES_LEFT.set(Some(successful_hashes));
+            cache.insert_with(CollidingKey(0), 0, options)
+        });
+        *insert.join().unwrap_err().downcast::<u8>().unwrap()
+    })
+}
+
+#[test]
+fn a_panicking_hash_cannot_publish_a_slot_without_its_index_entry() {
+    let mut cache = SieveCache::new(Limits::with_ttl(2, Duration::from_secs(10)));
+    let start = Instant::now();
+    let options = InsertOptions::weighted(3).at(start);
+    assert!(cache.insert_with(CollidingKey(1), 1, options).stored);
+    for key in 2..=3 {
+        assert_eq!(interrupted_insert(&mut cache, options, 1), 0);
+        assert_eq!(cache.values().copied().collect::<Vec<_>>(), [1]);
+        assert_invariants(&cache);
+        assert!(cache.insert_with(CollidingKey(key), key, options).stored);
+        assert_eq!(cache.remove(&CollidingKey(key)), Some(key));
+    }
+    assert_eq!(
+        cache.purge_expired(start + Duration::from_secs(10)),
+        Removed { count: 1, bytes: 3 }
+    );
+    assert_invariants(&cache);
+}
+
+#[test]
+fn an_interrupted_in_place_rehash_keeps_only_reachable_entries() {
+    let mut cache = SieveCache::new(Limits::with_ttl(28, Duration::from_secs(10)));
+    let start = Instant::now();
+    let options = InsertOptions::weighted(3).at(start);
+    for key in 1..=28 {
+        let at = start + Duration::from_secs(u64::from(key % 2));
+        assert!(
+            cache
+                .insert_with(CollidingKey(key), key, options.at(at))
+                .stored
+        );
+    }
+    for key in 1..=15 {
+        assert_eq!(cache.remove(&CollidingKey(key)), Some(key));
+    }
+    let interrupted = interrupted_insert(&mut cache, options, 3);
+    assert!((16..=28).contains(&interrupted));
+    assert_invariants(&cache);
+    let survivor = *cache.values().next().expect("already rehashed");
+    assert_eq!(
+        cache.peek_at(&CollidingKey(survivor), start),
+        Some(&survivor)
+    );
+    assert_eq!(cache.peek_at(&CollidingKey(interrupted), start), None);
+    let replacement = cache.insert_with(CollidingKey(interrupted), 99, options);
+    assert!(replacement.stored && !replacement.replaced);
+    assert_eq!(cache.evict_one(), Some(survivor));
+    assert_eq!(cache.peek_at(&CollidingKey(interrupted), start), Some(&99));
+    assert_eq!(
+        cache.purge_expired(start + Duration::from_secs(10)),
+        Removed { count: 1, bytes: 3 }
     );
     assert_invariants(&cache);
 }

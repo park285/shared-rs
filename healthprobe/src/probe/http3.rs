@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use http::{HeaderValue, Method, Request};
 use http_body_util::Empty;
-use iris_h3::{Client, ClientConfig, QuicSettings};
+use iris_h3::{ClientConfig, QuicSettings};
 
 use super::{
     API_KEY, BODY_LIMIT, Cause, ClientError, ClientKey, Error, Settings, TargetUrl, read_error,
@@ -15,7 +15,7 @@ async fn config(settings: &Settings) -> Result<&ClientConfig, ClientError> {
         }
         let ca_file = settings.ca_file.clone().ok_or(ClientError::CaRequired)?;
         tokio::task::spawn_blocking(move || {
-            let anchors = iris_h3::load_trust_anchors(&ca_file).map_err(ClientError::Tls)?;
+            let anchors = iris_h3::load_trust_anchors(&ca_file)?;
             iris_h3::client_config(&anchors, QuicSettings::STACK).map_err(ClientError::Tls)
         })
         .await
@@ -32,7 +32,7 @@ pub async fn get(
     key: Option<&HeaderValue>,
     settings: &Settings,
 ) -> Result<Bytes, Error> {
-    let config = config(settings).await.map_err(Error::Client)?;
+    let config = config(settings).await?;
     let client = settings.pool.get_or_create(
         ClientKey::new(
             target.host(),
@@ -41,14 +41,6 @@ pub async fn get(
         ),
         config,
     );
-    exchange(&client, target, key).await
-}
-
-async fn exchange(
-    client: &Client,
-    target: &TargetUrl,
-    key: Option<&HeaderValue>,
-) -> Result<Bytes, Error> {
     let mut message = Request::new(Empty::new());
     *message.method_mut() = Method::GET;
     *message.uri_mut() = target.uri().clone();

@@ -165,9 +165,8 @@ impl Server {
         B: Body<Data = Bytes> + Send + Unpin + 'static,
     {
         let certificates = Arc::clone(&self.certificates);
-        let (first, interval) = (self.first_reload, self.reload_interval);
         let reload = DropGuard::new(
-            tokio::spawn(async move { certificates.run(first, interval).await }),
+            tokio::spawn(certificates.run(self.first_reload, self.reload_interval)),
             |task| task.abort(),
         );
         let (closing, closed) = watch::channel(());
@@ -222,8 +221,7 @@ impl Server {
             return Drained::Complete;
         }
         let (requests, deliveries) = pending.counts();
-        connections.abort_all();
-        while connections.join_next().await.is_some() {}
+        connections.shutdown().await;
         tracing::warn!(
             requests,
             deliveries,
@@ -456,6 +454,7 @@ where
         if !send_frame(sender, frame).await {
             return false;
         }
+        tokio::task::consume_budget().await;
     }
     true
 }

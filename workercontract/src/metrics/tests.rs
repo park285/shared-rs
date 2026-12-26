@@ -188,6 +188,35 @@ fn observation_series_follow_availability() {
 }
 
 #[test]
+fn worker_values_keep_counts_durations_and_timestamps_distinct() {
+    let families = fixture_registry().metrics(sample_at(OBSERVED));
+    let value = |suffix| {
+        family(&families, suffix)
+            .samples
+            .iter()
+            .find(|sample| sample.labels["worker"] == "webhook_inbox")
+            .map(|sample| sample.value)
+    };
+    assert_eq!(value("enabled"), Some(MetricValue::Flag(true)));
+    assert_eq!(value("in_flight"), Some(MetricValue::Count(2)));
+    assert_eq!(
+        value("max_queue_age_seconds"),
+        Some(MetricValue::Seconds { millis: 600_000 })
+    );
+    assert_eq!(
+        value("oldest_in_flight_age_seconds"),
+        Some(MetricValue::Seconds { millis: 481 })
+    );
+    assert_eq!(
+        value("queue_snapshot_last_success_timestamp_seconds"),
+        Some(MetricValue::Timestamp {
+            millis: OBSERVED - 16_000
+        })
+    );
+    assert_eq!(value("queue_depth"), None);
+}
+
+#[test]
 fn values_render_without_float_rounding() {
     for (value, text) in [
         (MetricValue::Flag(true), "1"),
@@ -246,6 +275,171 @@ fn exposition_escapes_help_and_label_values() {
 }
 
 #[test]
+fn dense_escapes_do_not_fragment_unbuffered_writes() {
+    #[derive(Default)]
+    struct Sink {
+        calls: usize,
+        bytes: Vec<u8>,
+    }
+
+    impl std::io::Write for Sink {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.calls += 1;
+            self.bytes.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let family = MetricFamily {
+        name: "items",
+        help: "queue\nsize",
+        kind: MetricType::Gauge,
+        samples: vec![MetricSample {
+            labels: Labels::from([("key", "한\"\\\n".repeat(1024))]),
+            value: MetricValue::Count(3),
+        }],
+    };
+    let mut out = Sink::default();
+    write_prometheus(&mut out, &[family]).unwrap();
+    let label = "한\\\"\\\\\\n".repeat(1024);
+    let expected =
+        format!("# HELP items queue\\nsize\n# TYPE items gauge\nitems{{key=\"{label}\"}} 3\n");
+    assert_eq!(out.bytes, expected.as_bytes());
+    assert!(out.calls <= 2, "{} writes", out.calls);
+}
+
+#[test]
+fn large_plain_labels_are_written_directly_without_copying_the_sample() {
+    struct Sink<'a> {
+        label: &'a [u8],
+        direct: bool,
+        other: Vec<u8>,
+    }
+
+    impl std::io::Write for Sink<'_> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if std::ptr::eq(bytes, self.label) {
+                self.direct = true;
+            } else {
+                assert!(bytes.len() < 1024);
+                self.other.extend_from_slice(bytes);
+            }
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            panic!("the caller owns flushing")
+        }
+    }
+
+    let families = [MetricFamily {
+        name: "items",
+        help: "size",
+        kind: MetricType::Gauge,
+        samples: vec![MetricSample {
+            labels: Labels::from([("key", "a".repeat(64 << 20))]),
+            value: MetricValue::Count(3),
+        }],
+    }];
+    let mut out = Sink {
+        label: families[0].samples[0].labels["key"].as_bytes(),
+        direct: false,
+        other: Vec::new(),
+    };
+    write_prometheus(&mut out, &families).unwrap();
+    assert!(out.direct);
+    assert_eq!(
+        out.other,
+        b"# HELP items size\n# TYPE items gauge\nitems{key=\"\"} 3\n"
+    );
+}
+
+#[test]
+fn a_failed_buffered_write_is_not_retried_on_drop() {
+    #[derive(Default)]
+    struct FailOnce {
+        calls: usize,
+        bytes: Vec<u8>,
+    }
+
+    impl std::io::Write for FailOnce {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.calls += 1;
+            if self.calls == 2 {
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            let size = bytes.len().min(3);
+            self.bytes.extend_from_slice(&bytes[..size]);
+            Ok(size)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut out = FailOnce::default();
+    let family = MetricFamily {
+        name: "items",
+        help: "size",
+        kind: MetricType::Gauge,
+        samples: vec![MetricSample {
+            labels: Labels::from([("key", "\"".repeat(32_768))]),
+            value: MetricValue::Count(3),
+        }],
+    };
+    let error = write_prometheus(&mut out, &[family]).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+    assert_eq!(out.bytes, b"# H");
+}
+
+#[test]
+fn family_output_propagates_write_errors_inside_an_escaped_label() {
+    struct ShortWriter {
+        remaining: usize,
+        written: Vec<u8>,
+    }
+
+    impl std::io::Write for ShortWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if self.remaining == 0 {
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            let size = self.remaining.min(bytes.len()).min(3);
+            self.written.extend_from_slice(&bytes[..size]);
+            self.remaining -= size;
+            Ok(size)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let family = MetricFamily {
+        name: "items",
+        help: "queue\nsize",
+        kind: MetricType::Gauge,
+        samples: vec![MetricSample {
+            labels: Labels::from([("key", "한\"줄".to_owned())]),
+            value: MetricValue::Count(3),
+        }],
+    };
+    let prefix = "# HELP items queue\\nsize\n# TYPE items gauge\nitems{key=\"한\\";
+    let mut out = ShortWriter {
+        remaining: prefix.len(),
+        written: Vec::new(),
+    };
+    let error = write_prometheus(&mut out, &[family]).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+    assert_eq!(out.written, prefix.as_bytes());
+}
+
+#[test]
 fn streaming_write_prometheus_matches_family_output_byte_for_byte() {
     let registry = fixture_registry();
     let observed = sample_at(OBSERVED);
@@ -290,11 +484,17 @@ fn each_exposition_observes_each_worker_once() {
     );
 }
 
-struct FailedWriter;
+struct FailOnceAfter(usize);
 
-impl fmt::Write for FailedWriter {
-    fn write_str(&mut self, _: &str) -> fmt::Result {
-        Err(fmt::Error)
+impl fmt::Write for FailOnceAfter {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        if let Some(remaining) = self.0.checked_sub(text.len()) {
+            self.0 = remaining;
+            Ok(())
+        } else {
+            self.0 = usize::MAX;
+            Err(fmt::Error)
+        }
     }
 }
 
@@ -302,9 +502,25 @@ impl fmt::Write for FailedWriter {
 fn failed_profile_output_stops_before_observing_workers() {
     let reads = Arc::new(AtomicUsize::new(0));
     let registry = observed_registry(&reads);
-    let result = registry.write_prometheus(&mut FailedWriter, sample_at(OBSERVED));
+    let result = registry.write_prometheus(&mut FailOnceAfter(0), sample_at(OBSERVED));
     assert!(result.is_err());
     assert_eq!(reads.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn streaming_propagates_a_single_error_in_worker_samples() {
+    let registry = fixture_registry();
+    let observed = sample_at(OBSERVED);
+    let mut text = String::new();
+    registry.write_prometheus(&mut text, observed).unwrap();
+    for suffix in ["enabled", "running_workers", "attempts_total"] {
+        let start = text.find(&format!("iris_stack_worker_{suffix}{{")).unwrap();
+        let mut writer = FailOnceAfter(start);
+        assert!(
+            registry.write_prometheus(&mut writer, observed).is_err(),
+            "{suffix}"
+        );
+    }
 }
 
 #[test]
@@ -368,5 +584,6 @@ fn streaming_write_prometheus_handles_pre_epoch_and_none_max_age() {
     let mut streamed = String::new();
     registry.write_prometheus(&mut streamed, observed).unwrap();
     assert_eq!(streamed, String::from_utf8(expected).unwrap());
+    assert!(!streamed.contains("iris_stack_worker_max_queue_age_seconds{"));
     assert!(streamed.contains("iris_stack_worker_profile_file_last_check_timestamp_seconds{runtime=\"rust\",stack_role=\"r-1\",stack_service=\"svc-a\"} -1.5\n"));
 }

@@ -1,15 +1,27 @@
 use std::fmt;
 use std::ops::Range;
+use std::sync::LazyLock;
 
 use super::samples::{self, Label};
 use super::{
-    DESCRIPTORS, Descriptor, Family, MetricValue, WORKER_FAMILIES, next_escape, write_value,
+    DESCRIPTORS, Descriptor, MetricValue, WORKER_FAMILIES, escape_help, write_escaped, write_value,
 };
 use crate::{Registry, SampleTime};
 
+static HEADERS: LazyLock<[String; DESCRIPTORS.len()]> = LazyLock::new(|| {
+    DESCRIPTORS.map(|Descriptor(name, help, kind)| {
+        format!(
+            "# HELP {name} {}\n# TYPE {name} {}\n",
+            escape_help(help),
+            kind.as_str()
+        )
+    })
+});
+
 pub(super) fn write(registry: &Registry, out: &mut impl fmt::Write, at: SampleTime) -> fmt::Result {
+    let headers = &*HEADERS;
     samples::profile_samples(registry, |family, labels, value| {
-        header(out, family)?;
+        out.write_str(&headers[family as usize])?;
         out.write_str(DESCRIPTORS[family as usize].0)?;
         out.write_char('{')?;
         write_labels(out, labels)?;
@@ -31,7 +43,7 @@ pub(super) fn write(registry: &Registry, out: &mut impl fmt::Write, at: SampleTi
     }
     let encoded = EncodedLabels { text, process };
     for family in WORKER_FAMILIES {
-        header(out, family)?;
+        out.write_str(&headers[family as usize])?;
         let name = DESCRIPTORS[family as usize].0;
         for (worker, labels) in &workers {
             worker.samples(family, |extra, value| {
@@ -43,20 +55,6 @@ pub(super) fn write(registry: &Registry, out: &mut impl fmt::Write, at: SampleTi
         }
     }
     Ok(())
-}
-
-fn header(out: &mut impl fmt::Write, family: Family) -> fmt::Result {
-    let Descriptor(name, help, kind) = DESCRIPTORS[family as usize];
-
-    out.write_str("# HELP ")?;
-    out.write_str(name)?;
-    out.write_char(' ')?;
-    write_escaped(out, help, false)?;
-    out.write_str("\n# TYPE ")?;
-    out.write_str(name)?;
-    out.write_char(' ')?;
-    out.write_str(kind.as_str())?;
-    out.write_char('\n')
 }
 
 fn label_bytes(labels: &[Label<'_>]) -> usize {
@@ -126,18 +124,8 @@ fn write_labels(out: &mut impl fmt::Write, labels: &[Label<'_>]) -> fmt::Result 
         }
         out.write_str(name)?;
         out.write_str("=\"")?;
-        write_escaped(out, value, true)?;
+        write_escaped(value, true, |s| out.write_str(s))?;
         out.write_char('"')?;
     }
     Ok(())
-}
-
-fn write_escaped(out: &mut impl fmt::Write, text: &str, quote: bool) -> fmt::Result {
-    let mut rest = text;
-    while let Some((pos, replacement)) = next_escape(rest, quote) {
-        out.write_str(&rest[..pos])?;
-        out.write_str(replacement)?;
-        rest = &rest[pos + 1..];
-    }
-    out.write_str(rest)
 }

@@ -7,38 +7,52 @@ use jiff::tz::TimeZone;
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
+const fn needs_escape(byte: u8) -> bool {
+    matches!(byte, 0..=0x1f | b'"' | b'\\')
+}
+
 pub fn string(out: &mut Vec<u8>, text: &str) {
+    const BLOCK: usize = 16;
     out.push(b'"');
+    let bytes = text.as_bytes();
+    let (blocks, _) = bytes.as_chunks::<BLOCK>();
+    let plain = blocks
+        .iter()
+        .take_while(|block| {
+            !block
+                .iter()
+                .fold(false, |any, &byte| any | needs_escape(byte))
+        })
+        .count()
+        * BLOCK;
     let mut start = 0;
-    for (index, letter) in text.char_indices() {
-        let short = short_escape(letter);
-        if short.is_none() && letter >= ' ' {
+    for (index, &byte) in bytes.iter().enumerate().skip(plain) {
+        if !needs_escape(byte) {
             continue;
         }
-        out.extend_from_slice(&text.as_bytes()[start..index]);
-        if let Some(escape) = short {
-            out.extend_from_slice(escape.as_bytes());
+        out.extend_from_slice(&bytes[start..index]);
+        if let Some(escape) = short_escape(byte) {
+            out.extend_from_slice(escape);
         } else {
-            let byte = letter as u8;
             out.extend_from_slice(b"\\u00");
             out.push(HEX[usize::from(byte >> 4)]);
             out.push(HEX[usize::from(byte & 0x0f)]);
         }
-        start = index + letter.len_utf8();
+        start = index + 1;
     }
-    out.extend_from_slice(&text.as_bytes()[start..]);
+    out.extend_from_slice(&bytes[start..]);
     out.push(b'"');
 }
 
-const fn short_escape(letter: char) -> Option<&'static str> {
-    match letter {
-        '"' => Some("\\\""),
-        '\\' => Some("\\\\"),
-        '\u{8}' => Some("\\b"),
-        '\u{c}' => Some("\\f"),
-        '\n' => Some("\\n"),
-        '\r' => Some("\\r"),
-        '\t' => Some("\\t"),
+const fn short_escape(byte: u8) -> Option<&'static [u8; 2]> {
+    match byte {
+        b'"' => Some(b"\\\""),
+        b'\\' => Some(b"\\\\"),
+        8 => Some(b"\\b"),
+        12 => Some(b"\\f"),
+        b'\n' => Some(b"\\n"),
+        b'\r' => Some(b"\\r"),
+        b'\t' => Some(b"\\t"),
         _ => None,
     }
 }

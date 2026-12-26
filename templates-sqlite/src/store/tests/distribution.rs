@@ -116,6 +116,78 @@ async fn rejected_files_do_not_regress_or_replace_the_last_valid_snapshot() {
     assert_eq!(render(&reader.snapshot()), "next room {x}");
 }
 
+#[test]
+fn a_cancelled_refresh_cannot_publish_after_a_newer_refresh() {
+    use std::sync::{Arc, mpsc};
+    use std::task::{Context, Waker};
+
+    use tokio::runtime::Builder;
+
+    let dir = TempDir::new().unwrap();
+    let public = dir.path().join("public");
+    let file = public.join(FILE);
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    let (store, reader) = runtime.block_on(async {
+        let store = create(&path(&dir)).await;
+        let publisher = SnapshotPublisher::open(&public).await.unwrap();
+        store.attach_publisher(publisher).await.unwrap();
+        let reader = TemplateReader::open(&public, contract()).await.unwrap();
+        store
+            .publish(op("edit", 1), bundle("second"))
+            .await
+            .unwrap();
+        (store, reader)
+    });
+    let second = fs::read(&file).unwrap();
+    let first = Arc::downgrade(&reader.snapshot());
+    let delayed = Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    let (release, wait) = mpsc::channel();
+    let (started, ready) = mpsc::channel();
+    let blocker = delayed.spawn_blocking(move || {
+        started.send(()).unwrap();
+        wait.recv_timeout(Duration::from_secs(10)).unwrap();
+    });
+    ready.recv_timeout(Duration::from_secs(5)).unwrap();
+    {
+        let _entered = delayed.enter();
+        let mut refresh = std::pin::pin!(reader.refresh());
+        assert!(
+            refresh
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+    }
+    assert_eq!(reader.snapshot().generation, 1);
+    runtime.block_on(async {
+        store
+            .publish(op("newer", 2), bundle("third"))
+            .await
+            .unwrap();
+        assert_eq!(
+            timeout(Duration::from_secs(3), reader.refresh())
+                .await
+                .unwrap()
+                .unwrap(),
+            3
+        );
+        store.close().await.unwrap();
+    });
+    assert!(first.upgrade().is_some());
+    fs::write(&file, second).unwrap();
+    release.send(()).unwrap();
+    delayed.block_on(blocker).unwrap();
+    let last = delayed
+        .block_on(delayed.spawn_blocking(move || reader.snapshot()))
+        .unwrap();
+    assert!(first.upgrade().is_none());
+    assert_eq!(last.generation, 3);
+    assert_eq!(render(&last), "third room {x}");
+}
+
 #[tokio::test]
 async fn readers_poll_without_notifications_and_can_start_with_the_writer_offline() {
     let dir = TempDir::new().unwrap();

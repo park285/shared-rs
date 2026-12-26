@@ -61,7 +61,7 @@ pub fn validate(migrations: &[Migration]) -> Result<(), Error> {
     }
     if let Some(foreign) = migrations
         .iter()
-        .find(|migration| migration.name.strip_suffix(".sql").is_none())
+        .find(|migration| !migration.name.ends_with(".sql"))
     {
         return Err(Error::Migrations(format!(
             "migration {} is not a .sql file",

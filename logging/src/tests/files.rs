@@ -11,23 +11,38 @@ use bytes::Bytes;
 use flate2::read::GzDecoder;
 
 use super::super::Counters;
-use super::super::file::{FILE_QUEUE_DEPTH, FileLane, FileQueue, Settings};
+use super::super::file::{FILE_QUEUE_DEPTH, FileLane, FileQueue};
 use super::super::maintenance::Trigger;
 use super::super::perm;
 use super::{Sink, clock, config, start};
 
+fn file_lane(path: &Path, max_bytes: u64) -> (FileLane, Arc<Counters>) {
+    let counters = Arc::new(Counters::default());
+    let lane = FileLane::new(
+        path.to_owned(),
+        max_bytes,
+        Arc::new(Trigger::default()),
+        Arc::clone(&counters),
+        Arc::new(clock as fn() -> SystemTime),
+    );
+    (lane, counters)
+}
+
 fn lane(dir: &Path, max_bytes: u64) -> (FileLane, Arc<Counters>, PathBuf) {
     let path = dir.join("bot.log");
     perm::ensure_file(&path).expect("log file");
-    let counters = Arc::new(Counters::default());
-    let lane = FileLane::new(Settings {
-        path: path.clone(),
-        max_bytes,
-        trigger: Arc::new(Trigger::default()),
-        counters: Arc::clone(&counters),
-        clock: Arc::new(clock as fn() -> SystemTime),
-    });
+    let (lane, counters) = file_lane(&path, max_bytes);
     (lane, counters, path)
+}
+
+fn stalled_queue(path: &Path) -> (FileQueue, Arc<Counters>) {
+    let made = std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .expect("mkfifo");
+    assert!(made.success());
+    let (lane, counters) = file_lane(path, 1 << 20);
+    (FileQueue::start(lane).expect("file writer"), counters)
 }
 
 fn names(dir: &Path) -> Vec<String> {
@@ -176,20 +191,7 @@ fn rotation_through_the_logger_compresses_into_the_archive() {
 fn a_stalled_file_writer_does_not_stall_the_logging_thread() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("bot.log");
-    let made = std::process::Command::new("mkfifo")
-        .arg(&path)
-        .status()
-        .expect("mkfifo");
-    assert!(made.success());
-    let counters = Arc::new(Counters::default());
-    let queue = FileQueue::start(FileLane::new(Settings {
-        path: path.clone(),
-        max_bytes: 1 << 20,
-        trigger: Arc::new(Trigger::default()),
-        counters: Arc::clone(&counters),
-        clock: Arc::new(clock as fn() -> SystemTime),
-    }))
-    .expect("file writer");
+    let (queue, counters) = stalled_queue(&path);
     let (finished, done) = mpsc::channel();
     let logging = std::thread::spawn(move || {
         for _ in 0..FILE_QUEUE_DEPTH {
@@ -216,20 +218,7 @@ fn a_stalled_file_writer_does_not_stall_the_logging_thread() {
 fn full_file_queue_drops_excess_lines_without_blocking() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("bot.log");
-    let made = std::process::Command::new("mkfifo")
-        .arg(&path)
-        .status()
-        .expect("mkfifo");
-    assert!(made.success());
-    let counters = Arc::new(Counters::default());
-    let queue = FileQueue::start(FileLane::new(Settings {
-        path: path.clone(),
-        max_bytes: 1 << 20,
-        trigger: Arc::new(Trigger::default()),
-        counters: Arc::clone(&counters),
-        clock: Arc::new(clock as fn() -> SystemTime),
-    }))
-    .expect("file writer");
+    let (queue, counters) = stalled_queue(&path);
     let total = FILE_QUEUE_DEPTH + 40;
     let (finished, done) = mpsc::channel();
     let logging = std::thread::spawn(move || {

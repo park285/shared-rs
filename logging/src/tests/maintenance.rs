@@ -93,6 +93,76 @@ fn mill_keeps_the_newest_distinct_backups_within_age_like_lumberjack() {
 }
 
 #[test]
+fn a_gz_log_and_its_compressed_backup_count_as_one_rotation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let plan = Plan {
+        path: dir.path().join("bot.gz"),
+        ..plan(dir.path(), 2, false)
+    };
+    let backup = |ago| {
+        plan.names()
+            .backup(Timestamp::try_from(clock() - ago).unwrap())
+    };
+    let recent = backup(HOUR);
+    let compressed = format!("{recent}.gz");
+    let previous = backup(2 * HOUR);
+    let surplus = backup(3 * HOUR);
+    for name in [&recent, &compressed, &previous, &surplus] {
+        touch(&dir.path().join(name), "backup", 0o640);
+    }
+    plan.mill().expect("mill");
+    assert_eq!(names(dir.path()), [previous, recent, compressed]);
+}
+
+#[test]
+fn a_gz_rotation_at_the_retention_limit_recovers_after_compression_fails() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let plan = Plan {
+        path: dir.path().join("bot.gz"),
+        ..plan(dir.path(), 2, true)
+    };
+    let backup = |ago| {
+        plan.names()
+            .backup(Timestamp::try_from(clock() - ago).unwrap())
+    };
+    let recent = backup(HOUR);
+    let previous = backup(2 * HOUR);
+    let surplus = backup(3 * HOUR);
+    let packed = format!("{recent}.gz");
+    let blocked = format!("{previous}.gz");
+    let archive = dir.path().join("archive");
+    for (name, body) in [
+        (&recent, "recent"),
+        (&packed, "partial"),
+        (&previous, "previous"),
+        (&surplus, "surplus"),
+    ] {
+        touch(&dir.path().join(name), body, 0o640);
+    }
+    fs::create_dir(dir.path().join(&blocked)).unwrap();
+    assert_eq!(plan.mill().unwrap_err().kind(), std::io::ErrorKind::Other);
+    move_and_prune(&plan).expect("archive completed rotation");
+    assert_eq!(names(&archive), [packed.as_str()]);
+    assert_eq!(
+        fs::read_to_string(dir.path().join(&previous)).unwrap(),
+        "previous"
+    );
+    assert!(!dir.path().join(&surplus).exists());
+
+    fs::remove_dir(dir.path().join(&blocked)).unwrap();
+    plan.run_once();
+    assert_eq!(names(dir.path()), ["archive"]);
+    assert_eq!(names(&archive), [blocked.as_str(), packed.as_str()]);
+    for (name, expected) in [(blocked, "previous"), (packed, "recent")] {
+        let mut text = String::new();
+        GzDecoder::new(File::open(archive.join(name)).unwrap())
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, expected);
+    }
+}
+
+#[test]
 fn mill_compresses_kept_backups_and_replaces_partial_archives() {
     let dir = tempfile::tempdir().expect("tempdir");
     let [recent, middle, _, _] = seed(dir.path());
@@ -156,6 +226,24 @@ fn archive_moves_finished_backups_and_prunes_by_count_and_age() {
     assert_eq!(mode(&archive.join(&done)), 0o640);
     assert_eq!(fs::read_to_string(&target).expect("target"), "target");
     assert_eq!(mode(&target), 0o600);
+}
+
+#[test]
+fn age_pruning_keeps_the_cutoff_and_removes_older_files_below_the_count_limit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let archive = dir.path().join("archive");
+    fs::create_dir(&archive).expect("archive");
+    let cutoff = stamp(24 * HOUR);
+    let expired = stamp(24 * HOUR + Duration::from_millis(1));
+    for name in [&cutoff, &expired] {
+        touch(&dir.path().join(name), "backup", 0o640);
+        touch(&archive.join(format!("{name}.gz")), "archived", 0o640);
+    }
+    let plan = plan(dir.path(), 5, false);
+    plan.mill().expect("mill");
+    move_and_prune(&plan).expect("archive");
+    assert_eq!(names(dir.path()), ["archive", cutoff.as_str()]);
+    assert_eq!(names(&archive), [format!("{cutoff}.gz")]);
 }
 
 #[test]

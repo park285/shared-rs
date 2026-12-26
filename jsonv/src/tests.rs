@@ -106,6 +106,236 @@ fn refuses_malformed_and_ambiguous_json() {
 }
 
 #[test]
+fn trailing_commas_require_another_element_after_whitespace() {
+    let array = "[1, \t]";
+    let object = r#"{"a":1,  }"#;
+    let array_error = Invalid::at(array.len() - 1, Reason::Syntax);
+    let object_error = Invalid::at(object.len() - 1, Reason::Syntax);
+    assert_eq!(validate(array).unwrap_err(), array_error);
+    assert_eq!(from_str::<Vec<u8>>(array).unwrap_err(), array_error);
+    assert_eq!(validate(object).unwrap_err(), object_error);
+    assert_eq!(
+        from_str::<BTreeMap<String, u8>>(object).unwrap_err(),
+        object_error
+    );
+}
+
+#[test]
+fn defaulted_tuple_fields_do_not_read_past_the_array() {
+    #[derive(Debug, PartialEq, Eq, Deserialize)]
+    struct Pair(#[serde(default)] u8, #[serde(default)] u8);
+
+    assert_eq!(from_str::<Pair>("[]"), Ok(Pair(0, 0)));
+    assert_eq!(from_str::<(Pair, u8)>("[[],1]"), Ok((Pair(0, 0), 1)));
+    assert_eq!(
+        from_str::<Pair>("[] 1"),
+        Err(Invalid::at(3, Reason::Trailing))
+    );
+}
+
+#[test]
+fn repeated_map_access_does_not_read_past_the_object() {
+    #[derive(Debug, PartialEq, Eq)]
+    struct EmptyMap;
+
+    impl<'de> Deserialize<'de> for EmptyMap {
+        fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+            de.deserialize_map(Self)
+        }
+    }
+
+    impl<'de> serde::de::Visitor<'de> for EmptyMap {
+        type Value = Self;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an empty object")
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Self, M::Error> {
+            for _ in 0..2 {
+                assert_eq!(map.next_entry::<&str, u8>()?, None);
+            }
+            Ok(self)
+        }
+    }
+
+    assert_eq!(from_str::<(EmptyMap, u8)>("[{},1]"), Ok((EmptyMap, 1)));
+    assert_eq!(
+        from_str::<EmptyMap>(r#"{} "x":1"#),
+        Err(Invalid::at(3, Reason::Trailing))
+    );
+}
+
+#[test]
+fn returning_after_a_key_still_validates_its_value_and_the_remaining_fields() {
+    #[derive(Debug, PartialEq, Eq)]
+    struct FirstKey(String);
+
+    impl<'de> Deserialize<'de> for FirstKey {
+        fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+            de.deserialize_map(FirstKeyVisitor)
+        }
+    }
+
+    struct FirstKeyVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for FirstKeyVisitor {
+        type Value = FirstKey;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a nonempty object")
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<FirstKey, M::Error> {
+            Ok(FirstKey(map.next_key()?.expect("first key")))
+        }
+    }
+
+    assert_eq!(
+        from_str::<(FirstKey, u8)>(r#"[{"a":[1,2],"b":3},4]"#),
+        Ok((FirstKey("a".to_owned()), 4))
+    );
+    for input in [
+        r#"{"a":}"#,
+        r#"{"a":,"b":1}"#,
+        r#"{"a":{"x":1,"\u0078":2}}"#,
+        r#"{"a":1,"\u0061":2}"#,
+        r#"{"a":true,"b":1e400}"#,
+    ] {
+        let expected = validate(input).unwrap_err();
+        assert_eq!(from_str::<FirstKey>(input), Err(expected), "{input}");
+    }
+}
+
+#[test]
+fn caught_value_errors_still_validate_the_whole_value() {
+    #[derive(Debug, PartialEq, Eq)]
+    struct Tolerant(Option<u8>);
+
+    impl<'de> Deserialize<'de> for Tolerant {
+        fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+            de.deserialize_map(Self(None))
+        }
+    }
+
+    impl<'de> serde::de::Visitor<'de> for Tolerant {
+        type Value = Self;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an object with an optional byte")
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Self, M::Error> {
+            if map.next_key::<&str>()? == Some("list") {
+                let _ = map.next_value::<Vec<u8>>();
+                return Ok(Self(map.next_entry::<&str, u8>()?.map(|(_, value)| value)));
+            }
+            Ok(Self(map.next_value::<u8>().ok()))
+        }
+    }
+
+    assert_eq!(from_str(r#"{"n":256}"#), Ok(Tolerant(None)));
+    assert_eq!(from_str(r#"{"n":7}"#), Ok(Tolerant(Some(7))));
+    let shallow = Syntax {
+        max_depth: 2,
+        ..Syntax::STRICT
+    };
+    assert_eq!(
+        shallow.from_str(r#"{"list":[1,256],"next":9}"#),
+        Ok(Tolerant(Some(9)))
+    );
+    for input in [
+        r#"{"n":01}"#,
+        r#"{"n":1e}"#,
+        r#"{"n":1e400}"#,
+        r#"{"n":}"#,
+        r#"{"n":256,"\u006e":8}"#,
+        r#"{"list":[1,02],"next":9}"#,
+    ] {
+        let error = validate(input).unwrap_err();
+        assert_eq!(from_str::<Tolerant>(input), Err(error), "{input}");
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct LastByte(Option<u8>);
+
+impl<'de> Deserialize<'de> for LastByte {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        de.deserialize_any(Self(None))
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for LastByte {
+    type Value = Self;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an array or object of optional bytes")
+    }
+
+    fn visit_map<M: serde::de::MapAccess<'de>>(mut self, mut map: M) -> Result<Self, M::Error> {
+        while let Ok(Some(_)) = map.next_key::<String>() {
+            self.0 = map.next_value::<u8>().ok();
+        }
+        Ok(self)
+    }
+
+    fn visit_seq<S: serde::de::SeqAccess<'de>>(mut self, mut seq: S) -> Result<Self, S::Error> {
+        for _ in 0..3 {
+            match seq.next_element::<u8>() {
+                Ok(None) => break,
+                Ok(Some(value)) => self.0 = Some(value),
+                Err(_) => self.0 = None,
+            }
+        }
+        Ok(self)
+    }
+}
+
+#[test]
+fn caught_key_and_skip_errors_cannot_resume_inside_a_malformed_value() {
+    for input in [
+        r#"{"n":01}"#,
+        r#"{"n":01,"ok":2}"#,
+        r#"{"n":1,}"#,
+        r#"{"n"}"#,
+        r#"{"n":0,"n":2}"#,
+        r#"{"n":{"x":1,"\u0078":2}}"#,
+    ] {
+        assert_eq!(
+            from_str::<LastByte>(input),
+            Err(validate(input).unwrap_err()),
+            "{input}"
+        );
+    }
+    assert_eq!(from_str(r#"{"n":256,"ok":2}"#), Ok(LastByte(Some(2))));
+}
+
+#[test]
+fn caught_element_errors_revalidate_before_advancing_or_finishing() {
+    for input in [
+        "[1e]",
+        "[1e400]",
+        "[01]",
+        "[1,]",
+        "[1,2,1e]",
+        "[1,2,]",
+        "[[01],7]",
+        r#"[{"x":1,"\u0078":2},7]"#,
+    ] {
+        assert_eq!(
+            from_str::<LastByte>(input),
+            Err(validate(input).unwrap_err()),
+            "{input}"
+        );
+    }
+    assert_eq!(from_str("[256,7]"), Ok(LastByte(Some(7))));
+    assert_eq!(from_str("[1,2,256]"), Ok(LastByte(None)));
+    assert_eq!(from_str("[[1,2],9]"), Ok(LastByte(Some(9))));
+    assert!(from_str::<(u8,)>("[1,2]").is_err());
+}
+
+#[test]
 fn validate_and_from_bytes_report_utf8_offset() {
     assert_eq!(validate_bytes(br#" {"a":1} "#), Ok(()));
     let invalid = validate_bytes(b"\"\xff\"").unwrap_err();
@@ -532,6 +762,29 @@ fn dynamic_numbers_and_typed_integers_have_different_ranges() {
     );
     assert!(validate(&"9".repeat(308)).is_ok());
     assert!(validate(&format!("1{}", "0".repeat(308))).is_ok());
+}
+
+#[test]
+fn sibling_keys_are_independent_without_forgetting_the_parent() {
+    let valid = r#"[{"a":{"\u0061":1},"b":{"a":2}},{"a":{"a":3}}]"#;
+    let parsed: Vec<BTreeMap<String, BTreeMap<String, u8>>> = from_str(valid).unwrap();
+    assert_eq!(
+        (
+            parsed[0]["a"]["a"],
+            parsed[0]["b"]["a"],
+            parsed[1]["a"]["a"]
+        ),
+        (1, 2, 3)
+    );
+    assert_eq!(from_str::<RawJson>(valid).unwrap().as_str(), valid);
+    let invalid = r#"{"a":{"a":1},"b":{"a":2},"\u0061":{}}"#;
+    let offset = invalid.find(r#""\u0061""#).unwrap();
+    let expected = Invalid::at(offset, Reason::DuplicateKey("a".to_owned()));
+    assert_eq!(validate(invalid), Err(expected.clone()));
+    assert_eq!(
+        from_str::<BTreeMap<String, RawJson>>(invalid),
+        Err(expected)
+    );
 }
 
 #[test]

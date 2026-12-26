@@ -12,10 +12,16 @@ use crate::keys::ObjectKeys;
 use crate::parser::Parser;
 use crate::raw::RAW_JSON_VERIFIED_TOKEN;
 
+enum SeqState {
+    Next,
+    Pending,
+    Done,
+}
+
 pub struct SeqAccess<'a, 'de> {
     de: &'a mut Parser<'de>,
     first: bool,
-    pub ended: bool,
+    state: SeqState,
 }
 
 impl<'a, 'de> SeqAccess<'a, 'de> {
@@ -23,8 +29,24 @@ impl<'a, 'de> SeqAccess<'a, 'de> {
         Self {
             de,
             first: true,
-            ended: false,
+            state: SeqState::Next,
         }
+    }
+
+    fn skip_pending(&mut self) -> Result<(), Invalid> {
+        if matches!(self.state, SeqState::Pending) {
+            self.de.try_value(Parser::skip_value)?;
+            self.state = SeqState::Next;
+        }
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> Result<(), Invalid> {
+        if matches!(self.state, SeqState::Done) {
+            return Ok(());
+        }
+        self.skip_pending()?;
+        self.de.expect_end(b']')
     }
 }
 
@@ -35,30 +57,27 @@ impl<'de> SerdeSeqAccess<'de> for SeqAccess<'_, 'de> {
         &mut self,
         seed: T,
     ) -> Result<Option<T::Value>, Invalid> {
-        self.de.whitespace();
-        if self.first {
-            self.first = false;
-            if self.de.peek() == Some(b']') {
-                self.de.leave();
-                self.ended = true;
-                return Ok(None);
-            }
-        } else {
-            match self.de.peek() {
-                Some(b',') => {
-                    self.de.advance(1);
-                    self.de.whitespace();
-                }
-                Some(b']') => {
-                    self.de.leave();
-                    self.ended = true;
-                    return Ok(None);
-                }
-                _ => return Err(self.de.fail(Reason::Syntax)),
-            }
+        if matches!(self.state, SeqState::Done) {
+            return Ok(None);
         }
-        seed.deserialize(&mut *self.de).map(Some)
+        self.skip_pending()?;
+        if !self.de.has_next(b']', &mut self.first)? {
+            self.de.leave();
+            self.state = SeqState::Done;
+            return Ok(None);
+        }
+        self.de
+            .try_value(|de| seed.deserialize(de))
+            .inspect_err(|_| self.state = SeqState::Pending)
+            .map(Some)
     }
+}
+
+enum MapState {
+    Key,
+    Value,
+    Done,
+    Failed(Invalid),
 }
 
 pub struct ObjectAccess<'a, 'de> {
@@ -66,31 +85,32 @@ pub struct ObjectAccess<'a, 'de> {
     seen: ObjectKeys<'de>,
     fields: Option<&'static [&'static str]>,
     first: bool,
-    pub ended: bool,
+    state: MapState,
 }
 
 impl<'a, 'de> ObjectAccess<'a, 'de> {
-    pub const fn new(de: &'a mut Parser<'de>, fields: Option<&'static [&'static str]>) -> Self {
+    pub fn new(de: &'a mut Parser<'de>, fields: Option<&'static [&'static str]>) -> Self {
         Self {
+            seen: de.take_keys(),
             de,
-            seen: ObjectKeys::new(),
             fields,
             first: true,
-            ended: false,
+            state: MapState::Key,
         }
     }
 
-    pub fn drain(&mut self) -> Result<(), Invalid> {
+    pub fn drain(mut self) -> Result<(), Invalid> {
         while self.prepare_key()?.is_some() {
             self.de.skip_value()?;
         }
+        self.de.recycle_keys(self.seen);
         Ok(())
     }
 
     fn finish_end(&mut self) -> Result<(), Invalid> {
         let end_offset = self.de.position();
         self.de.leave();
-        self.ended = true;
+        self.state = MapState::Done;
         if !self.de.syntax.require_all_struct_fields {
             return Ok(());
         }
@@ -120,21 +140,17 @@ impl<'a, 'de> ObjectAccess<'a, 'de> {
     }
 
     fn prepare_key(&mut self) -> Result<Option<Cow<'de, str>>, Invalid> {
-        self.de.whitespace();
-        if self.first {
-            self.first = false;
-            if self.de.peek() == Some(b'}') {
-                return self.finish_end().map(|()| None);
+        match &self.state {
+            MapState::Failed(error) => return Err(error.clone()),
+            MapState::Done => return Ok(None),
+            MapState::Value => {
+                self.de.skip_value()?;
+                self.state = MapState::Key;
             }
-        } else {
-            match self.de.peek() {
-                Some(b',') => {
-                    self.de.advance(1);
-                    self.de.whitespace();
-                }
-                Some(b'}') => return self.finish_end().map(|()| None),
-                _ => return Err(self.de.fail(Reason::Syntax)),
-            }
+            MapState::Key => {}
+        }
+        if !self.de.has_next(b'}', &mut self.first)? {
+            return self.finish_end().map(|()| None);
         }
         self.read_key().map(Some)
     }
@@ -147,14 +163,20 @@ impl<'de> MapAccess<'de> for ObjectAccess<'_, 'de> {
         &mut self,
         seed: K,
     ) -> Result<Option<K::Value>, Invalid> {
-        let Some(key) = self.prepare_key()? else {
+        let Some(key) = self
+            .prepare_key()
+            .inspect_err(|error| self.state = MapState::Failed(error.clone()))?
+        else {
             return Ok(None);
         };
+        self.state = MapState::Value;
         deserialize_cow_key(seed, key).map(Some)
     }
 
     fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, Invalid> {
-        seed.deserialize(&mut *self.de)
+        let value = self.de.try_value(|de| seed.deserialize(de))?;
+        self.state = MapState::Key;
+        Ok(value)
     }
 }
 
@@ -245,13 +267,13 @@ impl<'de> VariantAccess<'de> for MapVariantAccess<'_, 'de> {
 
     fn newtype_variant_seed<T: DeserializeSeed<'de>>(self, seed: T) -> Result<T::Value, Invalid> {
         let value = seed.deserialize(&mut *self.de)?;
-        self.de.expect_object_end()?;
+        self.de.expect_end(b'}')?;
         Ok(value)
     }
 
     fn tuple_variant<V: Visitor<'de>>(self, len: usize, visitor: V) -> Result<V::Value, Invalid> {
         let value = self.de.deserialize_tuple(len, visitor)?;
-        self.de.expect_object_end()?;
+        self.de.expect_end(b'}')?;
         Ok(value)
     }
 
@@ -261,7 +283,7 @@ impl<'de> VariantAccess<'de> for MapVariantAccess<'_, 'de> {
         visitor: V,
     ) -> Result<V::Value, Invalid> {
         let value = self.de.deserialize_struct("", fields, visitor)?;
-        self.de.expect_object_end()?;
+        self.de.expect_end(b'}')?;
         Ok(value)
     }
 }

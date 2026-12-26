@@ -165,26 +165,23 @@ pub struct FileLane {
     clock: Arc<dyn Clock>,
 }
 
-#[derive(Debug)]
-pub struct Settings {
-    pub path: PathBuf,
-    pub max_bytes: u64,
-    pub trigger: Arc<Trigger>,
-    pub counters: Arc<Counters>,
-    pub clock: Arc<dyn Clock>,
-}
-
 impl FileLane {
-    pub fn new(settings: Settings) -> Self {
+    pub fn new(
+        path: PathBuf,
+        max_bytes: u64,
+        trigger: Arc<Trigger>,
+        counters: Arc<Counters>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
         Self {
-            names: Names::of(&base_name(&settings.path)),
-            path: settings.path,
-            max_bytes: settings.max_bytes,
+            names: Names::for_path(&path),
+            path,
+            max_bytes,
             file: None,
             size: 0,
-            trigger: settings.trigger,
-            counters: settings.counters,
-            clock: settings.clock,
+            trigger,
+            counters,
+            clock,
         }
     }
 
@@ -323,9 +320,4 @@ fn open_append(path: &Path, observed: &fs::Metadata) -> io::Result<File> {
         return Err(io::Error::other("log path changed while opening"));
     }
     Ok(file)
-}
-
-pub fn base_name(path: &Path) -> String {
-    path.file_name()
-        .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
 }

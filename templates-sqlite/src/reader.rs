@@ -75,7 +75,7 @@ impl TemplateReader {
         let _guard = self.inner.refresh.lock().await;
         let inner = Arc::clone(&self.inner);
         let current = self.snapshot();
-        let result = spawn_blocking(move || inner.load(&current)).await?;
+        let result = spawn_blocking(move || inner.load(current)).await?;
         let next = result.inspect_err(|_| {
             self.inner.failures.fetch_add(1, Ordering::Relaxed);
         })?;
@@ -94,7 +94,7 @@ impl TemplateReader {
 }
 
 impl Inner {
-    fn load(&self, current: &Arc<Snapshot>) -> Result<Arc<Snapshot>, Error> {
+    fn load(&self, current: Arc<Snapshot>) -> Result<Arc<Snapshot>, Error> {
         let doc = Document::load(&self.directory)?;
         if doc.generation < current.generation {
             return Err(Error::Conflict {
@@ -102,8 +102,8 @@ impl Inner {
                 actual: doc.generation,
             });
         }
-        if doc.matches(current)? {
-            return Ok(Arc::clone(current));
+        if doc.matches(&current)? {
+            return Ok(current);
         }
         Ok(Arc::new(Snapshot {
             generation: doc.generation,

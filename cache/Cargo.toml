@@ -1,6 +1,6 @@
 [package]
 name = "iris-shared-cache"
-version = "0.1.2"
+version = "0.1.3"
 description = "SIEVE eviction cache, singleflight request coalescing, and generation fences for iris-stack"
 edition.workspace = true
 rust-version.workspace = true

@@ -105,6 +105,95 @@ fn escaped_pipes_stay_inside_table_cells() {
 }
 
 #[test]
+fn a_pipe_after_a_run_of_backslashes_stays_in_its_cell() {
+    for count in 1..=6 {
+        let cell = format!("a{}|b", "\\".repeat(count));
+        let table = format!("| H | R |\n| --- | --- |\n| {cell} | **right** |");
+        let rendered = render(&table);
+        assert!(rendered.starts_with("H | R\na"), "{rendered:?}");
+        assert!(rendered.ends_with("|b | right"), "{rendered:?}");
+        let extra = format!("{table} extra |");
+        assert_eq!(render(&extra), extra);
+    }
+}
+
+#[test]
+fn unicode_space_before_a_pipe_is_cell_content_not_indentation() {
+    for space in ['\u{a0}', '\u{2003}', '\u{3000}'] {
+        for prefix in ["", " \t"] {
+            let row = format!("{prefix}{space}| a\\\\|b |");
+            let extra = format!("| H |\n| --- |\n{row}");
+            assert_eq!(render(&extra), extra);
+            let paired = format!("| H | R |\n| --- | --- |\n{row}");
+            assert_eq!(render(&paired), format!("H | R\n{space} | a|b"));
+        }
+    }
+    for prefix in ["", " ", "\t"] {
+        let table = format!("| H |\n| --- |\n{prefix}| a\\\\|b |");
+        assert_eq!(render(&table), "H\na|b");
+    }
+}
+
+#[test]
+fn table_rows_stop_at_each_source_line_ending() {
+    for ending in ["\r", "\r\n", "\n"] {
+        let input = format!("| H |\n| --- |\n| a |{ending}| b |");
+        assert_eq!(render(&input), "H\na\nb", "{ending:?}");
+    }
+}
+
+#[test]
+fn multiline_cells_preserve_empty_lines_and_pad_exhausted_columns() {
+    assert_eq!(
+        render("| H |\n| --- |\n| a<br><BR />b<br> |"),
+        "H\na\n|\nb\n|"
+    );
+    let input = "| L | R |\n| --- | --- |\n| a<br>b | c<br>d<br>e |";
+    assert_eq!(render(input), "L | R\na | c\nb | d\n | e");
+    assert_eq!(render("a<em   >b</em>c<brx>d"), "a<em   >b</em>c<brx>d");
+}
+
+#[test]
+fn multiline_height_uses_the_remaining_table_budget() {
+    let table = |breaks| format!("| H |\n| --- |\n| {}x |", "x<br>".repeat(breaks));
+    let exact = table(MAX_TABLE_OUTPUT_LINES - 2);
+    let rendered = format!("H\n{}x", "x\n".repeat(MAX_TABLE_OUTPUT_LINES - 2));
+    assert_eq!(render(&exact), rendered);
+    let next = "| B |\n| --- |\n| y |";
+    assert_eq!(
+        render(&format!("{exact}\n\n{next}")),
+        format!("{rendered}\n{next}")
+    );
+    for oversized in [
+        table(MAX_TABLE_OUTPUT_LINES - 1),
+        format!("| H |\n| --- |\n| {} |", "<br>".repeat(5000)),
+    ] {
+        assert_eq!(render(&oversized), oversized);
+        assert_eq!(
+            render(&format!("{oversized}\n\n{next}")),
+            format!("{oversized}\nB\ny")
+        );
+    }
+}
+
+#[test]
+fn a_single_data_row_obeys_the_column_limit() {
+    for width in [MAX_TABLE_COLUMNS, MAX_TABLE_COLUMNS + 1] {
+        let row = |cell: &str| {
+            std::iter::repeat_n(cell, width)
+                .collect::<Vec<_>>()
+                .join(" | ")
+        };
+        let text = format!("| {} |\n| {} |\n| {} |", row("H"), row("---"), row("v"));
+        if width == MAX_TABLE_COLUMNS {
+            assert_eq!(render(&text), format!("{}\n{}", row("H"), row("v")));
+        } else {
+            assert_eq!(render(&text), text);
+        }
+    }
+}
+
+#[test]
 fn table_with_exact_max_data_rows_renders() {
     let mut input = "| H0 | H1 |\n| --- | --- |\n".to_owned();
     let mut expected = "H0 | H1\n".to_owned();

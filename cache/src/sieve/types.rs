@@ -19,21 +19,11 @@ impl Limits {
     }
 
     pub const fn with_bytes(max_entries: usize, max_bytes: usize) -> Self {
-        Self {
-            max_entries,
-            max_bytes: Some(max_bytes),
-            max_entry_bytes: None,
-            ttl: None,
-        }
+        Self::entries(max_entries).with_max_bytes(max_bytes)
     }
 
     pub const fn with_ttl(max_entries: usize, ttl: Duration) -> Self {
-        Self {
-            max_entries,
-            max_bytes: None,
-            max_entry_bytes: None,
-            ttl: Some(ttl),
-        }
+        Self::entries(max_entries).with_opt_ttl(Some(ttl))
     }
 
     #[must_use]
@@ -75,19 +65,11 @@ pub struct InsertOptions {
 
 impl InsertOptions {
     pub const fn weighted(weight: usize) -> Self {
-        Self {
-            weight,
-            admit: Admit::Evict,
-            now: None,
-        }
+        Self::with_admit(weight, Admit::Evict)
     }
 
     pub const fn only_if_room(weight: usize) -> Self {
-        Self {
-            weight,
-            admit: Admit::OnlyIfRoom,
-            now: None,
-        }
+        Self::with_admit(weight, Admit::OnlyIfRoom)
     }
 
     pub const fn with_admit(weight: usize, admit: Admit) -> Self {

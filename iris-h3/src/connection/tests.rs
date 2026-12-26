@@ -1,0 +1,70 @@
+use std::assert_matches;
+use std::future::poll_fn;
+use std::pin::Pin;
+use std::task::Poll;
+use std::time::Duration;
+
+use bytes::Bytes;
+use h3::error::{Code, StreamError};
+use http_body::Body;
+use http_body_util::{BodyExt, Empty};
+
+use super::RecvStage;
+use crate::Kind;
+use crate::testing::{accept, client, headers_frame, pair, server_endpoint};
+
+async fn response_with_delayed_fin(name: u8) {
+    let identity = pair();
+    let endpoint = server_endpoint(&identity.certificate, &identity.key);
+    let address = endpoint.local_addr().expect("address");
+    let client = client(&identity.authority, address);
+    let request = http::Request::get(format!("https://localhost:{}/", address.port()))
+        .body(Empty::<Bytes>::new())
+        .expect("request");
+    let serve = async {
+        let (peer, connection) = accept(&endpoint).await.expect("connection");
+        let (mut send, mut recv) = peer.accept_bi().await.expect("request stream");
+        recv.read_to_end(4096).await.expect("request FIN");
+        let mut wire = headers_frame(&[0, 0, 0xd9]);
+        wire.extend_from_slice(&headers_frame(&[0, 0, 0x21, name, 2, b'o', b'k']));
+        send.write_all(&wire).await.expect("response and trailers");
+        (connection, send)
+    };
+    let (response, (_connection, mut send)) = tokio::join!(client.send(request), serve);
+    let response = response.expect("response head");
+    assert_eq!(response.head.status, http::StatusCode::OK);
+    let mut body = response.body;
+    poll_fn(|cx| {
+        assert!(Pin::new(&mut body).poll_frame(cx).is_pending());
+        if matches!(body.stage, RecvStage::Trailers) {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    send.finish().expect("response FIN");
+    let frame = body.frame().await.expect("trailer result");
+    if name == b'X' {
+        let error = frame.unwrap_err();
+        assert_eq!(error.kind(), Kind::Failed);
+        assert_matches!(
+            std::error::Error::source(&error).and_then(|source| source.downcast_ref::<StreamError>()),
+            Some(StreamError::StreamError { code, .. }) if *code == Code::H3_MESSAGE_ERROR
+        );
+    } else {
+        let trailers = frame.expect("frame").into_trailers().expect("trailers");
+        assert_eq!(trailers["x"], "ok");
+    }
+    assert!(body.frame().await.is_none());
+    assert!(body.next().await.expect("terminal poll").is_none());
+}
+
+#[tokio::test]
+async fn response_trailers_wait_for_fin_and_finish_once_on_success_or_error() {
+    for name in *b"xX" {
+        tokio::time::timeout(Duration::from_secs(3), response_with_delayed_fin(name))
+            .await
+            .expect("response completed");
+    }
+}

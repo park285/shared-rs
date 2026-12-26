@@ -15,6 +15,7 @@ struct Frames {
     declared: Option<u64>,
     polls: usize,
     hints: Cell<usize>,
+    pause_at: Option<usize>,
 }
 
 impl Frames {
@@ -24,6 +25,7 @@ impl Frames {
             declared: None,
             polls: 0,
             hints: Cell::new(0),
+            pause_at: None,
         }
     }
 
@@ -42,8 +44,13 @@ impl Body for Frames {
 
     fn poll_frame(
         mut self: Pin<&mut Self>,
-        _: &mut Context<'_>,
+        cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, &'static str>>> {
+        if self.pause_at == Some(self.polls) {
+            self.pause_at = None;
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
         self.polls += 1;
         Poll::Ready(self.steps.pop_front())
     }
@@ -55,7 +62,7 @@ impl Body for Frames {
     }
 }
 
-fn outcome(read: Result<Bytes, ReadError<&'static str>>) -> Result<Bytes, String> {
+fn outcome<E>(read: Result<Bytes, ReadError<E>>) -> Result<Bytes, String> {
     read.map_err(|error| error.to_string())
 }
 
@@ -77,7 +84,7 @@ async fn read_ahead_is_queried_only_when_a_second_chunk_needs_a_buffer() {
 async fn bodies_up_to_the_limit_are_read_whole() {
     let read = [
         outcome(read_limited(Frames::data(&["ab", "cd"]), 4).await),
-        outcome(read_limited(Frames::data(&[]), 0).await),
+        outcome(read_limited(http_body_util::Empty::<Bytes>::new(), 0).await),
         outcome(read_limited(Frames::data(&["ab", "cd"]), 3).await),
         outcome(read_limited(Frames::data(&["x"]), 0).await),
     ];
@@ -121,6 +128,58 @@ async fn trailers_are_skipped_and_body_errors_are_kept() {
         ),
     );
     assert_eq!(read, (Some(Bytes::from_static(b"ok")), true));
+}
+
+#[tokio::test]
+async fn an_empty_frame_burst_yields_and_preserves_the_following_error() {
+    let frames = (0..1024)
+        .map(|_| Ok(Frame::data(Bytes::new())))
+        .chain([Err("reset")]);
+    let mut read = std::pin::pin!(read_limited(Frames::new(frames), 0));
+    let mut yielded = false;
+    let outcome = std::future::poll_fn(|cx| {
+        let state = read.as_mut().poll(cx);
+        yielded |= state.is_pending();
+        state
+    })
+    .await;
+    assert!(yielded);
+    std::assert_matches!(outcome, Err(ReadError::Body("reset")));
+}
+
+#[tokio::test]
+async fn a_forced_yield_keeps_the_payload_and_accumulated_limit() {
+    let mut chunks = ["a"; 129];
+    chunks[127] = "b";
+    chunks[128] = "c";
+    let mut read = std::pin::pin!(read_limited(Frames::data(&chunks), 129));
+    assert!(
+        read.as_mut()
+            .poll(&mut Context::from_waker(std::task::Waker::noop()))
+            .is_pending()
+    );
+    assert_eq!(read.await.expect("exact limit"), chunks.concat());
+    std::assert_matches!(
+        read_limited(Frames::data(&chunks), 128).await,
+        Err(ReadError::TooLarge { limit: 128 })
+    );
+}
+
+#[tokio::test]
+async fn a_pending_read_resets_the_ready_frame_budget() {
+    let mut body = Frames::data(&["a"; 128]);
+    body.pause_at = Some(127);
+    let mut read = std::pin::pin!(read_limited(body, 128));
+    let mut suspensions = 0;
+    let bytes = std::future::poll_fn(|cx| {
+        let poll = read.as_mut().poll(cx);
+        suspensions += usize::from(poll.is_pending());
+        poll
+    })
+    .await
+    .expect("complete body");
+    assert_eq!(suspensions, 1);
+    assert_eq!(bytes.as_ref(), &[b'a'; 128]);
 }
 
 #[tokio::test]

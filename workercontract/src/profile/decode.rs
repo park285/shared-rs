@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 
@@ -95,20 +96,19 @@ fn worker_entry(id: String, worker: RawWorker) -> Result<(String, WorkerProfile)
 }
 
 fn validate_worker(id: &str, worker: RawWorker) -> Result<WorkerProfile, String> {
-    let prefix = format!("workers.{id}");
     if !worker.settings.as_str().starts_with('{') {
-        return Err(format!("{prefix}.settings: object required"));
+        return Err(format!("workers.{id}.settings: object required"));
     }
     let configured_workers = usize::try_from(worker.executor.configured_workers)
         .ok()
         .filter(|count| (1..=MAX_CONFIGURED_WORKERS).contains(count))
-        .ok_or_else(|| format!("{prefix}.executor.configured_workers: out of range"))?;
-    let attempt_timeout = attempt_timeout(
-        &worker.executor.attempt_timeout,
-        &format!("{prefix}.executor.attempt_timeout"),
-    )?;
-    let capacity = capacity(&worker.queue.capacity, &format!("{prefix}.queue.capacity"))?;
-    let max_age = queue_max_age(&worker.queue.max_age, &format!("{prefix}.queue.max_age"))?;
+        .ok_or_else(|| format!("workers.{id}.executor.configured_workers: out of range"))?;
+    let attempt_timeout = attempt_timeout(&worker.executor.attempt_timeout)
+        .map_err(|problem| format!("workers.{id}.executor.attempt_timeout.{problem}"))?;
+    let capacity = capacity(&worker.queue.capacity)
+        .map_err(|problem| format!("workers.{id}.queue.capacity.{problem}"))?;
+    let max_age = queue_max_age(&worker.queue.max_age)
+        .map_err(|problem| format!("workers.{id}.queue.max_age.{problem}"))?;
     Ok(WorkerProfile {
         executor: ExecutorProfile {
             enabled: worker.executor.enabled,
@@ -120,57 +120,59 @@ fn validate_worker(id: &str, worker: RawWorker) -> Result<WorkerProfile, String>
     })
 }
 
-fn fixed_duration(milliseconds: Option<i64>, field: &str) -> Result<PositiveDuration, String> {
+fn fixed_duration(milliseconds: Option<i64>) -> Result<PositiveDuration, &'static str> {
     milliseconds
         .and_then(|value| u64::try_from(value).ok())
         .filter(|value| (1..=MAX_FIXED_DURATION_MS).contains(value))
         .and_then(PositiveDuration::from_millis)
-        .ok_or_else(|| format!("{field}.milliseconds: out of range"))
+        .ok_or("milliseconds: out of range")
 }
 
-fn attempt_timeout(raw: &RawDuration, field: &str) -> Result<AttemptTimeout, String> {
+fn attempt_timeout(raw: &RawDuration) -> Result<AttemptTimeout, &'static str> {
     match (raw.mode.as_str(), raw.milliseconds) {
-        ("fixed", milliseconds) => Ok(AttemptTimeout::Fixed(fixed_duration(milliseconds, field)?)),
-        ("none", _) => Err(format!("{field}.mode: none is not allowed")),
+        ("fixed", milliseconds) => fixed_duration(milliseconds).map(AttemptTimeout::Fixed),
+        ("none", _) => Err("mode: none is not allowed"),
         ("per_job", None) => Ok(AttemptTimeout::PerJob),
-        ("per_job", Some(_)) => Err(format!("{field}.milliseconds: must be null")),
-        _ => Err(format!("{field}.mode: invalid")),
+        ("per_job", Some(_)) => Err("milliseconds: must be null"),
+        _ => Err("mode: invalid"),
     }
 }
 
-fn queue_max_age(raw: &RawDuration, field: &str) -> Result<QueueMaxAge, String> {
+fn queue_max_age(raw: &RawDuration) -> Result<QueueMaxAge, &'static str> {
     match (raw.mode.as_str(), raw.milliseconds) {
-        ("fixed", milliseconds) => Ok(QueueMaxAge::Fixed(fixed_duration(milliseconds, field)?)),
+        ("fixed", milliseconds) => fixed_duration(milliseconds).map(QueueMaxAge::Fixed),
         ("per_job", None) => Ok(QueueMaxAge::PerJob),
         ("none", None) => Ok(QueueMaxAge::None),
-        ("per_job" | "none", Some(_)) => Err(format!("{field}.milliseconds: must be null")),
-        _ => Err(format!("{field}.mode: invalid")),
+        ("per_job" | "none", Some(_)) => Err("milliseconds: must be null"),
+        _ => Err("mode: invalid"),
     }
 }
 
-fn capacity(raw: &RawCapacity, field: &str) -> Result<QueueCapacity, String> {
+fn capacity(raw: &RawCapacity) -> Result<QueueCapacity, &'static str> {
     match (raw.mode.as_str(), raw.items) {
         ("bounded", items) => items
             .and_then(|value| usize::try_from(value).ok())
             .filter(|value| (1..=MAX_QUEUE_CAPACITY_ITEMS).contains(value))
             .and_then(NonZeroUsize::new)
             .map(QueueCapacity::Bounded)
-            .ok_or_else(|| format!("{field}.items: out of range")),
+            .ok_or("items: out of range"),
         ("unbounded", None) => Ok(QueueCapacity::Unbounded),
-        ("unbounded", Some(_)) => Err(format!("{field}.items: must be null")),
-        _ => Err(format!("{field}.mode: invalid")),
+        ("unbounded", Some(_)) => Err("items: must be null"),
+        _ => Err("mode: invalid"),
     }
 }
 
 fn roster(workers: &BTreeMap<String, WorkerProfile>, identity: Identity<'_>) -> Result<(), String> {
-    let mut expected = identity.worker_ids.to_vec();
-    expected.sort_unstable();
-    let actual: Vec<&str> = workers.keys().map(String::as_str).collect();
-    if actual == expected {
-        Ok(())
-    } else {
-        Err(format!("workers: got {actual:?}, want {expected:?}"))
+    let mut expected = Cow::Borrowed(identity.worker_ids);
+    if !expected.is_sorted() {
+        expected.to_mut().sort_unstable();
     }
+    let actual = workers.keys().map(String::as_str);
+    if actual.clone().eq(expected.iter().copied()) {
+        return Ok(());
+    }
+    let actual: Vec<_> = actual.collect();
+    Err(format!("workers: got {actual:?}, want {expected:?}"))
 }
 
 fn canonical_profile_id(value: &str) -> bool {

@@ -749,6 +749,51 @@ async fn forget_ignores_an_older_connection_after_replacement() {
 }
 
 #[tokio::test]
+async fn a_rejected_empty_request_is_retried_on_a_new_connection() {
+    let identity = pair();
+    let endpoint = server_endpoint(&identity.certificate, &identity.key);
+    let address = endpoint.local_addr().expect("address");
+    let client = client(&identity.authority, address);
+    let uri: http::Uri = format!("https://localhost:{}/retry?part=2", address.port())
+        .parse()
+        .expect("uri");
+    let request = http::Request::put(uri.clone())
+        .header("x-request-id", "retry-me")
+        .header("accept", "application/json")
+        .body(Empty::<Bytes>::new())
+        .expect("request");
+    let serve = async {
+        let (_quic, mut first) = accept(&endpoint).await.expect("first connection");
+        let resolver = first.accept().await.expect("accept").expect("request");
+        let (original, mut stream) = resolver.resolve_request().await.expect("headers");
+        assert_eq!(original.method(), http::Method::PUT);
+        assert_eq!(original.uri(), &uri);
+        assert_eq!(original.headers()["x-request-id"], "retry-me");
+        assert_eq!(original.headers()["accept"], "application/json");
+        stream.stop_stream(h3::error::Code::H3_REQUEST_REJECTED);
+        let (quic, mut second) = accept(&endpoint).await.expect("retry connection");
+        let resolver = second.accept().await.expect("accept").expect("retry");
+        let (replayed, mut stream) = resolver.resolve_request().await.expect("retry headers");
+        assert_eq!(replayed.method(), original.method());
+        assert_eq!(replayed.uri(), original.uri());
+        assert_eq!(replayed.headers(), original.headers());
+        stream
+            .send_response(http::Response::new(()))
+            .await
+            .expect("response");
+        stream.finish().await.expect("finish");
+        (quic, second)
+    };
+    let exchange = std::pin::pin!(async { tokio::join!(client.send(request), serve) });
+    let (response, _peer) = tokio::time::timeout(Duration::from_secs(3), exchange)
+        .await
+        .expect("retry on a fresh connection");
+    let response = response.expect("retry response");
+    assert_eq!(response.head.status, http::StatusCode::OK);
+    assert_eq!(read_all(response.body).await, b"");
+}
+
+#[tokio::test]
 async fn goaway_after_open_stream_does_not_retry_request_with_body() {
     let Pair {
         authority,

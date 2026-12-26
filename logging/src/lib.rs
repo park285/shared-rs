@@ -31,7 +31,7 @@ use tracing::subscriber::SetGlobalDefaultError;
 use tracing_subscriber::Registry;
 use tracing_subscriber::layer::{Layered, SubscriberExt};
 
-use file::{FileLane, FileQueue, Settings};
+use file::{FileLane, FileQueue};
 use layer::Lanes;
 use maintenance::{Plan, Trigger};
 use record::{Entry, Header, JsonMerger, encode_integer};
@@ -205,29 +205,25 @@ impl Builder {
 
     pub fn install(self) -> Result<Guard, Error> {
         let (subscriber, guard) = self.build()?;
-        let counters = guard
-            .lanes
-            .as_ref()
-            .map(|lanes| Arc::clone(&lanes.counters));
-        tracing::subscriber::set_global_default(subscriber).map_err(Error::Install)?;
-        if let Some(counters) = counters {
-            INSTALLED.get_or_init(|| counters);
+        tracing::subscriber::set_global_default(subscriber)?;
+        if let Some(lanes) = &guard.lanes {
+            INSTALLED.get_or_init(|| Arc::clone(&lanes.counters));
         }
         Ok(guard)
     }
 
     pub fn build(self) -> Result<(Subscriber, Guard), Error> {
-        let zone = match self.zone.as_ref() {
-            Some(zone) => zone.clone(),
+        let zone = match self.zone {
+            Some(zone) => zone,
             None => zone::local_zone(env::var_os("TZ").as_deref())?,
         };
         let stamp = Stamp {
-            clock: Arc::clone(&self.clock),
+            clock: self.clock,
             zone,
             policy: self.config.policy,
         };
         let max = max_level(self.config.level);
-        let Some(dir) = self.config.dir.clone() else {
+        let Some(dir) = self.config.dir.as_deref() else {
             let layer = JsonLayer {
                 max,
                 stamp,
@@ -235,19 +231,17 @@ impl Builder {
             };
             return Ok((Registry::default().with(layer), Guard { lanes: None }));
         };
-        self.with_files(&dir, max, stamp)
-    }
-
-    fn with_files(
-        self,
-        dir: &Path,
-        max: Level,
-        stamp: Stamp,
-    ) -> Result<(Subscriber, Guard), Error> {
         let limits = Limits::of(&self.config)?;
         let paths = Paths::of(dir, &self.config.file);
         paths.prepare()?;
-        let lanes = FileLanes::start(self, &paths, limits, stamp.clone())?;
+        let lanes = FileLanes::start(
+            self.stdout,
+            &paths,
+            limits,
+            self.config.compress,
+            stamp.clone(),
+        )
+        .map_err(Error::Spawn)?;
         let layer = JsonLayer {
             max,
             stamp,
@@ -319,16 +313,6 @@ impl Paths {
             path: self.file.clone(),
             source,
         })
-    }
-
-    fn plan(&self, limits: Limits, compress: bool, clock: Arc<dyn Clock>) -> Plan {
-        Plan {
-            path: self.file.clone(),
-            max_backups: limits.backups,
-            max_age_days: limits.age_days,
-            compress,
-            clock,
-        }
     }
 
     fn announce(&self, layer: &JsonLayer) {
@@ -448,23 +432,30 @@ struct FileLanes {
 }
 
 impl FileLanes {
-    fn start(builder: Builder, paths: &Paths, limits: Limits, stamp: Stamp) -> Result<Self, Error> {
+    fn start(
+        stdout: Box<dyn Write + Send>,
+        paths: &Paths,
+        limits: Limits,
+        compress: bool,
+        stamp: Stamp,
+    ) -> io::Result<Self> {
         let counters = Arc::new(Counters::default());
-        let plan = paths.plan(limits, builder.config.compress, Arc::clone(&builder.clock));
-        let worker = maintenance::spawn(plan).map_err(Error::Spawn)?;
-        let file = Arc::new(
-            FileQueue::start(FileLane::new(Settings {
-                path: paths.file.clone(),
-                max_bytes: limits.bytes,
-                trigger: Arc::clone(&worker.trigger),
-                counters: Arc::clone(&counters),
-                clock: builder.clock,
-            }))
-            .map_err(Error::Spawn)?,
+        let worker = maintenance::spawn(Plan {
+            path: paths.file.clone(),
+            max_backups: limits.backups,
+            max_age_days: limits.age_days,
+            compress,
+            clock: Arc::clone(&stamp.clock),
+        })?;
+        let lane = FileLane::new(
+            paths.file.clone(),
+            limits.bytes,
+            Arc::clone(&worker.trigger),
+            Arc::clone(&counters),
+            Arc::clone(&stamp.clock),
         );
-        let (stdout, stopped) =
-            StdoutLane::start(builder.stdout, Arc::clone(&counters), stamp.clone())
-                .map_err(Error::Spawn)?;
+        let file = Arc::new(FileQueue::start(lane)?);
+        let (stdout, stopped) = StdoutLane::start(stdout, Arc::clone(&counters), stamp.clone())?;
         Ok(Self {
             stdout: Arc::new(stdout),
             stopped,

@@ -1,4 +1,5 @@
 use std::fmt::Write as _;
+use std::path::Path;
 
 use jiff::Timestamp;
 use jiff::civil::DateTime;
@@ -11,6 +12,10 @@ pub struct Names {
 }
 
 impl Names {
+    pub fn for_path(path: &Path) -> Self {
+        Self::of(&path.file_name().unwrap_or_default().to_string_lossy())
+    }
+
     pub fn of(base: &str) -> Self {
         let ext = base.rfind('.').map_or("", |dot| &base[dot..]);
         Self {

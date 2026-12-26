@@ -1,10 +1,13 @@
+#[cfg(test)]
+mod tests;
+
 use std::fmt;
 use std::mem::DropGuard;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use bytes::{Buf, Bytes};
@@ -127,13 +130,13 @@ impl fmt::Debug for Connection {
     }
 }
 
-fn connection_error(error: &quinn::ConnectionError) -> Error {
+fn connection_error(error: quinn::ConnectionError) -> Error {
     let kind = if matches!(error, quinn::ConnectionError::TimedOut) {
         Kind::TimedOut
     } else {
         Kind::Failed
     };
-    Error::wrapped(kind, error.clone())
+    Error::wrapped(kind, error)
 }
 
 fn open_stream_error(error: StreamError) -> Error {
@@ -211,7 +214,7 @@ pub async fn establish(
     endpoint: quinn::Endpoint,
     connecting: quinn::Connecting,
 ) -> Result<Connection, Error> {
-    let quic = connecting.await.map_err(|error| connection_error(&error))?;
+    let quic = connecting.await.map_err(connection_error)?;
     negotiated_h3(&quic)?;
     let (mut driver, sender) = h3::client::builder()
         .max_field_section_size(MAX_RESPONSE_FIELD_SECTION_SIZE)
@@ -248,7 +251,6 @@ enum RecvStage {
 }
 
 type UploadHandle = JoinHandle<Result<(), Error>>;
-type FramePoll = Poll<Option<Result<Frame<Bytes>, Error>>>;
 
 type PendingUpload = DropGuard<UploadHandle, fn(UploadHandle)>;
 
@@ -280,51 +282,12 @@ impl RecvBody {
     }
 
     pub async fn next(&mut self) -> Result<Option<Bytes>, Error> {
-        loop {
-            let Some(frame) =
-                std::future::poll_fn(|context| Pin::new(&mut *self).poll_frame(context)).await
-            else {
-                return Ok(None);
-            };
+        while let Some(frame) = self.frame().await {
             if let Ok(data) = frame?.into_data() {
                 return Ok(Some(data));
             }
         }
-    }
-
-    fn poll_data_stage(&mut self, context: &mut Context<'_>) -> FramePoll {
-        match self.stream.poll_recv_data(context) {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(Ok(Some(mut data))) => {
-                Poll::Ready(Some(Ok(Frame::data(data.copy_to_bytes(data.remaining())))))
-            }
-            Poll::Ready(Ok(None)) => {
-                self.stage = RecvStage::Trailers;
-                self.poll_trailers_stage(context)
-            }
-            Poll::Ready(Err(error)) => {
-                self.stage = RecvStage::Done;
-                Poll::Ready(Some(Err(after_open_stream_error(error))))
-            }
-        }
-    }
-
-    fn poll_trailers_stage(&mut self, context: &mut Context<'_>) -> FramePoll {
-        match self.stream.poll_recv_trailers(context) {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(Ok(Some(trailers))) => {
-                self.stage = RecvStage::Done;
-                Poll::Ready(Some(Ok(Frame::trailers(trailers))))
-            }
-            Poll::Ready(Ok(None)) => {
-                self.stage = RecvStage::Done;
-                Poll::Ready(None)
-            }
-            Poll::Ready(Err(error)) => {
-                self.stage = RecvStage::Done;
-                Poll::Ready(Some(Err(after_open_stream_error(error))))
-            }
-        }
+        Ok(None)
     }
 }
 
@@ -337,11 +300,25 @@ impl Body for RecvBody {
         context: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, Error>>> {
         let this = self.get_mut();
-        match this.stage {
-            RecvStage::Data => this.poll_data_stage(context),
-            RecvStage::Trailers => this.poll_trailers_stage(context),
-            RecvStage::Done => Poll::Ready(None),
-        }
+        let trailers = loop {
+            match this.stage {
+                RecvStage::Data => match ready!(this.stream.poll_recv_data(context)) {
+                    Ok(Some(mut data)) => {
+                        let chunk = data.copy_to_bytes(data.remaining());
+                        return Poll::Ready(Some(Ok(Frame::data(chunk))));
+                    }
+                    Ok(None) => this.stage = RecvStage::Trailers,
+                    Err(error) => break Err(error),
+                },
+                RecvStage::Trailers => break ready!(this.stream.poll_recv_trailers(context)),
+                RecvStage::Done => return Poll::Ready(None),
+            }
+        };
+        this.stage = RecvStage::Done;
+        Poll::Ready(match trailers {
+            Ok(headers) => headers.map(|headers| Ok(Frame::trailers(headers))),
+            Err(error) => Some(Err(after_open_stream_error(error))),
+        })
     }
 }
 
@@ -432,17 +409,12 @@ async fn recv_response_head(
     }
 }
 
-struct ExchangedHead {
-    head: http::response::Parts,
-    recv_stream: ClientRecvStream,
-    upload: Option<PendingUpload>,
-}
-
 async fn drive_exchange<B>(
+    connection: Arc<Connection>,
     send_stream: ClientSendStream,
     mut recv_stream: ClientRecvStream,
     body: B,
-) -> Result<ExchangedHead, Error>
+) -> Result<Response, Error>
 where
     B: Body<Data = Bytes> + Send + 'static,
     B::Error: Into<Source>,
@@ -462,11 +434,7 @@ where
             }
         }
     };
-    Ok(ExchangedHead {
-        head,
-        recv_stream,
-        upload,
-    })
+    Ok(Response::new(head, recv_stream, upload, connection))
 }
 
 impl Connection {
@@ -536,15 +504,9 @@ impl Connection {
                 .map_err(|error| SendOutcome::from_error(error, Some(body)))?;
             return Ok(Response::new(head, recv_stream, None, self));
         }
-        let exchanged = drive_exchange(send_stream, recv_stream, body)
+        drive_exchange(self, send_stream, recv_stream, body)
             .await
-            .map_err(SendOutcome::Failed)?;
-        Ok(Response::new(
-            exchanged.head,
-            exchanged.recv_stream,
-            exchanged.upload,
-            self,
-        ))
+            .map_err(SendOutcome::Failed)
     }
 }
 

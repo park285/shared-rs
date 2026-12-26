@@ -4,6 +4,7 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
+use super::backup::Names;
 use super::maintenance::{Plan, sorted_entries};
 use super::perm::{self, FILE_MODE};
 use super::{ARCHIVE_DIR, COMPRESS_SUFFIX};
@@ -21,7 +22,8 @@ pub fn move_and_prune(plan: &Plan) -> io::Result<()> {
             move_one(dir, &archive, &entry.name)?;
         }
     }
-    prune(plan, &archive, &suffix).map_err(|error| context("prune archived backups", &error))
+    prune(plan, &archive, &names, &suffix)
+        .map_err(|error| context("prune archived backups", &error))
 }
 
 fn move_one(dir: &Path, archive: &Path, name: &str) -> io::Result<()> {
@@ -81,8 +83,7 @@ fn regular_or_removed(path: &Path) -> io::Result<Option<Metadata>> {
     }
 }
 
-fn prune(plan: &Plan, archive: &Path, suffix: &str) -> io::Result<()> {
-    let names = plan.names();
+fn prune(plan: &Plan, archive: &Path, names: &Names, suffix: &str) -> io::Result<()> {
     let entries = match sorted_entries(archive) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -93,21 +94,20 @@ fn prune(plan: &Plan, archive: &Path, suffix: &str) -> io::Result<()> {
         .filter(|entry| !entry.kind.is_dir())
         .filter_map(|entry| names.parse(&entry.name, suffix).map(|at| (entry.name, at)))
         .collect();
-    let mut remove = Vec::new();
-    if let Some(cutoff) = plan.cutoff() {
-        remove.extend(
-            files
-                .iter()
-                .filter(|(_, at)| *at < cutoff)
-                .map(|(name, _)| name.clone()),
-        );
-    }
-    files.sort_by_key(|(_, at)| Reverse(*at));
+    let cutoff = plan.cutoff();
     let limit = usize::try_from(plan.max_backups.get()).unwrap_or(usize::MAX);
-    remove.extend(files.iter().skip(limit).map(|(name, _)| name.clone()));
-    remove.sort();
-    remove.dedup();
-    for name in remove {
+    if files.len() > limit {
+        files.select_nth_unstable_by_key(limit, |(_, at)| Reverse(*at));
+    }
+    let mut index = 0;
+    files.retain(|(_, at)| {
+        let remove = index >= limit || cutoff.is_some_and(|cutoff| *at < cutoff);
+        index += 1;
+        remove
+    });
+    files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    files.dedup_by(|a, b| a.0 == b.0);
+    for (name, _) in files {
         match fs::remove_file(archive.join(&name)) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}

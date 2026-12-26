@@ -1,6 +1,6 @@
 [package]
 name = "iris-shared-httputil"
-version = "0.2.2"
+version = "0.2.3"
 description = "Bounded HTTP body reader and constant-time comparison helpers for iris-stack"
 edition.workspace = true
 rust-version.workspace = true
@@ -19,11 +19,11 @@ path = "src/lib.rs"
 aws-lc-rs.workspace = true
 bytes.workspace = true
 http-body.workspace = true
-http-body-util.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 http.workspace = true
+http-body-util.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]

@@ -172,8 +172,9 @@ impl RegistryBuilder {
         if self.registrations.contains_key(id) {
             return Err(failure(RegistrationProblem::DuplicateWorker));
         }
-        registration_problem(worker, &registration)
-            .map_or(Ok(()), |problem| Err(failure(problem)))?;
+        if let Some(problem) = registration_problem(worker, &registration) {
+            return Err(failure(problem));
+        }
         self.registrations
             .insert(registration.worker_id.clone(), registration);
         Ok(())
@@ -337,11 +338,12 @@ fn queue_diagnostics(
     } else {
         snapshot
     };
+    let capacity = worker.queue.capacity.items();
     QueueDiagnostics {
         backend: registration.queue_target.backend(),
         scope: registration.queue_target.scope(),
-        bounded: worker.queue.capacity.items().is_some(),
-        capacity: worker.queue.capacity.items(),
+        bounded: capacity.is_some(),
+        capacity,
         depth: snapshot.depth(),
         oldest_queued_age_ms: snapshot.oldest_queued_age_ms(),
         snapshot_status: snapshot.status(),

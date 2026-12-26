@@ -128,6 +128,14 @@ pub fn client_for(roots_pem: &str, address: SocketAddr, server_name: &str) -> Cl
     )
 }
 
+pub fn headers_frame(fields: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(fields.len()).expect("frame length") | 0x8000_0000;
+    let mut frame = vec![0x01];
+    frame.extend_from_slice(&length.to_be_bytes());
+    frame.extend_from_slice(fields);
+    frame
+}
+
 pub async fn read_all(mut body: RecvBody) -> Vec<u8> {
     let mut bytes = Vec::new();
     while let Some(chunk) = body.next().await.expect("response body") {
