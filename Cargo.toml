@@ -20,13 +20,13 @@ http-body = "1.1.0"
 http-body-util = "0.1.5"
 hyper = { version = "1.13.1", default-features = false }
 hyper-util = { version = "0.1.22", default-features = false }
-envutil = { package = "iris-shared-envutil", version = "0.2.1", path = "envutil" }
+envutil = { package = "iris-shared-envutil", version = "0.2.2", path = "envutil" }
 flate2 = "1.1.11"
-httputil = { package = "iris-shared-httputil", version = "0.2.2", path = "httputil" }
-iris-h3 = { package = "iris-shared-h3", version = "0.3.4", path = "iris-h3" }
+httputil = { package = "iris-shared-httputil", version = "0.2.3", path = "httputil" }
+iris-h3 = { package = "iris-shared-h3", version = "0.3.5", path = "iris-h3" }
 itoa = "1.0.19"
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-always"] }
-jsonv = { package = "iris-shared-jsonv", version = "0.2.1", path = "jsonv" }
+jsonv = { package = "iris-shared-jsonv", version = "0.2.2", path = "jsonv" }
 minijinja = { version = "3.1.0", default-features = false, features = ["serde", "fuel", "builtins", "std_collections"] }
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 regex = "1.13.2"
@@ -39,8 +39,8 @@ rustls-pki-types = { version = "1.16.0", features = ["std"] }
 ryu = "1.0.23"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-sqlitedb = { package = "iris-shared-sqlitedb", version = "0.3.2", path = "sqlitedb" }
-templates = { package = "iris-shared-templates", version = "0.1.0", path = "templates" }
+sqlitedb = { package = "iris-shared-sqlitedb", version = "0.3.3", path = "sqlitedb" }
+templates = { package = "iris-shared-templates", version = "0.1.1", path = "templates" }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = "1.54.2"
