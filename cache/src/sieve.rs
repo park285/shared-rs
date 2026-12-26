@@ -349,15 +349,17 @@ impl<K: Clone + Eq + Hash, V> SieveCache<K, V> {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
-        self.slots
-            .iter()
-            .filter_map(|slot| slot.as_ref().map(|entry| (&entry.key, &entry.value)))
+        let mut current = self.head;
+        std::iter::from_fn(move || {
+            let id = current?;
+            let slot = self.slots[id.index()].as_ref()?;
+            current = slot.next;
+            Some((&slot.key, &slot.value))
+        })
     }
 
     pub fn values(&self) -> impl Iterator<Item = &V> {
-        self.slots
-            .iter()
-            .filter_map(|slot| slot.as_ref().map(|entry| &entry.value))
+        self.iter().map(|(_, value)| value)
     }
 
     pub fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {

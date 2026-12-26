@@ -3,12 +3,12 @@ use std::io::ErrorKind;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex as StdMutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use sqlitedb::{Db, DbPath, Migration, Options};
 use templates::{Bundle, Catalog, Contract};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 use tokio::task::{JoinHandle, spawn_blocking};
 
 use crate::write::Request;
@@ -39,8 +39,16 @@ struct Inner {
     contract: Arc<Contract>,
     active: RwLock<Arc<Snapshot>>,
     writer: Mutex<Option<SnapshotPublisher>>,
+    stop: Arc<Notify>,
+    monitor: StdMutex<Option<JoinHandle<()>>>,
     closed: AtomicBool,
     failures: AtomicU64,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        self.stop.notify_waiters();
+    }
 }
 
 impl SqliteStore {
@@ -116,21 +124,28 @@ impl SqliteStore {
     }
 
     fn start(db: Db, contract: Arc<Contract>, snapshot: Snapshot) -> Self {
+        let stop = Arc::new(Notify::new());
         let inner = Arc::new(Inner {
             db,
             contract,
             active: RwLock::new(Arc::new(snapshot)),
             writer: Mutex::new(None),
+            stop: Arc::clone(&stop),
+            monitor: StdMutex::new(None),
             closed: AtomicBool::new(false),
             failures: AtomicU64::new(0),
         });
-        tokio::spawn(Self::monitor(Arc::downgrade(&inner)));
+        let handle = tokio::spawn(Self::monitor(Arc::downgrade(&inner), stop));
+        *inner.monitor.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle);
         Self { inner }
     }
 
-    async fn monitor(weak: std::sync::Weak<Inner>) {
+    async fn monitor(weak: std::sync::Weak<Inner>, stop: Arc<Notify>) {
         loop {
-            tokio::time::sleep(Duration::from_secs(30)).await;
+            tokio::select! {
+                () = stop.notified() => break,
+                () = tokio::time::sleep(Duration::from_secs(30)) => {}
+            }
             let Some(inner) = weak.upgrade() else { break };
             if inner.closed.load(Ordering::Acquire) {
                 break;
@@ -280,8 +295,18 @@ impl SqliteStore {
     }
 
     pub async fn close(&self) -> Result<(), Error> {
-        let mut guard = self.inner.writer.lock().await;
         self.inner.closed.store(true, Ordering::Release);
+        self.inner.stop.notify_waiters();
+        let monitor = self
+            .inner
+            .monitor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(monitor) = monitor {
+            let _ = monitor.await;
+        }
+        let mut guard = self.inner.writer.lock().await;
         *guard = None;
         Ok(self.inner.db.close().await?)
     }

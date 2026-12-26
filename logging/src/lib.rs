@@ -34,7 +34,7 @@ use tracing_subscriber::layer::{Layered, SubscriberExt};
 use file::{FileLane, FileQueue};
 use layer::Lanes;
 use maintenance::{Plan, Trigger};
-use record::{Entry, Header, JsonMerger, encode_integer};
+use record::{Entry, Header, JsonMerger, encode_unsigned};
 use state::{Counters, Stamp};
 use stdout::{CLOSE_TIMEOUT, StdoutLane, Stopped};
 
@@ -97,8 +97,8 @@ pub fn stats() -> Stats {
 
 fn summary_line(stamp: &Stamp, msg: &str, dropped: u64, truncated: u64) -> Bytes {
     let time = stamp.text();
-    let (d_val, d_slot) = encode_integer("dropped", dropped, stamp.policy);
-    let (t_val, t_slot) = encode_integer("truncated", truncated, stamp.policy);
+    let (d_val, d_slot) = encode_unsigned("dropped", u128::from(dropped), stamp.policy);
+    let (t_val, t_slot) = encode_unsigned("truncated", u128::from(truncated), stamp.policy);
     let entries = [
         Entry {
             name: "dropped",

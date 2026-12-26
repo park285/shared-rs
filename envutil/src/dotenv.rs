@@ -1,12 +1,11 @@
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 use zeroize::Zeroizing;
 
-use crate::env::Env;
 use crate::error::{DotenvProblem, Error};
 
 #[cfg(test)]
@@ -15,21 +14,32 @@ mod tests;
 const DEFAULT_PATH: &str = ".env";
 const MAX_FILE_BYTES: usize = 1024 * 1024;
 
+pub trait Target {
+    fn bool_flag(&self, key: &str) -> Result<Option<bool>, Error>;
+    fn path_value(&self, key: &str) -> Option<PathBuf>;
+    fn contains_key(&self, key: &str) -> bool;
+    fn insert_pair(&mut self, key: &str, value: &str);
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DotenvOptions<'a> {
     pub enable_key: Option<&'a str>,
     pub path_key: Option<&'a str>,
 }
 
-pub fn apply(env: &mut Env, path: Option<&Path>, options: DotenvOptions<'_>) -> Result<(), Error> {
+pub fn apply<T: Target>(
+    env: &mut T,
+    path: Option<&Path>,
+    options: DotenvOptions<'_>,
+) -> Result<(), Error> {
     if let Some(key) = options.enable_key
-        && !env.bool(key)?.unwrap_or(false)
+        && !env.bool_flag(key)?.unwrap_or(false)
     {
         return Ok(());
     }
     let from_env = match path {
         Some(_) => None,
-        None => options.path_key.and_then(|key| env.path(key)),
+        None => options.path_key.and_then(|key| env.path_value(key)),
     };
     let target = path
         .or(from_env.as_deref())
@@ -113,7 +123,7 @@ fn open(path: &Path) -> Result<Option<File>, Error> {
     Ok(Some(file))
 }
 
-fn apply_line(env: &mut Env, line: &str) -> Result<(), DotenvProblem> {
+fn apply_line<T: Target>(env: &mut T, line: &str) -> Result<(), DotenvProblem> {
     let line = line.trim();
     if line.is_empty() || line.starts_with('#') {
         return Ok(());
@@ -123,7 +133,7 @@ fn apply_line(env: &mut Env, line: &str) -> Result<(), DotenvProblem> {
         return Ok(());
     };
     let key = key.trim();
-    if key.is_empty() || env.contains(key) {
+    if key.is_empty() || env.contains_key(key) {
         return Ok(());
     }
     let value = unquote(value.trim());
@@ -132,7 +142,7 @@ fn apply_line(env: &mut Env, line: &str) -> Result<(), DotenvProblem> {
             key: key.to_owned(),
         });
     }
-    env.insert(key, value);
+    env.insert_pair(key, value);
     Ok(())
 }
 

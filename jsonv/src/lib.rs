@@ -6,8 +6,9 @@ mod raw;
 mod syntax;
 
 pub use error::{Invalid, Reason};
+pub use parser::{from_bytes, from_str, validate, validate_bytes};
 pub use raw::RawJson;
-pub use syntax::{Syntax, from_bytes, from_str, validate, validate_bytes};
+pub use syntax::Syntax;
 
 #[cfg(test)]
 mod tests;

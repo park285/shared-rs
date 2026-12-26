@@ -4,8 +4,43 @@ use serde::Serialize;
 
 use crate::counters::WorkerTotals;
 use crate::profile::ProfileFileErrorCode;
-use crate::registry::{QueueBackend, QueueScope};
 use crate::sampler::{QueueSnapshotErrorCode, QueueSnapshotStatus};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QueueBackend {
+    Memory,
+    Sqlite,
+    Postgres,
+    Valkey,
+}
+
+impl QueueBackend {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Memory => "memory",
+            Self::Sqlite => "sqlite",
+            Self::Postgres => "postgres",
+            Self::Valkey => "valkey",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QueueScope {
+    Process,
+    Shared,
+}
+
+impl QueueScope {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Process => "process",
+            Self::Shared => "shared",
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

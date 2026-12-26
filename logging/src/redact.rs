@@ -50,19 +50,6 @@ const HEADER_KEYS: [&str; 4] = [
     "cookie",
 ];
 const BROAD_KEY: &str = "key";
-const QUERY_TOKENS: [&str; 11] = [
-    "key",
-    "api_key",
-    "apikey",
-    "token",
-    "password",
-    "pwd",
-    "passwd",
-    "client_secret",
-    "secret",
-    "private_key",
-    "secret_key",
-];
 const SECRET_PREFIXES: [&str; 19] = [
     "sk_",
     "pk_live",
@@ -202,14 +189,34 @@ fn lower(text: &str) -> String {
 }
 
 fn redact_with(mut redacted: Cow<'_, str>, hidden: Hidden) -> Cow<'_, str> {
-    if may_contain_folded(&redacted, &["bearer"]) {
+    let mut has_ws = false;
+    let mut has_eq = false;
+    let mut has_colon = false;
+    let mut has_query = false;
+    let mut has_at = false;
+    let mut has_non_ascii = false;
+    for &byte in redacted.as_bytes() {
+        match byte {
+            b' ' | b'\t' | b'\n' | b'\r' | 0x0c => has_ws = true,
+            b'=' => has_eq = true,
+            b':' => has_colon = true,
+            b'?' | b'&' | b';' => has_query = true,
+            b'@' => has_at = true,
+            0x80.. => has_non_ascii = true,
+            _ => {}
+        }
+    }
+    if (has_ws || has_non_ascii) && may_contain_folded(&redacted, &["bearer"]) {
         redacted = replace(redacted, &BEARER, "${1}***REDACTED***");
     }
-    if might_contain_query_secret(&redacted) {
+    if has_query && has_eq {
         redacted = replace(redacted, &QUERY_SECRET, "${1}***REDACTED***");
     }
-    if redacted.contains("://") && redacted.contains('@') {
+    if has_at && has_colon && redacted.contains("://") {
         redacted = replace(redacted, &CREDENTIAL_URL, "${1}***REDACTED***@");
+    }
+    if !has_colon && !has_eq {
+        return redacted;
     }
     match Assignments::redact(&redacted, hidden) {
         Some(masked) => Cow::Owned(masked),
@@ -223,10 +230,6 @@ fn replace<'a>(text: Cow<'a, str>, pattern: &Regex, with: &str) -> Cow<'a, str> 
         Cow::Borrowed(_) => None,
     };
     replaced.map_or(text, Cow::Owned)
-}
-
-fn might_contain_query_secret(text: &str) -> bool {
-    text.contains(['?', '&', ';']) && text.contains('=') && may_contain_folded(text, &QUERY_TOKENS)
 }
 
 fn may_contain_folded(text: &str, needles: &[&str]) -> bool {
@@ -347,7 +350,7 @@ fn key_before(text: &str, separator: usize) -> &str {
     while end > 0 && matches!(bytes[end - 1], b' ' | b'\t') {
         end -= 1;
     }
-    if end > 0 && bytes[end - 1] == b'"' {
+    if end > 0 && matches!(bytes[end - 1], b'"' | b'\'') {
         end -= 1;
     }
     let mut start = end;

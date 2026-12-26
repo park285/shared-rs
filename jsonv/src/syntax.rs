@@ -1,8 +1,3 @@
-use serde::Deserialize;
-
-use crate::error::{Invalid, Reason};
-use crate::parser::Parser;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Syntax {
     pub max_depth: u8,
@@ -21,51 +16,10 @@ impl Syntax {
         require_all_struct_fields: true,
         ..Self::STRICT
     };
-
-    pub fn validate(self, input: &str) -> Result<(), Invalid> {
-        let mut parser = Parser::new(self, input);
-        parser.skip_value()?;
-        parser.finish()
-    }
-
-    pub fn validate_bytes(self, bytes: &[u8]) -> Result<(), Invalid> {
-        self.validate(utf8(bytes)?)
-    }
-
-    pub fn from_str<'de, T: Deserialize<'de>>(self, input: &'de str) -> Result<T, Invalid> {
-        let mut parser = Parser::new(self, input);
-        let value = T::deserialize(&mut parser)?;
-        parser.finish()?;
-        Ok(value)
-    }
-
-    pub fn from_bytes<'de, T: Deserialize<'de>>(self, bytes: &'de [u8]) -> Result<T, Invalid> {
-        self.from_str(utf8(bytes)?)
-    }
-}
-
-fn utf8(bytes: &[u8]) -> Result<&str, Invalid> {
-    std::str::from_utf8(bytes).map_err(|err| Invalid::at(err.valid_up_to(), Reason::Utf8))
 }
 
 impl Default for Syntax {
     fn default() -> Self {
         Self::STRICT
     }
-}
-
-pub fn validate(input: &str) -> Result<(), Invalid> {
-    Syntax::STRICT.validate(input)
-}
-
-pub fn validate_bytes(bytes: &[u8]) -> Result<(), Invalid> {
-    Syntax::STRICT.validate_bytes(bytes)
-}
-
-pub fn from_str<'de, T: Deserialize<'de>>(input: &'de str) -> Result<T, Invalid> {
-    Syntax::STRICT.from_str(input)
-}
-
-pub fn from_bytes<'de, T: Deserialize<'de>>(bytes: &'de [u8]) -> Result<T, Invalid> {
-    Syntax::STRICT.from_bytes(bytes)
 }

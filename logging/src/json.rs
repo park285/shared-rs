@@ -1,7 +1,6 @@
 use std::fmt::Write as _;
 use std::time::SystemTime;
 
-use bytes::Bytes;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
@@ -57,15 +56,12 @@ const fn short_escape(byte: u8) -> Option<&'static [u8; 2]> {
     }
 }
 
-pub fn integer<I: itoa::Integer>(value: I) -> Bytes {
-    Bytes::copy_from_slice(itoa::Buffer::new().format(value).as_bytes())
-}
-
-pub fn float(value: f64) -> Bytes {
+#[cfg(test)]
+pub fn float(value: f64) -> bytes::Bytes {
     if value.is_finite() {
-        Bytes::copy_from_slice(ryu::Buffer::new().format_finite(value).as_bytes())
+        bytes::Bytes::copy_from_slice(ryu::Buffer::new().format_finite(value).as_bytes())
     } else {
-        Bytes::from_static(b"null")
+        bytes::Bytes::from_static(b"null")
     }
 }
 
