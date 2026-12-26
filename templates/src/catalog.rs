@@ -21,10 +21,9 @@ impl Contract {
     pub fn new(id: &str, specs: impl IntoIterator<Item = Spec>) -> Result<Self, Error> {
         let mut map = BTreeMap::new();
         for spec in specs {
-            let key = spec.key.clone();
-            check_spec(&spec).map_err(|problem| key.error(problem))?;
-            if map.insert(key.clone(), spec).is_some() {
-                return Err(key.error(Problem::Duplicate));
+            check_spec(&spec).map_err(|problem| spec.key.error(problem))?;
+            if let Some(previous) = map.insert(spec.key.clone(), spec) {
+                return Err(previous.key.error(Problem::Duplicate));
             }
         }
         if !valid(id) || map.is_empty() {
@@ -219,20 +218,19 @@ pub struct Catalog {
 
 impl Catalog {
     fn check_channels(&self) -> Result<(), Error> {
-        let mut groups = BTreeMap::new();
+        let mut previous = None;
         for (key, scopes) in &self.compiled {
-            let channels: BTreeSet<_> = scopes
-                .keys()
-                .filter(|scope| matches!(scope, Scope::Channel(_)))
-                .collect();
             let group = (&key.name, &key.locale);
-            if groups
-                .get(&group)
-                .is_some_and(|expected| *expected != channels)
+            let channels = scopes
+                .keys()
+                .filter(|scope| matches!(scope, Scope::Channel(_)));
+            if let Some((last_group, expected)) = previous
+                && last_group == group
+                && !channels.clone().eq(expected)
             {
                 return Err(key.error(Problem::ChannelVariants));
             }
-            groups.insert(group, channels);
+            previous = Some((group, channels));
         }
         Ok(())
     }

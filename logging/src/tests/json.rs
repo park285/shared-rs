@@ -34,6 +34,14 @@ fn rfc8259_escaping_uses_standard_short_escapes() {
 }
 
 #[test]
+fn quotes_and_controls_after_multibyte_text_round_trip() {
+    for width in 0..=64 {
+        let text = format!("{}한글\"\\\n\0끝", "a".repeat(width));
+        assert_eq!(jsonv::from_str::<String>(&quoted(&text)).unwrap(), text);
+    }
+}
+
+#[test]
 fn timestamps_use_rfc3339_nano_with_trimmed_fraction() {
     let zone = |seconds| TimeZone::fixed(Offset::from_seconds(seconds).expect("offset"));
     let cases = [

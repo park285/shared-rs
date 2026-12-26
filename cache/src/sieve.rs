@@ -2,6 +2,7 @@ use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::Hash;
+use std::mem::DropGuard;
 use std::num::NonZeroUsize;
 use std::time::Instant;
 
@@ -59,15 +60,36 @@ impl<K, V> Slot<K, V> {
     }
 }
 
-fn record_expiry_inversion(
-    first: &mut Option<Instant>,
-    older: Option<Instant>,
-    newer: Option<Instant>,
-) {
-    if let Some(deadline) = newer
-        && older.is_none_or(|prior| prior > deadline)
-    {
-        *first = Some(first.map_or(deadline, |at| at.min(deadline)));
+#[derive(Clone, Default)]
+struct ExpiryOrder {
+    inversions: usize,
+    first: Option<Instant>,
+}
+
+impl ExpiryOrder {
+    fn inversion(older: Option<Instant>, newer: Option<Instant>) -> Option<Instant> {
+        newer.filter(|&deadline| older.is_none_or(|prior| prior > deadline))
+    }
+
+    fn may_invert(&self, deadline: Option<Instant>) -> bool {
+        self.first
+            .is_some_and(|first| deadline.is_none_or(|at| at >= first))
+    }
+
+    fn link(&mut self, older: Option<Instant>, newer: Option<Instant>) {
+        if let Some(deadline) = Self::inversion(older, newer) {
+            self.inversions += 1;
+            self.first = Some(self.first.map_or(deadline, |at| at.min(deadline)));
+        }
+    }
+
+    fn unlink(&mut self, older: Option<Instant>, newer: Option<Instant>) {
+        if Self::inversion(older, newer).is_some() {
+            self.inversions -= 1;
+            if self.inversions == 0 {
+                self.first = None;
+            }
+        }
     }
 }
 
@@ -95,6 +117,7 @@ struct NewEntry<K, V> {
 
 type Slots<K, V> = Vec<Option<Slot<K, V>>>;
 
+#[derive(Clone)]
 pub struct SieveCache<K, V> {
     limits: Limits,
     index: HashMap<K, SlotId>,
@@ -103,24 +126,8 @@ pub struct SieveCache<K, V> {
     head: Option<SlotId>,
     tail: Option<SlotId>,
     hand: Option<SlotId>,
-    first_inverted_expiry: Option<Instant>,
+    expiry: ExpiryOrder,
     bytes: usize,
-}
-
-impl<K: Clone, V: Clone> Clone for SieveCache<K, V> {
-    fn clone(&self) -> Self {
-        Self {
-            limits: self.limits,
-            index: self.index.clone(),
-            slots: self.slots.clone(),
-            free: self.free.clone(),
-            head: self.head,
-            tail: self.tail,
-            hand: self.hand,
-            first_inverted_expiry: self.first_inverted_expiry,
-            bytes: self.bytes,
-        }
-    }
 }
 
 impl<K, V> fmt::Debug for SieveCache<K, V> {
@@ -144,7 +151,7 @@ impl<K: Clone + Eq + Hash, V> SieveCache<K, V> {
             head: None,
             tail: None,
             hand: None,
-            first_inverted_expiry: None,
+            expiry: ExpiryOrder::default(),
             bytes: 0,
         }
     }
@@ -166,10 +173,8 @@ impl<K: Clone + Eq + Hash, V> SieveCache<K, V> {
     }
 
     pub fn is_full(&self) -> bool {
-        self.limits.max_entries == 0
-            || self.limits.max_entry_bytes == Some(0)
-            || self.index.len() >= self.limits.max_entries
-            || self.limits.max_bytes.is_some_and(|max| self.bytes >= max)
+        self.limits.max_entry_bytes == Some(0)
+            || !self.has_room_for(usize::from(self.limits.tracks_bytes()))
     }
 
     pub fn get<Q>(&mut self, key: &Q) -> Option<&V>
@@ -314,8 +319,8 @@ impl<K: Clone + Eq + Hash, V> SieveCache<K, V> {
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        let slot_id = *self.index.get(key)?;
-        self.remove_slot(slot_id).map(|(value, _)| value)
+        let (_key, slot_id) = self.index.remove_entry(key)?;
+        self.unlink_slot(slot_id).map(|(value, _)| value)
     }
 
     pub fn evict_one(&mut self) -> Option<V> {
@@ -362,14 +367,16 @@ impl<K: Clone + Eq + Hash, V> SieveCache<K, V> {
     }
 
     pub fn clear(&mut self) {
-        self.index.clear();
-        self.slots.clear();
-        self.free.clear();
-        self.head = None;
-        self.tail = None;
-        self.hand = None;
-        self.first_inverted_expiry = None;
-        self.bytes = 0;
+        let mut cache = DropGuard::new(self, |cache| *cache = Self::new(cache.limits));
+        cache.index.clear();
+        cache.slots.clear();
+        cache.free.clear();
+        cache.head = None;
+        cache.tail = None;
+        cache.hand = None;
+        cache.expiry = ExpiryOrder::default();
+        cache.bytes = 0;
+        DropGuard::dismiss(cache);
     }
 
     pub(crate) fn lookup_shared<Q>(
@@ -399,6 +406,14 @@ impl<K: Clone + Eq + Hash, V> SieveCache<K, V> {
         SharedLookup::Hit(&slot.value)
     }
 
+    fn slot_expired(&self, id: SlotId, now: Option<Instant>) -> bool {
+        now.is_some_and(|instant| {
+            self.slots[id.index()]
+                .as_ref()
+                .is_some_and(|slot| slot.is_expired(instant))
+        })
+    }
+
     fn lookup_slot_mut<Q>(
         &mut self,
         key: &Q,
@@ -410,12 +425,7 @@ impl<K: Clone + Eq + Hash, V> SieveCache<K, V> {
         Q: Hash + Eq + ?Sized,
     {
         let slot_id = *self.index.get(key)?;
-        let expired = now.is_some_and(|instant| {
-            self.slots[slot_id.index()]
-                .as_ref()
-                .is_some_and(|slot| slot.is_expired(instant))
-        });
-        if expired {
+        if self.slot_expired(slot_id, now) {
             self.remove_slot(slot_id);
             return None;
         }
@@ -445,7 +455,9 @@ impl<K: Clone + Eq + Hash, V> SieveCache<K, V> {
         self.reserve_removals(doomed.len(), collected.as_deref_mut());
         let mut removed = Removed::default();
         for slot_id in doomed {
-            self.remove_into(slot_id, &mut removed, collected.as_deref_mut());
+            if let Some((value, weight)) = self.remove_slot(slot_id) {
+                removed.record(value, weight, collected.as_deref_mut());
+            }
         }
         removed
     }
@@ -470,11 +482,20 @@ impl<K: Clone + Eq + Hash, V> SieveCache<K, V> {
         first.map(|id| (id, count))
     }
 
+    fn rebuild_expiry(&mut self) {
+        self.expiry = ExpiryOrder::default();
+        for slot in self.slots.iter().flatten() {
+            if let Some(older) = slot.next.and_then(|id| self.slots[id.index()].as_ref()) {
+                self.expiry.link(older.expires_at, slot.expires_at);
+            }
+        }
+    }
+
     fn purge_expired_inner(&mut self, now: Instant, mut collected: Option<&mut Vec<V>>) -> Removed {
         if self.limits.ttl.is_none() {
             return Removed::default();
         }
-        let suffix_only = self.first_inverted_expiry.is_none_or(|at| now < at);
+        let suffix_only = !self.expiry.may_invert(Some(now));
         let mut cursor = if suffix_only {
             let Some((start, count)) = self.expired_suffix(now) else {
                 return Removed::default();
@@ -484,25 +505,55 @@ impl<K: Clone + Eq + Hash, V> SieveCache<K, V> {
         } else {
             self.head
         };
+        let mut remaining_gaps = self.expiry.inversions;
+        let mut in_gap = false;
+        let mut expiry = ExpiryOrder::default();
         let mut removed = Removed::default();
-        let mut first_inverted_expiry = None;
         let mut newer = None;
+        let mut sweep = DropGuard::new(self, Self::rebuild_expiry);
         while let Some(slot_id) = cursor {
-            let Some(slot) = self.slots[slot_id.index()].as_ref() else {
-                break;
-            };
+            let slot = sweep.slots[slot_id.index()]
+                .as_ref()
+                .expect("linked sweep slot");
             cursor = slot.next;
             if suffix_only || slot.is_expired(now) {
-                self.remove_into(slot_id, &mut removed, collected.as_deref_mut());
-            } else {
-                record_expiry_inversion(&mut first_inverted_expiry, slot.expires_at, newer);
-                newer = slot.expires_at;
+                sweep.remove_expired(slot_id, &mut removed, collected.as_deref_mut());
+                in_gap = true;
+                continue;
+            }
+            expiry.link(slot.expires_at, newer);
+            newer = slot.expires_at;
+            if in_gap {
+                in_gap = false;
+                remaining_gaps -= 1;
+                if remaining_gaps == 0
+                    && sweep
+                        .tail
+                        .is_some_and(|tail| !sweep.slot_expired(tail, Some(now)))
+                {
+                    break;
+                }
             }
         }
         if !suffix_only {
-            self.first_inverted_expiry = first_inverted_expiry;
+            sweep.expiry = expiry;
         }
+        DropGuard::dismiss(sweep);
         removed
+    }
+
+    fn remove_expired(
+        &mut self,
+        slot_id: SlotId,
+        removed: &mut Removed,
+        collected: Option<&mut Vec<V>>,
+    ) {
+        let entry = &mut self.slots[slot_id.index()];
+        let slot = entry.as_ref().expect("linked sweep slot");
+        let _indexed = self.index.remove_entry(&slot.key);
+        let slot = entry.take().expect("occupied sweep slot");
+        self.detach_slot(slot_id, slot.prev, slot.next, slot.weight);
+        removed.record(slot.value, slot.weight, collected);
     }
 
     fn insert_evicting(&mut self, entry: NewEntry<K, V>) -> InsertOutcome {
@@ -554,15 +605,11 @@ impl<K: Clone + Eq + Hash, V> SieveCache<K, V> {
         now: Option<Instant>,
         report: &mut EvictionReport,
     ) -> bool {
-        let Some(&slot_id) = self.index.get(key) else {
+        let Some((_key, slot_id)) = self.index.remove_entry(key) else {
             return false;
         };
-        let expired = now.is_some_and(|instant| {
-            self.slots[slot_id.index()]
-                .as_ref()
-                .is_some_and(|slot| slot.is_expired(instant))
-        });
-        let Some((_, weight)) = self.remove_slot(slot_id) else {
+        let expired = self.slot_expired(slot_id, now);
+        let Some((_, weight)) = self.unlink_slot(slot_id) else {
             return false;
         };
         if expired {
@@ -593,38 +640,21 @@ impl<K: Clone + Eq + Hash, V> SieveCache<K, V> {
         true
     }
 
+    fn remaining_bytes(&self) -> usize {
+        self.limits.max_bytes.unwrap_or(usize::MAX) - self.bytes
+    }
+
     fn has_room_for(&self, incoming: usize) -> bool {
-        let Some(next_bytes) = self.bytes.checked_add(incoming) else {
-            return false;
-        };
-        self.index.len() < self.limits.max_entries
-            && self.limits.max_bytes.is_none_or(|max| next_bytes <= max)
+        self.index.len() < self.limits.max_entries && incoming <= self.remaining_bytes()
     }
 
     fn fits_without_eviction(&self, key: &K, incoming: usize) -> bool {
-        let (existing_count, existing_bytes) = match self.index.get(key) {
-            Some(&slot_id) => (
-                1,
-                self.slots[slot_id.index()]
-                    .as_ref()
-                    .map_or(0, |slot| slot.weight),
-            ),
-            None => (0, 0),
-        };
-        let next_entries = self
-            .index
-            .len()
-            .saturating_sub(existing_count)
-            .saturating_add(1);
-        let Some(next_bytes) = self
-            .bytes
-            .saturating_sub(existing_bytes)
-            .checked_add(incoming)
-        else {
-            return false;
-        };
-        next_entries <= self.limits.max_entries
-            && self.limits.max_bytes.is_none_or(|max| next_bytes <= max)
+        self.has_room_for(incoming)
+            || self
+                .index
+                .get(key)
+                .and_then(|id| self.slots[id.index()].as_ref())
+                .is_some_and(|slot| incoming <= self.remaining_bytes() + slot.weight)
     }
 
     fn collect_expired(&mut self, now: Instant, report: &mut EvictionReport) {
@@ -635,10 +665,7 @@ impl<K: Clone + Eq + Hash, V> SieveCache<K, V> {
 
     fn evict_for(&mut self, incoming: usize, report: &mut EvictionReport) {
         while !self.index.is_empty() {
-            let over_bytes = match self.bytes.checked_add(incoming) {
-                None => true,
-                Some(next) => self.limits.max_bytes.is_some_and(|max| next > max),
-            };
+            let over_bytes = incoming > self.remaining_bytes();
             if !over_bytes && self.index.len() < self.limits.max_entries {
                 break;
             }
@@ -684,32 +711,48 @@ impl<K: Clone + Eq + Hash, V> SieveCache<K, V> {
             prev: None,
             next: old_head,
         };
-        let slot_id = self.allocate_slot(slot);
+        let slot_id = self.allocate_slot(entry.key, slot);
         if let Some(prev_head) = old_head
             && let Some(node) = self.slots[prev_head.index()].as_mut()
         {
-            record_expiry_inversion(
-                &mut self.first_inverted_expiry,
-                node.expires_at,
-                entry.expires_at,
-            );
+            self.expiry.link(node.expires_at, entry.expires_at);
             node.prev = Some(slot_id);
         } else {
-            self.first_inverted_expiry = None;
             self.tail = Some(slot_id);
         }
         self.head = Some(slot_id);
-        self.index.insert(entry.key, slot_id);
         self.bytes += entry.weight;
     }
 
-    fn allocate_slot(&mut self, slot: Slot<K, V>) -> SlotId {
-        if let Some(reused) = self.free.pop() {
-            self.slots[reused.index()] = Some(slot);
-            reused
+    fn allocate_slot(&mut self, key: K, slot: Slot<K, V>) -> SlotId {
+        let id = self.free.last().copied().unwrap_or_else(|| {
+            SlotId(NonZeroUsize::new(self.slots.len() + 1).expect("one-based slot index"))
+        });
+        let mut cache = DropGuard::new(&mut *self, Self::discard_unindexed);
+        cache.index.insert(key, id);
+        DropGuard::dismiss(cache);
+        if self.free.pop().is_some() {
+            self.slots[id.index()] = Some(slot);
         } else {
             self.slots.push(Some(slot));
-            SlotId(NonZeroUsize::new(self.slots.len()).expect("just pushed a slot"))
+        }
+        id
+    }
+
+    fn discard_unindexed(&mut self) {
+        if self.index.len() + self.free.len() == self.slots.len() {
+            return;
+        }
+        let mut indexed = vec![false; self.slots.len()];
+        for id in self.index.values() {
+            indexed[id.index()] = true;
+        }
+        let mut cursor = self.head;
+        while let Some(id) = cursor {
+            cursor = self.slots[id.index()].as_ref().expect("linked slot").next;
+            if !indexed[id.index()] {
+                let _ = self.unlink_slot(id);
+            }
         }
     }
 
@@ -720,35 +763,40 @@ impl<K: Clone + Eq + Hash, V> SieveCache<K, V> {
         }
     }
 
-    fn remove_into(
-        &mut self,
-        slot_id: SlotId,
-        removed: &mut Removed,
-        collected: Option<&mut Vec<V>>,
-    ) {
-        let Some((value, weight)) = self.remove_slot(slot_id) else {
-            return;
-        };
-        if let Some(out) = collected {
-            out.push(value);
-        }
-        removed.count += 1;
-        removed.bytes += u64::try_from(weight).unwrap_or(u64::MAX);
+    fn remove_slot(&mut self, slot_id: SlotId) -> Option<(V, usize)> {
+        let slot = self.slots[slot_id.index()].as_ref()?;
+        let _indexed = self.index.remove_entry(&slot.key);
+        self.unlink_slot(slot_id)
     }
 
-    fn remove_slot(&mut self, slot_id: SlotId) -> Option<(V, usize)> {
+    fn unlink_slot(&mut self, slot_id: SlotId) -> Option<(V, usize)> {
         let slot = self.slots[slot_id.index()].take()?;
-        self.index.remove(&slot.key);
-        self.bytes -= slot.weight;
-        if self.hand == Some(slot_id) {
-            self.hand = slot.prev;
+        if self.expiry.may_invert(slot.expires_at) {
+            let newer = slot
+                .prev
+                .and_then(|id| self.slots[id.index()].as_ref()?.expires_at);
+            self.expiry.unlink(slot.expires_at, newer);
+            if let Some(older) = slot.next.and_then(|id| self.slots[id.index()].as_ref()) {
+                self.expiry.unlink(older.expires_at, slot.expires_at);
+                self.expiry.link(older.expires_at, newer);
+            }
         }
-        self.unlink_neighbors(slot.prev, slot.next);
-        self.free.push(slot_id);
+        self.detach_slot(slot_id, slot.prev, slot.next, slot.weight);
         Some((slot.value, slot.weight))
     }
 
-    fn unlink_neighbors(&mut self, prev: Option<SlotId>, next: Option<SlotId>) {
+    #[inline]
+    fn detach_slot(
+        &mut self,
+        slot_id: SlotId,
+        prev: Option<SlotId>,
+        next: Option<SlotId>,
+        weight: usize,
+    ) {
+        self.bytes -= weight;
+        if self.hand == Some(slot_id) {
+            self.hand = prev;
+        }
         match prev {
             Some(prev_id) => {
                 if let Some(node) = self.slots[prev_id.index()].as_mut() {
@@ -765,6 +813,17 @@ impl<K: Clone + Eq + Hash, V> SieveCache<K, V> {
             }
             None => self.tail = prev,
         }
+        self.free.push(slot_id);
+    }
+}
+
+impl Removed {
+    fn record<V>(&mut self, value: V, weight: usize, collected: Option<&mut Vec<V>>) {
+        if let Some(out) = collected {
+            out.push(value);
+        }
+        self.count += 1;
+        self.bytes += u64::try_from(weight).unwrap_or(u64::MAX);
     }
 }
 

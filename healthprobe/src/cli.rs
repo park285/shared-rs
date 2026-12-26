@@ -147,7 +147,7 @@ where
         .map(|name| api_key(name, env))
         .transpose()?;
     match command {
-        CliCommand::Check { targets, .. } => check_all(&targets, key.as_ref(), &fetch)
+        CliCommand::Check { targets, .. } => check_all(targets, key.as_ref(), &fetch)
             .await
             .map(|()| None),
         CliCommand::Body { target, .. } => fetch(target, key)
@@ -158,7 +158,7 @@ where
 }
 
 async fn check_all<F, Fut, E>(
-    targets: &[String],
+    targets: Vec<String>,
     key: Option<&HeaderValue>,
     fetch: &F,
 ) -> Result<(), CliError>
@@ -170,7 +170,6 @@ where
     let mut checks = JoinSet::new();
     for target in targets {
         let probe = fetch(target.clone(), key.cloned());
-        let target = target.clone();
         checks.spawn(async move {
             probe
                 .await

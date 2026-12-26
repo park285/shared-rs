@@ -5,11 +5,8 @@ pub fn cleanup_spacing(input: &str) -> String {
         if number > 0 {
             newlines += 1;
         }
-        let line = if raw.trim_start_matches([' ', '\t']).is_empty() {
-            raw
-        } else {
-            raw.trim_end_matches([' ', '\t'])
-        };
+        let trimmed = raw.trim_end_matches([' ', '\t']);
+        let line = if trimmed.is_empty() { raw } else { trimmed };
         if !line.is_empty() {
             push_newlines(&mut output, newlines);
             output.push_str(line);

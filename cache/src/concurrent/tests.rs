@@ -34,6 +34,75 @@ mod unit_tests {
         assert_eq!((before, after, cache.len()), (Some(7), None, 0));
     }
 
+    #[derive(Clone, Debug, Hash, PartialEq, Eq)]
+    struct Fragile(u8);
+
+    impl Drop for Fragile {
+        fn drop(&mut self) {
+            assert!(
+                self.0 != 4 || thread::panicking(),
+                "injected destructor failure"
+            );
+        }
+    }
+
+    #[test]
+    fn interrupted_sweeps_do_not_strand_an_expired_entry_behind_a_live_tail() {
+        let base = Instant::now();
+        let at = |seconds| base + Duration::from_secs(seconds);
+        for fail_in_key in [false, true] {
+            let limits = Limits::with_ttl(5, Duration::from_secs(10)).with_max_bytes(10);
+            let cache = ConcurrentSieveCache::new(limits);
+            for (id, time) in [(1, 15), (2, 0), (3, 9), (4, 0), (5, 13)] {
+                let (key, value) = if fail_in_key { (id, 0) } else { (id + 10, id) };
+                let options = InsertOptions::weighted(2).at(at(time));
+                assert!(
+                    cache
+                        .insert_with(Fragile(key), Fragile(value), options)
+                        .stored
+                );
+            }
+            thread::scope(|scope| {
+                let sweep = scope.spawn(|| cache.purge_expired(at(10)));
+                assert!(sweep.join().is_err());
+            });
+            assert_eq!((cache.len(), cache.bytes()), (4, 8));
+            let insert = |id| {
+                cache.insert_with(
+                    Fragile(id),
+                    Fragile(0),
+                    InsertOptions::only_if_room(2).at(at(10)),
+                )
+            };
+            assert!(insert(20).stored);
+            let next = insert(21);
+            assert!(next.stored);
+            assert_eq!((next.evicted.expired, next.evicted.bytes), (1, 2));
+            assert_eq!(cache.purge_expired(at(19)).count, 1);
+            assert_eq!((cache.len(), cache.bytes()), (4, 8));
+        }
+    }
+
+    #[test]
+    fn interrupted_clear_leaves_the_shared_cache_empty_and_reusable() {
+        let start = Instant::now();
+        let end = start + Duration::from_secs(10);
+        let options = InsertOptions::weighted(3).at(start);
+        for (key, value) in [(4, 1), (1, 4)] {
+            let cache = ConcurrentSieveCache::new(Limits::with_ttl(2, Duration::from_secs(10)));
+            assert!(
+                cache
+                    .insert_with(Fragile(key), Fragile(value), options)
+                    .stored
+            );
+            thread::scope(|scope| assert!(scope.spawn(|| cache.clear()).join().is_err()));
+            assert_eq!((cache.len(), cache.bytes()), (0, 0));
+            assert!(cache.purge_expired(end).is_empty());
+            assert!(cache.insert_with(Fragile(2), Fragile(3), options).stored);
+            assert_eq!(cache.purge_expired(end).bytes, 3);
+        }
+    }
+
     #[test]
     fn get_or_insert_and_try_insert_preserve_errors_and_cache_successes() {
         let cache = ConcurrentSieveCache::new(Limits::entries(4));
@@ -134,11 +203,48 @@ mod unit_tests {
 
 #[cfg(shuttle)]
 mod shuttle_tests {
+    use std::time::{Duration, Instant};
+
     use shuttle::sync::Arc;
     use shuttle::thread;
 
     use super::super::ConcurrentSieveCache;
-    use crate::sieve::Limits;
+    use crate::sieve::{InsertOptions, Limits};
+
+    #[test]
+    fn shuttle_mixed_expiry_and_replacement_account_for_each_old_entry_once() {
+        shuttle::check_random(
+            || {
+                let base = Instant::now();
+                let at = |seconds| base + Duration::from_secs(seconds);
+                let cache = Arc::new(ConcurrentSieveCache::new(Limits::with_ttl(
+                    5,
+                    Duration::from_secs(10),
+                )));
+                for (key, time) in [(1, 20), (2, 0), (3, 7), (4, 0), (5, 12)] {
+                    assert!(
+                        cache
+                            .insert_with(key, key, InsertOptions::weighted(2).at(at(time)))
+                            .stored
+                    );
+                }
+                let end = at(10);
+                let sweep = thread::spawn({
+                    let cache = Arc::clone(&cache);
+                    move || cache.purge_expired(end)
+                });
+                let fresh = cache.insert_with(2, 22, InsertOptions::weighted(3).at(end));
+                let removed = sweep.join().expect("sweep");
+                assert!(fresh.stored && !fresh.replaced);
+                assert_eq!(removed.count + fresh.evicted.expired, 2);
+                assert_eq!(removed.bytes + fresh.evicted.bytes, 4);
+                assert_eq!((cache.len(), cache.bytes()), (4, 9));
+                assert_eq!(cache.get_cloned_at(&2, end), Some(22));
+                assert_eq!(cache.purge_expired(at(17)).count, 1);
+            },
+            200,
+        );
+    }
 
     #[test]
     fn shuttle_concurrent_sieve_reads_and_inserts_stay_bounded() {

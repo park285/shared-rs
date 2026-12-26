@@ -91,10 +91,9 @@ impl ScriptStack {
         let pos = self.entries[base..]
             .iter()
             .position(|entry| entry.kind == kind)?;
-        let idx = base + pos;
-        let tail: Vec<ScriptEntry> = self.entries.drain(idx + 1..).collect();
-        let mut entry = self.entries.pop()?;
-        for unclosed in tail {
+        let mut closing = self.entries.drain(base + pos..);
+        let mut entry = closing.next()?;
+        for unclosed in closing {
             entry.buf.push_str(unclosed.kind.open_tag());
             entry.buf.push_str(&unclosed.buf);
         }
@@ -121,13 +120,15 @@ pub fn raw_inline_html(value: &str) -> &str {
 }
 
 fn break_tag(value: &str) -> bool {
-    let Some(prefix) = value.get(..3).filter(|p| p.eq_ignore_ascii_case("<br")) else {
+    let Some((prefix, rest)) = value
+        .strip_suffix('>')
+        .and_then(|tag| tag.split_at_checked(3))
+    else {
         return false;
     };
-    let _ = prefix;
-    let Some(rest) = value[3..].strip_suffix('>') else {
-        return false;
-    };
-    let rest = rest.trim_start_matches([' ', '\t', '\n', '\r', '\x0c']);
-    rest.is_empty() || rest == "/"
+    prefix.eq_ignore_ascii_case("<br")
+        && matches!(
+            rest.trim_start_matches([' ', '\t', '\n', '\r', '\x0c']),
+            "" | "/"
+        )
 }

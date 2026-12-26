@@ -56,9 +56,8 @@ impl Env {
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.vars
-            .get(OsStr::new(key))
-            .and_then(|value| value.to_str())
+        self.var_os(key)
+            .and_then(OsStr::to_str)
             .map(str::trim)
             .filter(|value| !value.is_empty())
     }
@@ -131,7 +130,7 @@ impl Env {
     }
 
     fn trimmed_utf8(&self, key: &str) -> Result<Option<&str>, Error> {
-        let Some(value) = self.vars.get(OsStr::new(key)) else {
+        let Some(value) = self.var_os(key) else {
             return Ok(None);
         };
         let value = value

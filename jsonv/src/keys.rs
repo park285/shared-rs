@@ -17,10 +17,6 @@ pub enum ObjectKeys<'de> {
 }
 
 impl<'de> ObjectKeys<'de> {
-    pub(crate) const fn new() -> Self {
-        Self::Small(Vec::new())
-    }
-
     pub(crate) fn contains(&self, name: &str) -> bool {
         match self {
             Self::Small(keys) => keys.iter().any(|key| key == name),

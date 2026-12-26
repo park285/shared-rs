@@ -12,6 +12,7 @@ pub struct Parser<'de> {
     bytes: &'de [u8],
     pos: usize,
     depth: u8,
+    spare_keys: Vec<Cow<'de, str>>,
 }
 
 pub struct Number<'de> {
@@ -89,6 +90,7 @@ impl<'de> Parser<'de> {
             bytes: text.as_bytes(),
             pos: 0,
             depth: 0,
+            spare_keys: Vec::new(),
         }
     }
 
@@ -96,8 +98,12 @@ impl<'de> Parser<'de> {
         self.pos
     }
 
-    pub(crate) const fn advance(&mut self, count: usize) {
-        self.pos += count;
+    pub(crate) fn try_value<T>(
+        &mut self,
+        read: impl FnOnce(&mut Self) -> Result<T, Invalid>,
+    ) -> Result<T, Invalid> {
+        let start = (self.pos, self.depth);
+        read(self).inspect_err(|_| (self.pos, self.depth) = start)
     }
 
     pub(crate) fn whitespace(&mut self) {
@@ -172,18 +178,23 @@ impl<'de> Parser<'de> {
         Ok(())
     }
 
-    pub(crate) fn expect_object_end(&mut self) -> Result<(), Invalid> {
+    pub(crate) fn has_next(&mut self, end: u8, first: &mut bool) -> Result<bool, Invalid> {
         self.whitespace();
-        if self.peek() != Some(b'}') {
-            return Err(self.fail(Reason::Syntax));
+        match self.peek() {
+            Some(byte) if byte == end => return Ok(false),
+            _ if *first => *first = false,
+            Some(b',') => {
+                self.pos += 1;
+                self.whitespace();
+            }
+            _ => return Err(self.fail(Reason::Syntax)),
         }
-        self.leave();
-        Ok(())
+        Ok(true)
     }
 
-    pub(crate) fn expect_seq_end(&mut self) -> Result<(), Invalid> {
+    pub(crate) fn expect_end(&mut self, end: u8) -> Result<(), Invalid> {
         self.whitespace();
-        if self.peek() != Some(b']') {
+        if self.peek() != Some(end) {
             return Err(self.fail(Reason::Syntax));
         }
         self.leave();
@@ -243,17 +254,11 @@ impl<'de> Parser<'de> {
     }
 
     fn hex4(&mut self, escape_offset: usize) -> Result<u32, Invalid> {
-        let invalid = Invalid::at(escape_offset, Reason::Escape);
-        let digits = self
-            .bytes
-            .get(self.pos..self.pos + 4)
-            .ok_or_else(|| invalid.clone())?;
+        let invalid = || Invalid::at(escape_offset, Reason::Escape);
+        let digits = self.bytes.get(self.pos..self.pos + 4).ok_or_else(invalid)?;
         let mut value = 0u32;
         for byte in digits {
-            value = value * 16
-                + char::from(*byte)
-                    .to_digit(16)
-                    .ok_or_else(|| invalid.clone())?;
+            value = value * 16 + char::from(*byte).to_digit(16).ok_or_else(invalid)?;
         }
         self.pos += 4;
         Ok(value)
@@ -321,7 +326,9 @@ impl<'de> Parser<'de> {
         self.pos += 1;
         loop {
             let start = self.pos;
-            self.pos += string_fragment_len(&self.bytes[start..]);
+            if !self.peek().is_some_and(is_string_marker) {
+                self.pos += string_fragment_len(&self.bytes[start..]);
+            }
             match self.next()? {
                 b'"' => {
                     let tail = &self.text[start..self.pos];
@@ -361,51 +368,42 @@ impl<'de> Parser<'de> {
 
     fn skip_array(&mut self) -> Result<(), Invalid> {
         self.enter()?;
-        self.whitespace();
-        if self.peek() == Some(b']') {
-            self.leave();
-            return Ok(());
-        }
-        loop {
+        let mut first = true;
+        while self.has_next(b']', &mut first)? {
             self.skip_value()?;
-            self.whitespace();
-            match self.peek() {
-                Some(b',') => self.pos += 1,
-                Some(b']') => {
-                    self.leave();
-                    return Ok(());
-                }
-                _ => return Err(self.fail(Reason::Syntax)),
-            }
         }
+        self.leave();
+        Ok(())
     }
 
     fn skip_object(&mut self) -> Result<(), Invalid> {
         self.enter()?;
-        self.whitespace();
-        if self.peek() == Some(b'}') {
-            self.leave();
-            return Ok(());
-        }
-        let mut seen = ObjectKeys::new();
-        loop {
+        let mut seen = self.take_keys();
+        let mut first = true;
+        while self.has_next(b'}', &mut first)? {
             seen.record(self.object_key()?)?;
             self.expect_colon()?;
             self.skip_value()?;
-            self.whitespace();
-            match self.peek() {
-                Some(b',') => self.pos += 1,
-                Some(b'}') => {
-                    self.leave();
-                    return Ok(());
-                }
-                _ => return Err(self.fail(Reason::Syntax)),
-            }
+        }
+        self.leave();
+        self.recycle_keys(seen);
+        Ok(())
+    }
+
+    pub(crate) fn take_keys(&mut self) -> ObjectKeys<'de> {
+        ObjectKeys::Small(std::mem::take(&mut self.spare_keys))
+    }
+
+    pub(crate) fn recycle_keys(&mut self, seen: ObjectKeys<'de>) {
+        if let ObjectKeys::Small(mut keys) = seen
+            && keys.capacity() > self.spare_keys.capacity()
+        {
+            keys.clear();
+            self.spare_keys = keys;
         }
     }
 
     pub(crate) fn object_key(&mut self) -> Result<ObjectKey<'de>, Invalid> {
-        self.whitespace();
         if self.peek() != Some(b'"') {
             return Err(self.fail(Reason::Syntax));
         }

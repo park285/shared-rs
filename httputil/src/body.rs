@@ -1,8 +1,8 @@
 use std::pin::pin;
+use std::task::{Poll, ready};
 
 use bytes::{Buf, BufMut, Bytes};
 use http_body::Body;
-use http_body_util::BodyExt;
 
 #[cfg(test)]
 mod tests;
@@ -16,6 +16,7 @@ pub enum ReadError<E> {
 }
 
 const READ_AHEAD_BYTES: u64 = 1 << 20;
+const FRAMES_PER_TURN: usize = 128;
 
 enum Accumulator {
     Empty,
@@ -61,29 +62,37 @@ pub async fn read_limited<B: Body>(body: B, limit: u64) -> Result<Bytes, ReadErr
     let mut body = pin!(body);
     let mut acc = Accumulator::Empty;
     let mut total: u64 = 0;
-    while let Some(frame) = body.frame().await {
-        let Ok(data) = frame.map_err(ReadError::Body)?.into_data() else {
-            continue;
-        };
-        let length = data.remaining();
-        let chunk_len = u64::try_from(length).map_err(|_| ReadError::TooLarge { limit })?;
-        total = total
-            .checked_add(chunk_len)
-            .ok_or(ReadError::TooLarge { limit })?;
-        if total > limit {
-            return Err(ReadError::TooLarge { limit });
+    std::future::poll_fn(|cx| {
+        for _ in 0..FRAMES_PER_TURN {
+            let Some(frame) = ready!(body.as_mut().poll_frame(cx)) else {
+                return Poll::Ready(Ok(()));
+            };
+            let Ok(data) = frame.map_err(ReadError::Body)?.into_data() else {
+                continue;
+            };
+            let length = data.remaining();
+            if length == 0 {
+                continue;
+            }
+            let chunk_len = u64::try_from(length).map_err(|_| ReadError::TooLarge { limit })?;
+            total = total
+                .checked_add(chunk_len)
+                .ok_or(ReadError::TooLarge { limit })?;
+            if total > limit {
+                return Poll::Ready(Err(ReadError::TooLarge { limit }));
+            }
+            acc.push(data, || {
+                total
+                    + body
+                        .size_hint()
+                        .lower()
+                        .min(READ_AHEAD_BYTES)
+                        .min(limit - total)
+            });
         }
-        if length == 0 {
-            continue;
-        }
-        acc.push(data, || {
-            total
-                + body
-                    .size_hint()
-                    .lower()
-                    .min(READ_AHEAD_BYTES)
-                    .min(limit - total)
-        });
-    }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await?;
     Ok(acc.finish())
 }

@@ -1,5 +1,4 @@
 use std::cmp::Reverse;
-use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::num::NonZeroU64;
@@ -17,7 +16,6 @@ use flate2::write::GzEncoder;
 use jiff::Timestamp;
 
 use super::backup::Names;
-use super::file::base_name;
 use super::stdout::Stopped;
 use super::{COMPRESS_SUFFIX, Clock, archive, dir_of, lock};
 
@@ -103,7 +101,7 @@ impl Plan {
     }
 
     pub fn names(&self) -> Names {
-        Names::of(&base_name(&self.path))
+        Names::for_path(&self.path)
     }
 
     pub fn dir(&self) -> &Path {
@@ -118,21 +116,31 @@ impl Plan {
 
     pub fn mill(&self) -> io::Result<()> {
         let names = self.names();
-        let mut files = backups(self.dir(), &names)?;
-        let mut remove = self.over_limit(&mut files);
-        if let Some(cutoff) = self.cutoff() {
-            let (old, kept): (Vec<_>, Vec<_>) =
-                files.into_iter().partition(|file| file.at < cutoff);
-            remove.extend(old);
-            files = kept;
-        }
-        let removed = remove
+        let dir = self.dir();
+        let files = backups(dir, &names)?;
+        let limit = usize::try_from(self.max_backups.get()).unwrap_or(usize::MAX);
+        let keep = if files.len() <= limit {
+            files.len()
+        } else {
+            files
+                .chunk_by(|a, b| a.at == b.at)
+                .take(limit)
+                .map(<[Backup]>::len)
+                .sum()
+        };
+        let (recent, surplus) = files.split_at(keep);
+        let fresh = self.cutoff().map_or(recent.len(), |cutoff| {
+            recent.partition_point(|file| file.at >= cutoff)
+        });
+        let (kept, expired) = recent.split_at(fresh);
+        let removed = surplus
             .iter()
-            .map(|file| fs::remove_file(self.dir().join(&file.name)));
-        let compressed = files
+            .chain(expired)
+            .map(|file| fs::remove_file(dir.join(&file.name)));
+        let compressed = kept
             .iter()
             .filter(|file| self.compress && !file.compressed && file.regular)
-            .map(|file| compress(&self.dir().join(&file.name)));
+            .map(|file| compress(&dir.join(&file.name)));
         let mut outcome = Ok(());
         for step in removed.chain(compressed) {
             if outcome.is_ok() {
@@ -141,40 +149,13 @@ impl Plan {
         }
         outcome
     }
-
-    fn over_limit(&self, files: &mut Vec<Backup>) -> Vec<Backup> {
-        let limit = usize::try_from(self.max_backups.get()).unwrap_or(usize::MAX);
-        if limit >= files.len() {
-            return Vec::new();
-        }
-        let mut preserved = HashSet::new();
-        let mut remove = Vec::new();
-        let mut kept = Vec::new();
-        for file in files.drain(..) {
-            preserved.insert(file.stem().to_owned());
-            if preserved.len() > limit {
-                remove.push(file);
-            } else {
-                kept.push(file);
-            }
-        }
-        *files = kept;
-        remove
-    }
 }
 
-#[derive(Debug, Clone)]
-pub struct Backup {
-    pub name: String,
-    pub at: Timestamp,
+struct Backup {
+    name: String,
+    at: Timestamp,
     compressed: bool,
     regular: bool,
-}
-
-impl Backup {
-    fn stem(&self) -> &str {
-        self.name.trim_suffix(COMPRESS_SUFFIX)
-    }
 }
 
 pub struct Entry {

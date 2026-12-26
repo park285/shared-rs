@@ -515,12 +515,11 @@ impl<'a> Renderer<'a> {
         match table.finish(self.input, &mut self.table_lines) {
             TableOutput::Formatted(text) => self.write_text(&text),
             TableOutput::Raw { text, line_start } => {
-                let this = &mut *self;
                 if line_start {
-                    this.flush_pending_sep();
+                    self.flush_pending_sep();
                 }
-                this.output.push_str(text);
-                this.at_line_start = false;
+                self.output.push_str(text);
+                self.at_line_start = false;
             }
         }
         if let Some(top) = self.containers.last_mut() {
@@ -714,19 +713,13 @@ impl<'a> Renderer<'a> {
                     marker,
                     first_block: true,
                     ..
-                } => push_spaces(&mut self.output, marker.len()),
+                } => self.output.extend(std::iter::repeat_n(' ', marker.len())),
                 Container::Item {
                     first_block: false, ..
                 } => self.output.push_str("  "),
                 Container::Root { .. } | Container::Footnote { .. } | Container::List { .. } => {}
             }
         }
-    }
-}
-
-fn push_spaces(output: &mut String, count: usize) {
-    for _ in 0..count {
-        output.push(' ');
     }
 }
 

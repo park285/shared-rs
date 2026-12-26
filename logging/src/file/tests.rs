@@ -1,32 +1,38 @@
 #[cfg(not(shuttle))]
 use std::fs;
-#[cfg(not(shuttle))]
 use std::path::Path;
-#[cfg(not(shuttle))]
 use std::sync::Arc;
 #[cfg(not(shuttle))]
 use std::sync::atomic::Ordering;
 #[cfg(not(shuttle))]
 use std::thread;
-#[cfg(shuttle)]
 use std::time::SystemTime;
 #[cfg(not(shuttle))]
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 #[cfg(not(shuttle))]
 use bytes::Bytes;
 
 #[cfg(not(shuttle))]
-use super::super::maintenance::Trigger;
-#[cfg(not(shuttle))]
 use super::super::stdout::CLOSE_TIMEOUT;
 #[cfg(not(shuttle))]
-use super::super::{Counters, lock};
-#[cfg(not(shuttle))]
-use super::{FileLane, FileQueue, Settings};
+use super::lock;
+use super::{Counters, FileLane, FileQueue, Trigger};
 
 const fn clock() -> SystemTime {
     SystemTime::UNIX_EPOCH
+}
+
+fn start_queue(path: &Path) -> (FileQueue, Arc<Counters>) {
+    let counters = Arc::new(Counters::default());
+    let lane = FileLane::new(
+        path.to_owned(),
+        1 << 20,
+        Arc::new(Trigger::default()),
+        Arc::clone(&counters),
+        Arc::new(clock as fn() -> SystemTime),
+    );
+    (FileQueue::start(lane).expect("file writer"), counters)
 }
 
 #[cfg(not(shuttle))]
@@ -44,17 +50,8 @@ fn lines_sent_while_closing_are_counted_as_dropped_without_blocking() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("bot.log");
     make_fifo(&path);
-    let counters = Arc::new(Counters::default());
-    let queue = Arc::new(
-        FileQueue::start(FileLane::new(Settings {
-            path: path.clone(),
-            max_bytes: 1 << 20,
-            trigger: Arc::new(Trigger::default()),
-            counters: Arc::clone(&counters),
-            clock: Arc::new(clock as fn() -> SystemTime),
-        }))
-        .expect("file writer"),
-    );
+    let (queue, counters) = start_queue(&path);
+    let queue = Arc::new(queue);
     for index in 0..64 {
         queue.send(Bytes::from(format!("queued {index}\n")));
     }
@@ -86,15 +83,7 @@ fn close_waits_at_most_close_timeout_for_a_stalled_writer() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("bot.log");
     make_fifo(&path);
-    let counters = Arc::new(Counters::default());
-    let queue = FileQueue::start(FileLane::new(Settings {
-        path: path.clone(),
-        max_bytes: 1 << 20,
-        trigger: Arc::new(Trigger::default()),
-        counters: Arc::clone(&counters),
-        clock: Arc::new(clock as fn() -> SystemTime),
-    }))
-    .expect("file writer");
+    let (queue, counters) = start_queue(&path);
     queue.send(Bytes::from_static(b"stalled\n"));
     let started = Instant::now();
     queue.close();
@@ -117,15 +106,7 @@ fn close_waits_at_most_close_timeout_for_a_stalled_writer() {
 fn drop_closes_file_queue_without_explicit_close() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("dropped.log");
-    let counters = Arc::new(Counters::default());
-    let queue = FileQueue::start(FileLane::new(Settings {
-        path: path.clone(),
-        max_bytes: 1 << 20,
-        trigger: Arc::new(Trigger::default()),
-        counters: Arc::clone(&counters),
-        clock: Arc::new(clock as fn() -> SystemTime),
-    }))
-    .expect("file writer");
+    let (queue, counters) = start_queue(&path);
     queue.send(Bytes::from_static(b"via-drop\n"));
     drop(queue);
     assert_eq!(counters.file_dropped.load(Ordering::Relaxed), 0);
@@ -138,15 +119,7 @@ fn abandon_stops_worker_loop_without_double_counting() {
     let dir = tempfile::tempdir().expect("tempdir");
     let fifo = dir.path().join("abandoned.log");
     make_fifo(&fifo);
-    let counters = Arc::new(Counters::default());
-    let stalled = FileQueue::start(FileLane::new(Settings {
-        path: fifo.clone(),
-        max_bytes: 1 << 20,
-        trigger: Arc::new(Trigger::default()),
-        counters: Arc::clone(&counters),
-        clock: Arc::new(clock as fn() -> SystemTime),
-    }))
-    .expect("stalled writer");
+    let (stalled, counters) = start_queue(&fifo);
     stalled.send(Bytes::from_static(b"first\n"));
     stalled.send(Bytes::from_static(b"second\n"));
     stalled.close();
@@ -168,31 +141,18 @@ fn abandon_stops_worker_loop_without_double_counting() {
 mod shuttle_tests {
     use std::fs;
     use std::sync::Arc;
-    use std::time::SystemTime;
 
     use bytes::Bytes;
     use shuttle::sync::atomic::Ordering;
     use shuttle::thread;
 
-    use super::super::super::Counters;
-    use super::super::super::maintenance::Trigger;
-    use super::super::{FileLane, FileQueue, Settings};
-    use super::clock;
+    use super::start_queue;
 
     fn run_iteration() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("bot.log");
-        let counters = Arc::new(Counters::default());
-        let queue = Arc::new(
-            FileQueue::start(FileLane::new(Settings {
-                path: path.clone(),
-                max_bytes: 1 << 20,
-                trigger: Arc::new(Trigger::default()),
-                counters: Arc::clone(&counters),
-                clock: Arc::new(clock as fn() -> SystemTime),
-            }))
-            .expect("file writer"),
-        );
+        let (queue, counters) = start_queue(&path);
+        let queue = Arc::new(queue);
         let p1 = thread::spawn({
             let queue = Arc::clone(&queue);
             move || {
@@ -235,15 +195,7 @@ mod shuttle_tests {
             || {
                 let dir = tempfile::tempdir().expect("tempdir");
                 let path = dir.path().join("drop.log");
-                let counters = Arc::new(Counters::default());
-                let queue = FileQueue::start(FileLane::new(Settings {
-                    path: path.clone(),
-                    max_bytes: 1 << 20,
-                    trigger: Arc::new(Trigger::default()),
-                    counters: Arc::clone(&counters),
-                    clock: Arc::new(clock as fn() -> SystemTime),
-                }))
-                .expect("file writer");
+                let (queue, counters) = start_queue(&path);
                 queue.send(Bytes::from_static(b"line-1\n"));
                 drop(queue);
                 let written = fs::read_to_string(&path).unwrap_or_default();

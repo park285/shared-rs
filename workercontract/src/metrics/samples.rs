@@ -84,8 +84,11 @@ impl WorkerObservation<'_> {
         family: Family,
         mut emit: impl FnMut(&[Label<'_>], MetricValue) -> Result<(), E>,
     ) -> Result<(), E> {
+        let exec = &self.diagnostics.executor;
+        let queue = &self.diagnostics.queue;
         let totals = &self.diagnostics.totals;
         match family {
+            Family::ProfileInfo | Family::ProfileFileMatch | Family::ProfileFileLastCheck => Ok(()),
             Family::PolicyInfo => {
                 let labels = [
                     (
@@ -94,74 +97,80 @@ impl WorkerObservation<'_> {
                     ),
                     ("queue_age_mode", self.worker.queue.max_age.mode().as_str()),
                 ];
-                emit(&labels, MetricValue::Count(1))?;
+                emit(&labels, MetricValue::Count(1))
+            }
+            Family::Enabled => emit(&[], MetricValue::Flag(exec.enabled)),
+            Family::ConfiguredWorkers => {
+                emit(&[], MetricValue::Count(exec.configured_workers as u64))
+            }
+            Family::RunningWorkers => exec
+                .running_workers
+                .map_or(Ok(()), |count| emit(&[], MetricValue::Count(count))),
+            Family::AttemptTimeout => {
+                self.worker
+                    .executor
+                    .attempt_timeout
+                    .fixed()
+                    .map_or(Ok(()), |timeout| {
+                        emit(
+                            &[],
+                            MetricValue::Seconds {
+                                millis: timeout.as_millis(),
+                            },
+                        )
+                    })
+            }
+            Family::MaxQueueAge => self.worker.queue.max_age.fixed().map_or(Ok(()), |age| {
+                emit(
+                    &[],
+                    MetricValue::Seconds {
+                        millis: age.as_millis(),
+                    },
+                )
+            }),
+            Family::QueueBounded => emit(&[], MetricValue::Flag(queue.bounded)),
+            Family::QueueCapacity => queue.capacity.map_or(Ok(()), |capacity| {
+                emit(&[], MetricValue::Count(capacity as u64))
+            }),
+            Family::QueueDepth => queue
+                .depth
+                .map_or(Ok(()), |count| emit(&[], MetricValue::Count(count))),
+            Family::InFlight => exec
+                .in_flight
+                .map_or(Ok(()), |count| emit(&[], MetricValue::Count(count))),
+            Family::OldestQueuedAge => queue
+                .oldest_queued_age_ms
+                .map_or(Ok(()), |millis| emit(&[], MetricValue::Seconds { millis })),
+            Family::OldestInFlightAge => exec
+                .oldest_in_flight_age_ms
+                .map_or(Ok(()), |millis| emit(&[], MetricValue::Seconds { millis })),
+            Family::QueueSnapshotSuccess => emit(
+                &[],
+                MetricValue::Flag(queue.snapshot_status == QueueSnapshotStatus::Current),
+            ),
+            Family::QueueSnapshotLastSuccess => {
+                queue.last_success_at_epoch_ms.map_or(Ok(()), |millis| {
+                    emit(&[], MetricValue::Timestamp { millis })
+                })
             }
             Family::Admissions => {
                 for (result, count) in totals.admissions.entries() {
                     emit(&[("result", result.as_str())], MetricValue::Count(count))?;
                 }
+                Ok(())
             }
             Family::Attempts => {
                 for (outcome, count) in totals.attempts.entries() {
                     emit(&[("outcome", outcome.as_str())], MetricValue::Count(count))?;
                 }
+                Ok(())
             }
             Family::Discarded => {
                 for (reason, count) in totals.discarded.entries() {
                     emit(&[("reason", reason.as_str())], MetricValue::Count(count))?;
                 }
-            }
-            _ => {
-                if let Some(value) = scalar_worker_value(family, self) {
-                    emit(&[], value)?;
-                }
+                Ok(())
             }
         }
-        Ok(())
-    }
-}
-
-fn scalar_worker_value(family: Family, entry: &WorkerObservation<'_>) -> Option<MetricValue> {
-    let exec = &entry.diagnostics.executor;
-    let queue = &entry.diagnostics.queue;
-    match family {
-        Family::Enabled => Some(MetricValue::Flag(exec.enabled)),
-        Family::ConfiguredWorkers => Some(MetricValue::Count(exec.configured_workers as u64)),
-        Family::RunningWorkers => exec.running_workers.map(MetricValue::Count),
-        Family::InFlight => exec.in_flight.map(MetricValue::Count),
-        Family::OldestInFlightAge => exec
-            .oldest_in_flight_age_ms
-            .map(|millis| MetricValue::Seconds { millis }),
-        Family::AttemptTimeout => entry
-            .worker
-            .executor
-            .attempt_timeout
-            .fixed()
-            .map(|timeout| MetricValue::Seconds {
-                millis: timeout.as_millis(),
-            }),
-        Family::MaxQueueAge => {
-            entry
-                .worker
-                .queue
-                .max_age
-                .fixed()
-                .map(|max_age| MetricValue::Seconds {
-                    millis: max_age.as_millis(),
-                })
-        }
-        Family::QueueBounded => Some(MetricValue::Flag(queue.bounded)),
-        Family::QueueCapacity => queue.capacity.map(|cap| MetricValue::Count(cap as u64)),
-        Family::QueueDepth => queue.depth.map(MetricValue::Count),
-        Family::OldestQueuedAge => queue
-            .oldest_queued_age_ms
-            .map(|millis| MetricValue::Seconds { millis }),
-        Family::QueueSnapshotSuccess => Some(MetricValue::Flag(
-            queue.snapshot_status == QueueSnapshotStatus::Current,
-        )),
-        Family::QueueSnapshotLastSuccess => queue
-            .last_success_at_epoch_ms
-            .map(|millis| MetricValue::Timestamp { millis }),
-        _ => None,
     }
 }

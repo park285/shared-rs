@@ -56,14 +56,7 @@ impl<K: Clone + Eq + Hash, V> ConcurrentSieveCache<K, V> {
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        self.lookup_with(
-            key,
-            LookupSpec {
-                now: None,
-                touch: true,
-            },
-            f,
-        )
+        self.lookup_with(key, None, true, f)
     }
 
     pub fn get_with_at<Q, R>(&self, key: &Q, now: Instant, f: impl FnOnce(&V) -> R) -> Option<R>
@@ -71,14 +64,7 @@ impl<K: Clone + Eq + Hash, V> ConcurrentSieveCache<K, V> {
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        self.lookup_with(
-            key,
-            LookupSpec {
-                now: Some(now),
-                touch: true,
-            },
-            f,
-        )
+        self.lookup_with(key, Some(now), true, f)
     }
 
     pub fn peek_with<Q, R>(&self, key: &Q, f: impl FnOnce(&V) -> R) -> Option<R>
@@ -86,14 +72,7 @@ impl<K: Clone + Eq + Hash, V> ConcurrentSieveCache<K, V> {
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        self.lookup_with(
-            key,
-            LookupSpec {
-                now: None,
-                touch: false,
-            },
-            f,
-        )
+        self.lookup_with(key, None, false, f)
     }
 
     pub fn peek_with_at<Q, R>(&self, key: &Q, now: Instant, f: impl FnOnce(&V) -> R) -> Option<R>
@@ -101,14 +80,7 @@ impl<K: Clone + Eq + Hash, V> ConcurrentSieveCache<K, V> {
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        self.lookup_with(
-            key,
-            LookupSpec {
-                now: Some(now),
-                touch: false,
-            },
-            f,
-        )
+        self.lookup_with(key, Some(now), false, f)
     }
 
     pub fn contains_key<Q>(&self, key: &Q) -> bool
@@ -167,24 +139,28 @@ impl<K: Clone + Eq + Hash, V> ConcurrentSieveCache<K, V> {
         f(&mut write_lock(&self.inner))
     }
 
-    fn lookup_with<Q, R>(&self, key: &Q, spec: LookupSpec, f: impl FnOnce(&V) -> R) -> Option<R>
+    fn lookup_with<Q, R>(
+        &self,
+        key: &Q,
+        now: Option<Instant>,
+        touch: bool,
+        f: impl FnOnce(&V) -> R,
+    ) -> Option<R>
     where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
         {
             let guard = read_lock(&self.inner);
-            let now = spec
-                .now
-                .or_else(|| guard.limits().ttl.map(|_| Instant::now()));
-            match guard.lookup_shared(key, now, spec.touch) {
+            let observed = now.or_else(|| guard.limits().ttl.map(|_| Instant::now()));
+            match guard.lookup_shared(key, observed, touch) {
                 SharedLookup::Hit(value) => return Some(f(value)),
                 SharedLookup::Miss => return None,
                 SharedLookup::Expired => {}
             }
         }
         let mut guard = write_lock(&self.inner);
-        let value = match (spec.now, spec.touch) {
+        let value = match (now, touch) {
             (Some(instant), true) => guard.get_at(key, instant),
             (Some(instant), false) => guard.peek_quiet_at(key, instant),
             (None, true) => guard.get(key),
@@ -192,12 +168,6 @@ impl<K: Clone + Eq + Hash, V> ConcurrentSieveCache<K, V> {
         };
         value.map(f)
     }
-}
-
-#[derive(Clone, Copy)]
-struct LookupSpec {
-    now: Option<Instant>,
-    touch: bool,
 }
 
 impl<K: Clone + Eq + Hash, V: Clone> ConcurrentSieveCache<K, V> {

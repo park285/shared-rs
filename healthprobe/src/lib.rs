@@ -64,8 +64,7 @@ async fn execute(
             .map_err(|error| CliError::Failed(render(&error)))?
             .with_endpoint(endpoint),
     );
-    let opened = Arc::clone(&settings);
-    let fetch = move |target: String, key: Option<HeaderValue>| {
+    let fetch = |target: String, key: Option<HeaderValue>| {
         let settings = Arc::clone(&settings);
         async move {
             fetch(&target, key.as_ref(), &settings, deadline)
@@ -74,7 +73,7 @@ async fn execute(
         }
     };
     let outcome = cli::execute(args, env, fetch).await;
-    opened.close().await;
+    settings.close().await;
     outcome
 }
 

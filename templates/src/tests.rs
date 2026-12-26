@@ -352,6 +352,50 @@ fn paired_channels_must_cover_the_same_variants_per_locale() {
 }
 
 #[test]
+fn channel_variants_compare_channel_ids_within_each_name_and_locale() {
+    let keys = [
+        Key::new("a", "en", "plain"),
+        Key::new("a", "ko", "plain"),
+        Key::new("a", "ko", "rich"),
+        Key::new("b", "ko", "plain"),
+    ];
+    let contract = Contract::new(
+        "game",
+        keys.iter().cloned().map(|key| Spec::simple(key, &[])),
+    )
+    .unwrap()
+    .require_channel_variants();
+    let mut entries: Vec<_> = keys
+        .iter()
+        .map(|key| Entry {
+            key: key.clone(),
+            scope: Scope::Base,
+            body: "base".into(),
+        })
+        .collect();
+    for key in &keys[1..=2] {
+        entries.push(Entry {
+            key: key.clone(),
+            scope: Scope::Channel("A".into()),
+            body: "custom".into(),
+        });
+    }
+    let catalog = contract.validate(bundle(entries.clone())).unwrap();
+    assert_eq!(
+        catalog
+            .for_channel("A", "en", "plain")
+            .render_key("a", &())
+            .unwrap(),
+        "base"
+    );
+    entries.last_mut().unwrap().scope = Scope::Channel("B".into());
+    assert!(matches!(
+        contract.validate(bundle(entries)),
+        Err(Error::Template { key, problem: Problem::ChannelVariants }) if key == keys[2]
+    ));
+}
+
+#[test]
 fn literals_keep_application_format_tokens_and_braces_intact() {
     let mut spec = Spec::simple(key("time/short"), &[]);
     spec.engine = super::Engine::Literal;

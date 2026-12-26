@@ -256,7 +256,7 @@ pub struct Bounded {
 
 impl fmt::Write for Bounded {
     fn write_str(&mut self, part: &str) -> fmt::Result {
-        if self.text.len() + part.len() > VALUE_LIMIT {
+        if self.overflow || part.len() > VALUE_LIMIT - self.text.len() {
             self.overflow = true;
             return Err(fmt::Error);
         }
@@ -267,10 +267,10 @@ impl fmt::Write for Bounded {
 
 pub fn bounded(render: impl FnOnce(&mut Bounded) -> fmt::Result) -> Result<String, &'static str> {
     let mut text = Bounded::default();
-    match render(&mut text) {
-        Ok(()) => Ok(text.text),
-        Err(fmt::Error) if text.overflow => Err(BLOCKED_TOO_LARGE),
-        Err(fmt::Error) => Err(BLOCKED_RESOLUTION),
+    match (render(&mut text), text.overflow) {
+        (_, true) => Err(BLOCKED_TOO_LARGE),
+        (Err(fmt::Error), false) => Err(BLOCKED_RESOLUTION),
+        (Ok(()), false) => Ok(text.text),
     }
 }
 

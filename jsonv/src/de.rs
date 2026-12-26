@@ -105,9 +105,7 @@ impl<'de> Parser<'de> {
         self.enter()?;
         let mut access = ObjectAccess::new(self, fields);
         let value = visitor.visit_map(&mut access)?;
-        if !access.ended {
-            access.drain()?;
-        }
+        access.drain()?;
         Ok(value)
     }
 }
@@ -320,9 +318,7 @@ impl<'de> serde::Deserializer<'de> for &mut Parser<'de> {
         self.enter()?;
         let mut access = SeqAccess::new(self);
         let value = visitor.visit_seq(&mut access)?;
-        if !access.ended {
-            self.expect_seq_end()?;
-        }
+        access.finish()?;
         Ok(value)
     }
 

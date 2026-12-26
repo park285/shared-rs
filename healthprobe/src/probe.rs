@@ -149,7 +149,7 @@ impl TargetUrl {
         if raw.contains('#') {
             return Err(UrlError::Fragment);
         }
-        let uri: Uri = raw.parse().map_err(UrlError::Parse)?;
+        let uri: Uri = raw.parse()?;
         let https = match uri.scheme_str() {
             Some(scheme) if scheme.eq_ignore_ascii_case("http") => false,
             Some(scheme) if scheme.eq_ignore_ascii_case("https") => true,
@@ -216,21 +216,13 @@ fn without_userinfo(uri: Uri) -> Result<Uri, UrlError> {
 pub fn redact_raw_target(raw: &str) -> Cow<'_, str> {
     let target = raw.trim();
     if target.starts_with('/') && !target.starts_with("//") {
-        return borrowed(raw, target);
+        return Cow::Borrowed(target);
     }
     let (head, rest) = target.split_at(authority_start(target));
     let Some(at) = userinfo_at(rest) else {
-        return borrowed(raw, target);
+        return Cow::Borrowed(target);
     };
     Cow::Owned(format!("{head}{}", &rest[at + 1..]))
-}
-
-const fn borrowed<'a>(raw: &'a str, trimmed: &'a str) -> Cow<'a, str> {
-    if trimmed.len() == raw.len() {
-        Cow::Borrowed(raw)
-    } else {
-        Cow::Borrowed(trimmed)
-    }
 }
 
 fn has_non_port_colon(authority: &str) -> bool {
@@ -294,17 +286,12 @@ fn request_error(target: &TargetUrl, cause: Cause) -> Error {
 }
 
 fn read_error<E>(target: &TargetUrl, error: ReadError<E>, cause: impl FnOnce(E) -> Cause) -> Error {
-    let cause = match error {
-        ReadError::TooLarge { .. } => Cause::TooLarge,
-        ReadError::Body(error) => cause(error),
-    };
-    body_error(target, cause)
-}
-
-fn body_error(target: &TargetUrl, cause: Cause) -> Error {
     Error::Body {
         target: target.redacted().to_owned(),
-        cause,
+        cause: match error {
+            ReadError::TooLarge { .. } => Cause::TooLarge,
+            ReadError::Body(error) => cause(error),
+        },
     }
 }
 
@@ -314,7 +301,7 @@ pub async fn fetch(
     settings: &Settings,
     deadline: Instant,
 ) -> Result<Bytes, Error> {
-    let target = TargetUrl::parse(raw).map_err(Error::Url)?;
+    let target = TargetUrl::parse(raw)?;
     let exchange = async {
         if target.is_https() {
             http3::get(&target, key, settings).await

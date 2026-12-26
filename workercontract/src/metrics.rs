@@ -301,9 +301,20 @@ impl Registry {
 }
 
 pub fn write_prometheus(writer: &mut impl Write, families: &[MetricFamily]) -> io::Result<()> {
+    if families.is_empty() {
+        return Ok(());
+    }
+    let mut buffered = io::BufWriter::with_capacity(8 * 1024, writer);
+    let result = write_families(&mut buffered, families);
+    let (writer, tail) = buffered.into_parts();
+    result?;
+    writer.write_all(&tail.expect("writer did not panic"))
+}
+
+fn write_families(writer: &mut impl Write, families: &[MetricFamily]) -> io::Result<()> {
     for family in families {
         write!(writer, "# HELP {} ", family.name)?;
-        writer.write_all(escape_help(family.help).as_bytes())?;
+        write_escaped(family.help, false, |s| writer.write_all(s.as_bytes()))?;
         writeln!(writer, "\n# TYPE {} {}", family.name, family.kind.as_str())?;
         for sample in &family.samples {
             writer.write_all(family.name.as_bytes())?;
@@ -315,18 +326,19 @@ pub fn write_prometheus(writer: &mut impl Write, families: &[MetricFamily]) -> i
 }
 
 fn write_labels(writer: &mut impl Write, labels: &Labels) -> io::Result<()> {
-    let mut separator = '{';
-    for (name, value) in labels {
-        write!(writer, "{separator}{name}=\"")?;
-        writer.write_all(escape_label_value(value).as_bytes())?;
-        writer.write_all(b"\"")?;
-        separator = ',';
-    }
     if labels.is_empty() {
-        Ok(())
-    } else {
-        writer.write_all(b"}")
+        return Ok(());
     }
+    let mut separator = b"{";
+    for (name, value) in labels {
+        writer.write_all(separator)?;
+        writer.write_all(name.as_bytes())?;
+        writer.write_all(b"=\"")?;
+        write_escaped(value, true, |s| writer.write_all(s.as_bytes()))?;
+        writer.write_all(b"\"")?;
+        separator = b",";
+    }
+    writer.write_all(b"}")
 }
 
 pub fn escape_help(text: &str) -> Cow<'_, str> {
@@ -346,6 +358,19 @@ fn next_escape(text: &str, quote: bool) -> Option<(usize, &'static str)> {
             b'"' if quote => Some((index, "\\\"")),
             _ => None,
         })
+}
+
+fn write_escaped<E>(
+    mut text: &str,
+    quote: bool,
+    mut write: impl FnMut(&str) -> Result<(), E>,
+) -> Result<(), E> {
+    while let Some((pos, replacement)) = next_escape(text, quote) {
+        write(&text[..pos])?;
+        write(replacement)?;
+        text = &text[pos + 1..];
+    }
+    write(text)
 }
 
 fn escape(text: &str, quote: bool) -> Cow<'_, str> {

@@ -1,7 +1,7 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
-use super::super::record::{BLOCKED_TOO_LARGE, VALUE_LIMIT};
+use super::super::record::{BLOCKED_RESOLUTION, BLOCKED_TOO_LARGE, VALUE_LIMIT};
 use super::super::redact::redact_diagnostic;
 use super::{Sink, config, file_lines, start};
 
@@ -73,6 +73,41 @@ impl fmt::Debug for Endless {
         }
         Ok(())
     }
+}
+
+#[test]
+fn a_formatter_cannot_return_partial_text_after_exceeding_the_limit() {
+    struct Forgiving<'a>(&'a str);
+
+    impl fmt::Debug for Forgiving<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            let _ = f.write_str(self.0);
+            let _ = f.write_str("!");
+            Ok(())
+        }
+    }
+
+    struct Failed;
+
+    impl fmt::Debug for Failed {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("incomplete")?;
+            Err(fmt::Error)
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (subscriber, guard) = start(&config(dir.path()), &Sink::default());
+    let exact = "x".repeat(VALUE_LIMIT);
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::info!(over = ?Forgiving(&exact), exact = ?Forgiving(&exact[1..]), failed = ?Failed, "bounds");
+    });
+    let path = guard.path().expect("file lane").to_path_buf();
+    drop(guard);
+    let event: serde_json::Value = serde_json::from_str(&file_lines(&path)[1]).expect("JSON");
+    assert_eq!(event["over"], BLOCKED_TOO_LARGE);
+    assert_eq!(event["failed"], BLOCKED_RESOLUTION);
+    assert_eq!(event["exact"], format!("{}!", &exact[1..]));
 }
 
 #[test]

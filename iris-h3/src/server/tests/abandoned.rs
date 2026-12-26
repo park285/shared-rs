@@ -1,12 +1,18 @@
+use std::assert_matches;
 use std::sync::Arc;
 use std::time::Duration;
 
 use h3::error::{Code, StreamError};
 use http::StatusCode;
+use http_body::Body;
+use http_body_util::BodyExt;
 use tokio::sync::Notify;
 
-use super::{RequestBody, echo, post_head, raw_client, reply, start, start_with};
-use crate::testing::pair;
+use super::{
+    RequestBody, echo, post, post_head, raw_client, reply, request_headers_frame, start, start_with,
+};
+use crate::Kind;
+use crate::testing::{Pair, accept, client, headers_frame, pair, read_all, server_endpoint};
 
 #[tokio::test]
 async fn a_request_whose_headers_time_out_is_rejected_without_closing_the_connection() {
@@ -100,12 +106,128 @@ fn prefixed(first: u8, prefix_bits: u32, value: usize, out: &mut Vec<u8>) {
     out.push(u8::try_from(rest).expect("seven bits"));
 }
 
-fn headers_frame(fields: &[u8]) -> Vec<u8> {
-    let length = u32::try_from(fields.len()).expect("frame length") | 0x8000_0000;
-    let mut frame = vec![0x01];
-    frame.extend_from_slice(&length.to_be_bytes());
-    frame.extend_from_slice(fields);
-    frame
+async fn assert_response(identity: &Pair, wire: &[u8], expected: StatusCode, body: &[u8]) {
+    let endpoint = server_endpoint(&identity.certificate, &identity.key);
+    let address = endpoint.local_addr().expect("replay address");
+    let replay = async {
+        let (peer, connection) = accept(&endpoint).await.expect("replay connection");
+        let (mut send, mut recv) = peer.accept_bi().await.expect("replay stream");
+        recv.read_to_end(4096).await.expect("complete request");
+        send.write_all(wire).await.expect("replay response");
+        send.finish().expect("response FIN");
+        connection
+    };
+    let decode = async {
+        let client = client(&identity.authority, address);
+        let response = client.send(post(address, "/")).await.expect("response");
+        assert_eq!(response.head.status, expected);
+        assert_eq!(read_all(response.body).await, body);
+    };
+    tokio::pin!(replay, decode);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(replay, decode);
+    })
+    .await
+    .expect("response decoded");
+}
+
+#[tokio::test]
+async fn malformed_trailers_fail_once_and_end_the_request_body() {
+    let identity = pair();
+    let running = start(&identity, |request| async move {
+        let mut body = request.into_body();
+        let error = body.frame().await.expect("trailer result").unwrap_err();
+        assert_eq!(error.kind(), Kind::Failed);
+        assert_matches!(
+            std::error::Error::source(&error).and_then(|source| source.downcast_ref::<StreamError>()),
+            Some(StreamError::StreamError { code, .. }) if *code == Code::H3_MESSAGE_ERROR
+        );
+        assert!(body.is_end_stream());
+        assert!(body.frame().await.is_none());
+        reply(StatusCode::BAD_REQUEST, "")
+    });
+    let (_sender, quic, driving) = raw_client(&identity, running.address).await;
+    let (mut send, mut recv) = quic.open_bi().await.expect("request stream");
+    let mut wire = request_headers_frame(&format!("localhost:{}", running.address.port()));
+    let uppercase_trailer = headers_frame(&[0, 0, 0x21, b'X', 0]);
+    wire.extend_from_slice(&uppercase_trailer);
+    send.write_all(&wire).await.expect("request and trailers");
+    send.finish().expect("finish request");
+    let response = tokio::time::timeout(Duration::from_secs(2), recv.read_to_end(4096))
+        .await
+        .expect("handler completed")
+        .expect("response, not a reset");
+    assert_response(&identity, &response, StatusCode::BAD_REQUEST, b"").await;
+    driving.abort();
+    let _ = running.stop.send(());
+    running.serving.await.expect("serve");
+}
+
+#[tokio::test]
+async fn a_timed_out_request_body_is_stopped_while_the_handler_runs() {
+    let identity = pair();
+    let release = Arc::new(Notify::new());
+    let gate = Arc::clone(&release);
+    let running = start(&identity, move |request| {
+        let gate = Arc::clone(&gate);
+        async move {
+            let mut body = request.into_body();
+            let error = (&mut body).collect().await.expect_err("unfinished upload");
+            assert_eq!(error.kind(), Kind::TimedOut);
+            gate.notified().await;
+            assert!(body.is_end_stream());
+            assert!(body.frame().await.is_none());
+            reply(StatusCode::REQUEST_TIMEOUT, "timed out")
+        }
+    });
+    let (_sender, quic, driving) = raw_client(&identity, running.address).await;
+    let (mut send, mut recv) = quic.open_bi().await.expect("request stream");
+    let mut wire = request_headers_frame(&format!("localhost:{}", running.address.port()));
+    wire.extend_from_slice(b"\x00\x03abc");
+    send.write_all(&wire).await.expect("partial upload");
+    let code = tokio::time::timeout(Duration::from_secs(2), send.stopped())
+        .await
+        .expect("server stopped the upload before the handler returned")
+        .expect("connection remains open")
+        .expect("STOP_SENDING");
+    assert_eq!(code.into_inner(), Code::H3_REQUEST_CANCELLED.value());
+    assert_matches!(send.write(b"late").await, Err(quinn::WriteError::Stopped(reason)) if reason == code);
+    release.notify_one();
+    let response = tokio::time::timeout(Duration::from_secs(2), recv.read_to_end(4096))
+        .await
+        .expect("handler completed")
+        .expect("response, not a reset");
+    assert_response(
+        &identity,
+        &response,
+        StatusCode::REQUEST_TIMEOUT,
+        b"timed out",
+    )
+    .await;
+    driving.abort();
+    let _ = running.stop.send(());
+    running.serving.await.expect("serve");
+}
+
+#[tokio::test]
+async fn dropping_an_unfinished_body_stops_the_upload_without_an_error() {
+    let identity = pair();
+    let running = start(&identity, super::abandons_a_pending_read);
+    let (_sender, quic, driving) = raw_client(&identity, running.address).await;
+    let (mut send, _recv) = quic.open_bi().await.expect("request stream");
+    let headers = request_headers_frame(&format!("localhost:{}", running.address.port()));
+    send.write_all(&headers).await.expect("request headers");
+    let stopped = tokio::time::timeout(Duration::from_secs(2), send.stopped())
+        .await
+        .expect("upload stopped")
+        .expect("connection remains open");
+    assert_eq!(
+        stopped.map(quinn::VarInt::into_inner),
+        Some(Code::H3_NO_ERROR.value())
+    );
+    driving.abort();
+    let _ = running.stop.send(());
+    running.serving.await.expect("serve");
 }
 
 fn oversized_field_section_frame() -> Vec<u8> {
@@ -144,7 +266,13 @@ async fn an_oversized_header_section_is_answered_and_finished_not_reset() {
         .await
         .expect("an answer before the deadline");
     let answered = read.expect("a finished 431 response, not a reset");
-    assert_eq!(answered.first(), Some(&0x01), "{answered:?}");
+    assert_response(
+        &identity,
+        &answered,
+        StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
+        b"",
+    )
+    .await;
     driving.abort();
     let _ = running.stop.send(());
     running.serving.await.expect("serve");

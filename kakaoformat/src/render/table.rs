@@ -46,8 +46,7 @@ impl TableState {
         let data_rows = self.rows.len();
         let over_rows = data_rows > MAX_TABLE_ROWS;
         let over_budget = self.header_columns.saturating_mul(data_rows + 2) > budget;
-        let over_cols = row_column_count(input, range) > self.header_columns;
-        if over_rows || over_budget || over_cols {
+        if over_rows || over_budget || table_column_count(&input[range]) > self.header_columns {
             self.overflow = true;
             self.rows.clear();
             self.current_cell = None;
@@ -70,62 +69,74 @@ impl TableState {
     }
 
     pub fn finish<'a>(self, input: &'a str, table_lines: &mut usize) -> TableOutput<'a> {
-        if self.overflow || self.rows.is_empty() {
-            return TableOutput::Raw {
-                text: table_source(input, self.start, self.end, self.line_start),
-                line_start: self.line_start,
-            };
+        if !self.overflow
+            && !self.rows.is_empty()
+            && let Some((text, lines)) = self.format(MAX_TABLE_OUTPUT_LINES - *table_lines)
+        {
+            let cells = self.header_columns * (self.rows.len() + 1);
+            *table_lines += cells.max(lines);
+            return TableOutput::Formatted(text);
         }
-        let data_rows = self.rows.len().saturating_sub(1);
-        *table_lines += self.header_columns * (data_rows + 2);
-        TableOutput::Formatted(format_table(&self.rows, self.header_columns))
+        TableOutput::Raw {
+            text: table_source(input, self.start, self.end, self.line_start),
+            line_start: self.line_start,
+        }
+    }
+
+    fn format(&self, budget: usize) -> Option<(String, usize)> {
+        let mut output = String::new();
+        let mut lines = 0;
+        for row in &self.rows {
+            let mut cells = [""; MAX_TABLE_COLUMNS];
+            let cells = &mut cells[..self.header_columns];
+            for (cell, value) in cells.iter_mut().zip(row) {
+                *cell = value;
+            }
+            loop {
+                if lines == budget {
+                    return None;
+                }
+                if lines > 0 {
+                    output.push('\n');
+                }
+                lines += 1;
+                if !push_table_line(&mut output, cells) {
+                    break;
+                }
+            }
+        }
+        Some((output, lines))
     }
 }
 
-fn format_table(rows: &[Vec<String>], columns: usize) -> String {
-    let mut output = String::new();
-    for (index, row) in rows.iter().enumerate() {
-        if index > 0 {
-            output.push('\n');
-        }
-        push_table_row(&mut output, row, columns);
-    }
-    output
-}
-
-fn push_table_row(output: &mut String, row: &[String], columns: usize) {
-    let mut cells: Vec<&str> = row.iter().map(String::as_str).collect();
-    cells.resize(columns, "");
-    let lines: Vec<Vec<&str>> = cells
-        .iter()
-        .map(|cell| cell.split('\n').collect())
-        .collect();
-    let height = lines.iter().map(Vec::len).max().unwrap_or(0);
-    for line in 0..height {
-        if line > 0 {
-            output.push('\n');
-        }
-        push_table_line(output, &lines, line);
-    }
-}
-
-fn push_table_line(output: &mut String, lines: &[Vec<&str>], line: usize) {
-    for (column, values) in lines.iter().enumerate() {
+fn push_table_line(output: &mut String, cells: &mut [&str]) -> bool {
+    let single = cells.len() == 1;
+    let mut more = false;
+    for (column, cell) in cells.iter_mut().enumerate() {
         if column > 0 {
             output.push_str(" | ");
         }
-        match values.get(line) {
-            Some(&"") if lines.len() == 1 => output.push('|'),
-            Some(value) => output.push_str(value),
-            None => {}
+        let line = match cell.split_once('\n') {
+            Some((line, rest)) => {
+                *cell = rest;
+                more = true;
+                line
+            }
+            None => std::mem::take(cell),
+        };
+        if single && line.is_empty() {
+            output.push('|');
+        } else {
+            output.push_str(line);
         }
     }
+    more
 }
 
 fn table_source(input: &str, mut start: usize, mut end: usize, line_start: bool) -> &str {
     let bytes = input.as_bytes();
     if line_start {
-        while start > 0 && bytes[start - 1] != b'\n' {
+        while start > 0 && !matches!(bytes[start - 1], b'\n' | b'\r') {
             start -= 1;
         }
     }
@@ -138,30 +149,18 @@ fn table_source(input: &str, mut start: usize, mut end: usize, line_start: bool)
     &input[start..end]
 }
 
-fn row_column_count(input: &str, range: Range<usize>) -> usize {
-    let start = range.start.min(input.len());
-    let end = input[start..]
-        .find('\n')
-        .map_or(input.len(), |offset| start + offset);
-    table_column_count(&input[start..end])
-}
-
 fn table_column_count(line: &str) -> usize {
-    let line = line.trim();
-    let line = line.strip_prefix('|').unwrap_or(line);
-    let line = line.strip_suffix('|').unwrap_or(line);
-    let bytes = line.as_bytes();
-    let mut pipes = 0usize;
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' && i + 1 < bytes.len() {
-            i += 2;
-            continue;
+    let line = line
+        .trim_end_matches([' ', '\t', '\x0b', '\x0c', '\r', '\n'])
+        .trim_prefix('|')
+        .trim_suffix('|');
+    let mut columns = 1;
+    let mut after_backslash = false;
+    for byte in line.bytes() {
+        if byte == b'|' && !after_backslash {
+            columns += 1;
         }
-        if bytes[i] == b'|' {
-            pipes += 1;
-        }
-        i += 1;
+        after_backslash = byte == b'\\';
     }
-    pipes + 1
+    columns
 }

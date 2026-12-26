@@ -93,6 +93,30 @@ fn null_and_non_integer_tokens_are_rejected() {
 }
 
 #[test]
+fn policy_errors_identify_the_worker_and_the_exact_field() {
+    for (from, to, expected) in [
+        (
+            "120000",
+            "0",
+            "executor.attempt_timeout.milliseconds: out of range",
+        ),
+        (
+            "\"items\": null",
+            "\"items\": 0",
+            "queue.capacity.items: must be null",
+        ),
+        ("600000", "0", "queue.max_age.milliseconds: out of range"),
+    ] {
+        let text = valid_profile_text().replacen(from, to, 1);
+        let error = load_text(&text).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("workercontract: worker profile: workers.webhook_inbox.{expected}")
+        );
+    }
+}
+
+#[test]
 fn struct_positions_must_be_objects() {
     rejects(
         "\"attempt_timeout\": {\n          \"mode\": \"fixed\",\n          \"milliseconds\": 120000\n        }",

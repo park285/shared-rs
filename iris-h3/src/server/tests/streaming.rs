@@ -17,7 +17,7 @@ use rustls_pki_types::pem::PemObject;
 use tokio::sync::mpsc;
 
 use super::{Drained, RequestBody, post, start};
-use crate::testing::{client, pair, pair_for};
+use crate::testing::{accept, client, pair, pair_for, server_endpoint};
 use crate::{Client, ClientOptions, Kind, QuicSettings, TrustAnchors, client_config};
 
 type BodyStep = Result<Frame<Bytes>, io::Error>;
@@ -193,6 +193,75 @@ async fn immediately_ready_empty_frames_yield_before_the_upload_finishes() {
     let _ = response.body.collect().await.expect("body");
     let _ = running.stop.send(());
     assert_eq!(running.serving.await.expect("serve"), Drained::Complete);
+}
+
+#[tokio::test]
+async fn immediately_ready_empty_response_frames_yield_before_the_payload() {
+    let identity = pair();
+    let started = Arc::new(tokio::sync::Notify::new());
+    let progressed = Arc::new(AtomicBool::new(false));
+    let observer = tokio::spawn({
+        let started = Arc::clone(&started);
+        let progressed = Arc::clone(&progressed);
+        async move {
+            started.notified().await;
+            progressed.store(true, Ordering::Release);
+        }
+    });
+    let running = start(&identity, move |_| {
+        let started = Arc::clone(&started);
+        let progressed = Arc::clone(&progressed);
+        let mut steps: VecDeque<_> = (0..1024).map(|_| Ok(Frame::data(Bytes::new()))).collect();
+        steps.push_back(Ok(Frame::data(Bytes::from_static(b"end"))));
+        let body = ScriptedBody { steps }.map_frame(move |frame| {
+            if frame.data_ref().is_some_and(Bytes::is_empty) {
+                started.notify_one();
+            } else {
+                assert!(progressed.load(Ordering::Acquire));
+            }
+            frame
+        });
+        std::future::ready(http::Response::new(body))
+    });
+    let client = client(&identity.authority, running.address);
+    let response = client
+        .send(post(running.address, "/empty-frames"))
+        .await
+        .expect("response");
+    assert_eq!(crate::testing::read_all(response.body).await, b"end");
+    observer.await.expect("observer");
+    let _ = running.stop.send(());
+    assert_eq!(running.serving.await.expect("serve"), Drained::Complete);
+}
+
+#[tokio::test]
+async fn rejection_after_the_first_upload_chunk_drops_the_producer_without_replay() {
+    let identity = pair();
+    let endpoint = server_endpoint(&identity.certificate, &identity.key);
+    let address = endpoint.local_addr().expect("address");
+    let client = client(&identity.authority, address);
+    let (tx, rx) = mpsc::unbounded_channel();
+    tx.send(Ok(Frame::data(Bytes::from_static(b"partial"))))
+        .expect("first chunk");
+    let request = post(address, "/upload").map(|_| ChannelBody { rx });
+    let reject = async {
+        let (quic, mut server) = accept(&endpoint).await.expect("connection");
+        let resolver = server.accept().await.expect("accept").expect("request");
+        let (_, mut stream) = resolver.resolve_request().await.expect("headers");
+        stream
+            .recv_data()
+            .await
+            .expect("read")
+            .expect("first chunk");
+        stream.stop_stream(h3::error::Code::H3_REQUEST_REJECTED);
+        (quic, server, stream)
+    };
+    let exchange = std::pin::pin!(async { tokio::join!(client.send(request), reject) });
+    let (response, _peer) = tokio::time::timeout(Duration::from_secs(3), exchange)
+        .await
+        .expect("no second connection needed");
+    assert_eq!(response.unwrap_err().kind(), Kind::Unprocessed);
+    assert!(tx.is_closed());
 }
 
 struct FailingUpload {
