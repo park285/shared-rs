@@ -179,7 +179,7 @@ impl Contract {
             limit: spec.max_output_bytes,
         };
         if spec.engine == Engine::Simple && spec.samples.is_empty() {
-            let empty = names
+            let empty: Value = names
                 .into_iter()
                 .map(|name| (name, Value::String(String::new())))
                 .collect();
