@@ -5,7 +5,6 @@ use std::os::fd::AsFd;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use jiff::tz::TimeZone;
 use tracing::Level;
 use tracing_subscriber::Registry;
 use tracing_subscriber::filter::Targets;
@@ -13,7 +12,7 @@ use tracing_subscriber::layer::SubscriberExt;
 
 use super::layer::{JsonLayer, Lane};
 use super::record::Capture;
-use super::state::{Clock, Stamp, SystemClock};
+use super::state::{Clock, Stamp, SystemClock, Zone};
 use super::sync::Mutex;
 use super::{Policy, Subscriber, lock};
 
@@ -143,7 +142,7 @@ impl Console {
             filter: self.filter,
             stamp: Stamp {
                 clock: self.clock,
-                zone: TimeZone::UTC,
+                zone: Zone::Utc,
                 policy: self.policy,
             },
             shows_target: self.shows_target,

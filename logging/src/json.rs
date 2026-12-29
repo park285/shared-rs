@@ -1,8 +1,5 @@
 use std::fmt::Write as _;
-use std::time::SystemTime;
-
-use jiff::Timestamp;
-use jiff::tz::TimeZone;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
@@ -65,35 +62,52 @@ pub fn float(value: f64) -> bytes::Bytes {
     }
 }
 
-pub fn timestamp(at: SystemTime, zone: &TimeZone) -> String {
-    let ts = Timestamp::try_from(at).unwrap_or(Timestamp::UNIX_EPOCH);
-    let dt = zone.to_datetime(ts);
-    let offset = zone.to_offset(ts);
+pub fn timestamp(at: SystemTime, offset_seconds: i32) -> String {
+    let elapsed = at.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let local = elapsed
+        .as_secs()
+        .cast_signed()
+        .saturating_add(i64::from(offset_seconds));
+    let (year, month, day) = civil_date(local.div_euclid(86_400));
+    let second_of_day = local.rem_euclid(86_400);
     let mut text = String::with_capacity(35);
     write!(
         text,
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
-        dt.year(),
-        dt.month(),
-        dt.day(),
-        dt.hour(),
-        dt.minute(),
-        dt.second()
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}",
+        second_of_day / 3_600,
+        second_of_day / 60 % 60,
+        second_of_day % 60
     )
     .expect("write to string");
-    let nanos = dt.subsec_nanosecond();
+    let nanos = elapsed.subsec_nanos();
     if nanos != 0 {
         write!(text, ".{nanos:09}").expect("write to string");
         text.truncate(text.trim_end_matches('0').len());
     }
-    let seconds = offset.seconds();
-    if seconds == 0 {
+    if offset_seconds == 0 {
         text.push('Z');
     } else {
-        let zone_mins = seconds / 60;
+        let zone_mins = offset_seconds / 60;
         let sign = if zone_mins < 0 { '-' } else { '+' };
         let abs = zone_mins.unsigned_abs();
         write!(text, "{sign}{:02}:{:02}", abs / 60, abs % 60).expect("write to string");
     }
     text
+}
+
+const fn civil_date(days: i64) -> (i64, i64, i64) {
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+    let year = year_of_era + era * 400;
+    if shifted_month < 10 {
+        (year, shifted_month + 3, day)
+    } else {
+        (year + 1, shifted_month - 9, day)
+    }
 }

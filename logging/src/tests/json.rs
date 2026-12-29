@@ -1,6 +1,6 @@
 use std::time::{Duration, UNIX_EPOCH};
 
-use jiff::tz::{Offset, TimeZone};
+use jiff::Timestamp;
 
 use super::super::json;
 use super::super::record::{last_segments, level_text, source_text};
@@ -43,7 +43,6 @@ fn quotes_and_controls_after_multibyte_text_round_trip() {
 
 #[test]
 fn timestamps_use_rfc3339_nano_with_trimmed_fraction() {
-    let zone = |seconds| TimeZone::fixed(Offset::from_seconds(seconds).expect("offset"));
     let cases = [
         (
             1_796_259_723,
@@ -68,7 +67,26 @@ fn timestamps_use_rfc3339_nano_with_trimmed_fraction() {
     ];
     for (seconds, nanos, shift, expected) in cases {
         let at = UNIX_EPOCH + Duration::new(seconds, nanos);
-        assert_eq!(json::timestamp(at, &zone(shift)), expected);
+        assert_eq!(json::timestamp(at, shift), expected);
+    }
+}
+
+#[test]
+fn utc_timestamps_follow_the_gregorian_calendar() {
+    for (seconds, expected) in [
+        (0, "1970-01-01T00:00:00Z"),
+        (951_782_400, "2000-02-29T00:00:00Z"),
+        (1_709_251_199, "2024-02-29T23:59:59Z"),
+        (4_107_542_400, "2100-03-01T00:00:00Z"),
+        (253_402_300_799, "9999-12-31T23:59:59Z"),
+    ] {
+        let at = UNIX_EPOCH + Duration::from_secs(seconds);
+        assert_eq!(json::timestamp(at, 0), expected);
+    }
+    for day in 0..366 * 500 {
+        let at = UNIX_EPOCH + Duration::from_secs(day * 86_400 + day % 86_400);
+        let expected = Timestamp::try_from(at).expect("timestamp").to_string();
+        assert_eq!(json::timestamp(at, 0), expected);
     }
 }
 

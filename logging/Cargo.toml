@@ -1,6 +1,6 @@
 [package]
 name = "iris-shared-logging"
-version = "0.3.0"
+version = "0.3.1"
 description = "Structured JSON tracing, privacy redaction, and rotating log helpers for iris-stack"
 edition.workspace = true
 rust-version.workspace = true
@@ -17,12 +17,12 @@ path = "src/lib.rs"
 
 [features]
 default = ["file"]
-file = ["dep:flate2", "jiff/tz-system", "jiff/tzdb-zoneinfo", "jiff/tzdb-bundle-always"]
+file = ["dep:flate2", "dep:jiff", "jiff/tz-system", "jiff/tzdb-zoneinfo", "jiff/tzdb-bundle-always"]
 
 [dependencies]
 bytes.workspace = true
 flate2 = { workspace = true, optional = true }
-jiff.workspace = true
+jiff = { workspace = true, optional = true }
 rustix.workspace = true
 ryu.workspace = true
 thiserror.workspace = true

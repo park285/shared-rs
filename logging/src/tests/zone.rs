@@ -3,28 +3,48 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::Command;
-use std::time::{Duration, UNIX_EPOCH};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jiff::tz::TimeZone;
 
-use super::super::json;
+use super::super::Policy;
+use super::super::state::{Clock, Stamp, Zone};
 use super::super::zone::{local_zone, resolve_with_localtime};
+
+#[derive(Debug)]
+struct Fixed(SystemTime);
+
+impl Clock for Fixed {
+    fn now(&self) -> SystemTime {
+        self.0
+    }
+}
+
+fn stamped(at: SystemTime, zone: &TimeZone) -> String {
+    let stamp = Stamp {
+        clock: Arc::new(Fixed(at)),
+        zone: Zone::Local(zone.clone()),
+        policy: Policy::default(),
+    };
+    stamp.text()
+}
 
 #[test]
 fn iana_zones_support_dst_transitions() {
     let ny = local_zone(Some(OsStr::new("America/New_York"))).expect("America/New_York");
     let winter = UNIX_EPOCH + Duration::from_hours(482_484);
     let summer = UNIX_EPOCH + Duration::from_hours(486_828);
-    assert!(json::timestamp(winter, &ny).ends_with("-05:00"));
-    assert!(json::timestamp(summer, &ny).ends_with("-04:00"));
+    assert!(stamped(winter, &ny).ends_with("-05:00"));
+    assert!(stamped(summer, &ny).ends_with("-04:00"));
 
     let london = local_zone(Some(OsStr::new("Europe/London"))).expect("Europe/London");
-    assert!(json::timestamp(winter, &london).ends_with('Z'));
-    assert!(json::timestamp(summer, &london).ends_with("+01:00"));
+    assert!(stamped(winter, &london).ends_with('Z'));
+    assert!(stamped(summer, &london).ends_with("+01:00"));
 
     let seoul = local_zone(Some(OsStr::new("Asia/Seoul"))).expect("Asia/Seoul");
-    assert!(json::timestamp(winter, &seoul).ends_with("+09:00"));
-    assert!(json::timestamp(summer, &seoul).ends_with("+09:00"));
+    assert!(stamped(winter, &seoul).ends_with("+09:00"));
+    assert!(stamped(summer, &seoul).ends_with("+09:00"));
 }
 
 #[test]
