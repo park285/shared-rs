@@ -73,11 +73,14 @@ pub fn profile(raw: &[u8], identity: Identity<'_>) -> Result<Profile, String> {
     if !canonical_profile_id(&raw.profile_id) {
         return Err("profile_id: non-canonical value".to_owned());
     }
-    let workers = raw
-        .workers
-        .into_iter()
-        .map(|(id, worker)| worker_entry(id, worker))
-        .collect::<Result<BTreeMap<_, _>, _>>()?;
+    let mut workers = BTreeMap::new();
+    for (id, worker) in raw.workers {
+        if !canonical_worker_id(&id) {
+            return Err(format!("worker id {id:?}: non-canonical value"));
+        }
+        let worker = validate_worker(&id, worker)?;
+        workers.insert(id, worker);
+    }
     roster(&workers, identity)?;
     Ok(Profile {
         service: raw.service,
@@ -85,14 +88,6 @@ pub fn profile(raw: &[u8], identity: Identity<'_>) -> Result<Profile, String> {
         profile_id: raw.profile_id,
         workers,
     })
-}
-
-fn worker_entry(id: String, worker: RawWorker) -> Result<(String, WorkerProfile), String> {
-    if !canonical_worker_id(&id) {
-        return Err(format!("worker id {id:?}: non-canonical value"));
-    }
-    let worker = validate_worker(&id, worker)?;
-    Ok((id, worker))
 }
 
 fn validate_worker(id: &str, worker: RawWorker) -> Result<WorkerProfile, String> {
