@@ -18,6 +18,7 @@ pub const BLOCKED_RESOLUTION: &str = "***BLOCKED:resolution_failed***";
 const ERROR_CHAIN_LIMIT: usize = 32;
 pub const MESSAGE: &str = "message";
 pub const RESERVED_KEYS: [&str; 4] = ["time", "level", "msg", "source"];
+const TARGET: &str = "target";
 pub const CORRELATION_KEYS: [&str; 7] = [
     "time",
     "level",
@@ -61,6 +62,7 @@ impl Capture {
         Some(&mut self.slots[index])
     }
 
+    #[cfg(feature = "file")]
     pub fn texts(&self) -> impl Iterator<Item = (&'static str, &str)> {
         CORRELATION_KEYS
             .iter()
@@ -157,6 +159,7 @@ pub struct JsonMerger {
     policy: Policy,
     obj: JsonObj,
     reserved: JsonObj,
+    reserves_target: bool,
     capture: Capture,
 }
 
@@ -166,14 +169,21 @@ impl JsonMerger {
             policy,
             obj: JsonObj::default(),
             reserved: JsonObj::default(),
+            reserves_target: false,
             capture,
         }
+    }
+
+    pub const fn reserve_target(&mut self, reserves: bool) {
+        self.reserves_target = reserves;
     }
 
     pub fn insert_entries(&mut self, entries: impl IntoIterator<Item = Entry>) {
         for entry in entries {
             let (mut name, tail) = field_path(entry.name, self.policy.dotted_groups);
-            let mut target = if RESERVED_KEYS.contains(&name) {
+            let reserved =
+                RESERVED_KEYS.contains(&name) || (self.reserves_target && name == TARGET);
+            let mut target = if reserved {
                 &mut self.reserved
             } else {
                 self.capture.set(entry.name, entry.capture);
@@ -505,6 +515,7 @@ pub struct Header<'a> {
     pub time: &'a str,
     pub level: &'static str,
     pub source: Option<&'a str>,
+    pub target: Option<&'a str>,
     pub msg: &'a str,
 }
 
@@ -518,6 +529,10 @@ impl Header<'_> {
         if let Some(source) = self.source {
             out.extend_from_slice(b",\"source\":");
             json::string(&mut out, source);
+        }
+        if let Some(target) = self.target {
+            out.extend_from_slice(b",\"target\":");
+            json::string(&mut out, target);
         }
         out.extend_from_slice(b",\"msg\":");
         json::string(&mut out, self.msg);

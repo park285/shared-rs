@@ -610,7 +610,7 @@ dependencies = [
 
 [[package]]
 name = "iris-shared-logging"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "flate2",

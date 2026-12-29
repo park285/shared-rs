@@ -26,7 +26,7 @@ fn startup_line_names_the_lanes_and_respects_the_level() {
     );
     assert_eq!(without_source(&file_lines(&path)[0]), expected);
     assert_eq!(sink.lines(), file_lines(&path));
-    assert!(file_lines(&path)[0].contains("\"source\":\"src/lib.rs:"));
+    assert!(file_lines(&path)[0].contains("\"source\":\"src/builder.rs:"));
     let quiet = tempfile::tempdir().expect("tempdir");
     let mut warn = config(quiet.path());
     warn.level = crate::LogLevel::Warn;

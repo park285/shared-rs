@@ -56,7 +56,7 @@ const fn short_escape(byte: u8) -> Option<&'static [u8; 2]> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "file", not(shuttle)))]
 pub fn float(value: f64) -> bytes::Bytes {
     if value.is_finite() {
         bytes::Bytes::copy_from_slice(ryu::Buffer::new().format_finite(value).as_bytes())

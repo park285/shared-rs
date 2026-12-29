@@ -1,6 +1,6 @@
 [package]
 name = "iris-shared-logging"
-version = "0.2.4"
+version = "0.3.0"
 description = "Structured JSON tracing, privacy redaction, and rotating log helpers for iris-stack"
 edition.workspace = true
 rust-version.workspace = true
@@ -15,11 +15,14 @@ categories = ["development-tools::debugging"]
 name = "logging"
 path = "src/lib.rs"
 
+[features]
+default = ["file"]
+file = ["dep:flate2"]
+
 [dependencies]
 bytes.workspace = true
-flate2.workspace = true
+flate2 = { workspace = true, optional = true }
 jiff.workspace = true
-regex.workspace = true
 rustix.workspace = true
 ryu.workspace = true
 thiserror.workspace = true
@@ -28,6 +31,7 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 jsonv.workspace = true
+regex.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 
