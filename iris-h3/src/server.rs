@@ -1,4 +1,5 @@
 mod body;
+mod peers;
 mod quic;
 #[cfg(test)]
 mod tests;
@@ -23,17 +24,22 @@ use tokio::task::{JoinError, JoinSet};
 use tokio::time::Instant;
 
 pub use self::body::RequestBody;
+use self::peers::{Admitted, Peers};
 use self::quic::{Deliveries, Pending};
-use crate::certificate::Certificates;
+use crate::certificate::{Certificates, DEFAULT_RELOAD_INTERVAL};
 use crate::connection::QuicSettings;
 use crate::error::{Error, Kind};
 
 const ALPN_H3: &[u8] = b"h3";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const DEFAULT_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+const DEFAULT_BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
+const PEER_SHARE: usize = 4;
 const WRITE_STALL_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_FIELD_SECTION_SIZE: u64 = 64 << 10;
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct ServerOptions {
     pub address: SocketAddr,
     pub cert_file: PathBuf,
@@ -41,7 +47,29 @@ pub struct ServerOptions {
     pub reload_interval: Duration,
     pub header_read_timeout: Duration,
     pub body_read_timeout: Option<Duration>,
-    pub max_connections: Option<NonZeroUsize>,
+    pub max_connections: NonZeroUsize,
+    pub max_connections_per_peer: NonZeroUsize,
+}
+
+impl ServerOptions {
+    pub fn new(
+        address: SocketAddr,
+        cert_file: impl Into<PathBuf>,
+        key_file: impl Into<PathBuf>,
+        max_connections: NonZeroUsize,
+    ) -> Self {
+        Self {
+            address,
+            cert_file: cert_file.into(),
+            key_file: key_file.into(),
+            reload_interval: DEFAULT_RELOAD_INTERVAL,
+            header_read_timeout: DEFAULT_HEADER_READ_TIMEOUT,
+            body_read_timeout: Some(DEFAULT_BODY_READ_TIMEOUT),
+            max_connections,
+            max_connections_per_peer: NonZeroUsize::new(max_connections.get() / PEER_SHARE)
+                .unwrap_or(NonZeroUsize::MIN),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -60,7 +88,8 @@ pub struct Server {
     reload_interval: Duration,
     header_read_timeout: Duration,
     body_read_timeout: Option<Duration>,
-    max_connections: Option<NonZeroUsize>,
+    max_connections: NonZeroUsize,
+    max_connections_per_peer: NonZeroUsize,
     write_stall_timeout: Duration,
 }
 
@@ -73,6 +102,7 @@ impl std::fmt::Debug for Server {
             .field("header_read_timeout", &self.header_read_timeout)
             .field("body_read_timeout", &self.body_read_timeout)
             .field("max_connections", &self.max_connections)
+            .field("max_connections_per_peer", &self.max_connections_per_peer)
             .finish_non_exhaustive()
     }
 }
@@ -147,6 +177,7 @@ impl Server {
             header_read_timeout: options.header_read_timeout,
             body_read_timeout: options.body_read_timeout,
             max_connections: options.max_connections,
+            max_connections_per_peer: options.max_connections_per_peer,
             write_stall_timeout: WRITE_STALL_TIMEOUT,
         })
     }
@@ -179,6 +210,8 @@ impl Server {
             header_read_timeout: self.header_read_timeout,
             body_read_timeout: self.body_read_timeout,
             max_connections: self.max_connections,
+            max_connections_per_peer: self.max_connections_per_peer,
+            peers: Arc::default(),
             write_stall_timeout: self.write_stall_timeout,
             pending: Arc::clone(&pending),
         };
@@ -242,7 +275,9 @@ struct Serving<F> {
     handler: Arc<F>,
     header_read_timeout: Duration,
     body_read_timeout: Option<Duration>,
-    max_connections: Option<NonZeroUsize>,
+    max_connections: NonZeroUsize,
+    max_connections_per_peer: NonZeroUsize,
+    peers: Arc<Peers>,
     write_stall_timeout: Duration,
     pending: Arc<Pending>,
 }
@@ -254,6 +289,8 @@ impl<F> Clone for Serving<F> {
             header_read_timeout: self.header_read_timeout,
             body_read_timeout: self.body_read_timeout,
             max_connections: self.max_connections,
+            max_connections_per_peer: self.max_connections_per_peer,
+            peers: Arc::clone(&self.peers),
             write_stall_timeout: self.write_stall_timeout,
             pending: Arc::clone(&self.pending),
         }
@@ -371,17 +408,24 @@ where
         while let Some(result) = connections.try_join_next() {
             joined(result, "connection");
         }
-        if self
-            .max_connections
-            .is_some_and(|limit| connections.len() >= limit.get())
-        {
+        if connections.len() >= self.max_connections.get() {
             incoming.refuse();
             return;
         }
-        connections.spawn(self.clone().connection(incoming, closed.clone()));
+        let peer = incoming.remote_address().ip();
+        let Some(admitted) = self.peers.admit(peer, self.max_connections_per_peer) else {
+            incoming.refuse();
+            return;
+        };
+        connections.spawn(self.clone().connection(incoming, admitted, closed.clone()));
     }
 
-    async fn connection(self, incoming: quinn::Incoming, mut closed: watch::Receiver<()>) {
+    async fn connection(
+        self,
+        incoming: quinn::Incoming,
+        _admitted: Admitted,
+        mut closed: watch::Receiver<()>,
+    ) {
         let deliveries = Deliveries::new(Arc::clone(&self.pending));
         let accepted = accept(
             incoming,

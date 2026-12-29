@@ -2,11 +2,12 @@
 mod tests;
 
 use std::fmt;
-use std::future::Future;
+use std::future::{Future, poll_fn};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::Poll;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -57,12 +58,25 @@ pub trait DialGuard: Send + Sync {
     fn check(&self, ip: CanonicalIp) -> GuardFuture<'_>;
 }
 
+#[non_exhaustive]
 pub struct ClientOptions {
     pub host: String,
     pub port: u16,
     pub server_name: Option<String>,
     pub guard: Option<Arc<dyn DialGuard>>,
     pub handshake_timeout: Option<Duration>,
+}
+
+impl ClientOptions {
+    pub fn new(host: impl Into<String>, port: u16) -> Self {
+        Self {
+            host: host.into(),
+            port,
+            server_name: None,
+            guard: None,
+            handshake_timeout: None,
+        }
+    }
 }
 
 impl fmt::Debug for ClientOptions {
@@ -175,7 +189,7 @@ impl Client {
         if let Some(endpoint) = slot {
             return Ok(endpoint.clone());
         }
-        let endpoint = client_endpoint(address)?;
+        let endpoint = client_endpoint(&self.config, address)?;
         *slot = Some(endpoint.clone());
         Ok(endpoint)
     }
@@ -243,22 +257,28 @@ impl Client {
             .map(Arc::clone))
     }
 
+    async fn unless_closed<T>(&self, work: impl Future<Output = T>) -> Result<T, Error> {
+        let mut closing = self.closed.subscribe();
+        let mut closing = pin!(closing.wait_for(|closed| *closed));
+        let mut work = pin!(work);
+        poll_fn(|context| {
+            if closing.as_mut().poll(context).is_ready() {
+                return Poll::Ready(Err(closed()));
+            }
+            work.as_mut().poll(context).map(Ok)
+        })
+        .await
+    }
+
     async fn connection(&self) -> Result<Arc<Connection>, Error> {
         if let Some(live) = self.live()? {
             return Ok(live);
         }
-        let mut closing = self.closed.subscribe();
-        let _turn = tokio::select! {
-            turn = self.dialing.lock() => turn,
-            _ = closing.wait_for(|closed| *closed) => return Err(closed()),
-        };
+        let _turn = self.unless_closed(self.dialing.lock()).await?;
         if let Some(live) = self.live()? {
             return Ok(live);
         }
-        let fresh = tokio::select! {
-            dialed = Box::pin(self.dial()) => Arc::new(dialed?),
-            _ = closing.wait_for(|closed| *closed) => return Err(closed()),
-        };
+        let fresh = Arc::new(self.unless_closed(Box::pin(self.dial())).await??);
         let mut cached = self.cache();
         if self.is_closed() {
             drop(cached);

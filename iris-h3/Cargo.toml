@@ -1,6 +1,6 @@
 [package]
 name = "iris-shared-h3"
-version = "0.3.6"
+version = "0.4.0"
 description = "HTTP/3 over QUIC client and server transport for iris-stack"
 edition.workspace = true
 rust-version.workspace = true
@@ -15,6 +15,11 @@ categories = ["network-programming"]
 name = "iris_h3"
 path = "src/lib.rs"
 
+[features]
+default = ["server", "x509"]
+server = ["dep:zeroize", "tokio/macros"]
+x509 = ["dep:x509-parser"]
+
 [dependencies]
 bytes = { workspace = true }
 h3 = { workspace = true }
@@ -27,15 +32,15 @@ rustls = { workspace = true }
 rustls-pki-types = { workspace = true }
 rustix = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["rt", "net", "time", "sync", "macros"] }
+tokio = { workspace = true, features = ["rt", "net", "time", "sync"] }
 tracing = { workspace = true }
-x509-parser = { workspace = true }
-zeroize = { workspace = true }
+x509-parser = { workspace = true, optional = true }
+zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
 rcgen = { workspace = true }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 
 [lints]
 workspace = true

@@ -7,7 +7,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use h3::error::{Code, StreamError};
 use http_body::Body;
-use http_body_util::{BodyExt, Empty};
+use http_body_util::{BodyExt, Empty, Full};
 
 use super::RecvStage;
 use crate::Kind;
@@ -58,6 +58,44 @@ async fn response_with_delayed_fin(name: u8) {
     }
     assert!(body.frame().await.is_none());
     assert!(body.next().await.expect("terminal poll").is_none());
+}
+
+async fn read_after_cancel(
+    endpoint: quinn::Endpoint,
+    cancelled: tokio::sync::oneshot::Receiver<()>,
+) -> Result<(), StreamError> {
+    let (_quic, mut connection) = accept(&endpoint).await.expect("connection");
+    let resolver = connection.accept().await.expect("accept").expect("request");
+    let (_head, mut stream) = resolver.resolve_request().await.expect("request head");
+    cancelled.await.expect("cancelled");
+    while stream.recv_data().await?.is_some() {}
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_upload_cancelled_partway_is_reset_instead_of_finished() {
+    let identity = pair();
+    let endpoint = server_endpoint(&identity.certificate, &identity.key);
+    let address = endpoint.local_addr().expect("address");
+    let (cancel, cancelled) = tokio::sync::oneshot::channel();
+    let reading = tokio::spawn(read_after_cancel(endpoint, cancelled));
+    let client = client(&identity.authority, address);
+    let request = http::Request::post(format!("https://localhost:{}/", address.port()))
+        .body(Full::new(Bytes::from(vec![0; 4 << 20])))
+        .expect("request");
+
+    let stalled = tokio::time::timeout(Duration::from_millis(300), client.send(request)).await;
+
+    assert!(stalled.is_err(), "the body must not fit the stream window");
+    cancel.send(()).expect("server waits");
+    let read = tokio::time::timeout(Duration::from_secs(5), reading)
+        .await
+        .expect("server finishes")
+        .expect("server task");
+    assert_matches!(
+        read,
+        Err(StreamError::RemoteTerminate { code, .. }) if code == Code::H3_REQUEST_CANCELLED
+    );
 }
 
 #[tokio::test]

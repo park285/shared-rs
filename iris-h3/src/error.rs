@@ -1,3 +1,5 @@
+use h3::error::StreamError;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Config,
@@ -65,6 +67,20 @@ impl Error {
 
     pub const fn kind(&self) -> Kind {
         self.kind
+    }
+
+    pub fn is_stream_scoped(&self) -> bool {
+        self.source
+            .as_deref()
+            .and_then(|source| source.downcast_ref::<StreamError>())
+            .is_some_and(|error| {
+                matches!(
+                    error,
+                    StreamError::StreamError { .. }
+                        | StreamError::RemoteTerminate { .. }
+                        | StreamError::HeaderTooBig { .. }
+                )
+            })
     }
 
     fn message(&self) -> &str {

@@ -538,7 +538,7 @@ dependencies = [
 
 [[package]]
 name = "iris-shared-h3"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "bytes",
  "h3",
@@ -561,7 +561,7 @@ dependencies = [
 
 [[package]]
 name = "iris-shared-healthprobe"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "bytes",
  "http",

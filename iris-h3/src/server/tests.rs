@@ -8,6 +8,7 @@ mod streaming;
 
 use std::future::poll_fn;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::num::NonZeroUsize;
 use std::pin::pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -29,6 +30,8 @@ use crate::{
     Error, Kind, QuicSettings, client_config, parse_pinned_trust_anchors, parse_trust_anchors,
 };
 
+const MAX_CONNECTIONS: NonZeroUsize = NonZeroUsize::new(64).unwrap();
+
 struct Running {
     address: SocketAddr,
     stop: oneshot::Sender<()>,
@@ -46,7 +49,8 @@ fn options(directory: &std::path::Path) -> ServerOptions {
         reload_interval: Duration::from_millis(100),
         header_read_timeout: Duration::from_millis(200),
         body_read_timeout: Some(Duration::from_millis(200)),
-        max_connections: None,
+        max_connections: MAX_CONNECTIONS,
+        max_connections_per_peer: MAX_CONNECTIONS,
     }
 }
 

@@ -94,7 +94,7 @@ pub async fn connect(
 ) -> Result<Connection, Error> {
     let deadline = handshake_deadline(handshake_timeout);
     let attempt = |address| async move {
-        let endpoint = client_endpoint(address).map_err(Failure::Address)?;
+        let endpoint = client_endpoint(config, address).map_err(Failure::Address)?;
         let connecting = start(&endpoint, config, address, server_name)
             .map_err(|error| Failure::Address(Error::wrapped(Kind::Failed, error)))?;
         establish(endpoint, connecting)

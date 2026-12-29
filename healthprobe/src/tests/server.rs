@@ -1,4 +1,5 @@
 use std::net::{Ipv4Addr, SocketAddr};
+use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -11,6 +12,8 @@ use rcgen::{
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
+
+const MAX_CONNECTIONS: NonZeroUsize = NonZeroUsize::new(64).unwrap();
 
 pub struct H3 {
     pub address: SocketAddr,
@@ -53,15 +56,12 @@ where
         std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600))
             .expect("chmod key");
     }
-    let server = Server::bind(&ServerOptions {
-        address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+    let server = Server::bind(&ServerOptions::new(
+        SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
         cert_file,
         key_file,
-        reload_interval: iris_h3::DEFAULT_RELOAD_INTERVAL,
-        header_read_timeout: Duration::from_secs(10),
-        body_read_timeout: None,
-        max_connections: None,
-    })
+        MAX_CONNECTIONS,
+    ))
     .expect("bind");
     let address = server.local_addr().expect("address");
     let (stop, stopped) = oneshot::channel();

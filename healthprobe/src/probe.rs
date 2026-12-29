@@ -65,13 +65,8 @@ impl ClientPool {
     pub fn get_or_create(&self, key: ClientKey, config: &ClientConfig) -> Arc<Client> {
         let mut clients = self.clients.lock().unwrap_or_else(PoisonError::into_inner);
         Arc::clone(clients.entry(key).or_insert_with_key(|key| {
-            let options = ClientOptions {
-                host: key.host.clone(),
-                port: key.port,
-                server_name: key.server_name.clone(),
-                guard: None,
-                handshake_timeout: None,
-            };
+            let mut options = ClientOptions::new(key.host.clone(), key.port);
+            options.server_name.clone_from(&key.server_name);
             Arc::new(match &self.endpoint {
                 Some(endpoint) => endpoint.client(config.clone(), options),
                 None => Client::new(config.clone(), options),

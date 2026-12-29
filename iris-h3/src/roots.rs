@@ -1,46 +1,27 @@
+#[cfg(feature = "x509")]
+mod pem;
 #[cfg(test)]
 mod tests;
 
-use std::path::Path;
 use std::sync::Arc;
 
 use rustls::RootCertStore;
+#[cfg(feature = "x509")]
 use rustls_pki_types::CertificateDer;
-use rustls_pki_types::pem::{PemObject, SectionKind};
 
-use crate::error::{Error, Kind, Source};
-
-const BEGIN: &[u8] = b"-----BEGIN CERTIFICATE-----";
-const END: &[u8] = b"-----END CERTIFICATE-----";
-
-fn trim_space(bytes: &[u8]) -> &[u8] {
-    let space = |byte: &u8| matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c);
-    let start = bytes
-        .iter()
-        .position(|byte| !space(byte))
-        .unwrap_or(bytes.len());
-    let end = bytes
-        .iter()
-        .rposition(|byte| !space(byte))
-        .map_or(start, |index| index + 1);
-    &bytes[start..end]
-}
-
-fn invalid(reason: &str) -> Error {
-    Error::new(Kind::Config, format!("parse H3 CA cert file: {reason}"))
-}
-
-fn caused(reason: &str, error: impl Into<Source>) -> Error {
-    Error::caused(
-        Kind::Config,
-        &format!("parse H3 CA cert file: {reason}"),
-        error,
-    )
-}
+#[cfg(feature = "x509")]
+use self::pem::validated_store;
+#[cfg(feature = "x509")]
+pub use self::pem::{
+    load_pinned_trust_anchors, load_trust_anchors, parse_pinned_trust_anchors, parse_trust_anchors,
+};
+#[cfg(feature = "x509")]
+use crate::error::Error;
 
 #[derive(Clone, Debug)]
 pub enum TrustAnchors {
     WebPki(Arc<RootCertStore>),
+    #[cfg(feature = "x509")]
     PinnedLeaves {
         roots: Arc<RootCertStore>,
         leaves: Vec<CertificateDer<'static>>,
@@ -52,11 +33,13 @@ impl TrustAnchors {
         Self::WebPki(roots)
     }
 
+    #[cfg(feature = "x509")]
     pub fn from_der(certificates: &[CertificateDer<'static>]) -> Result<Self, Error> {
         let store = validated_store(certificates, false)?;
         Ok(Self::WebPki(Arc::new(store)))
     }
 
+    #[cfg(feature = "x509")]
     pub fn pinned_leaves_from_der(
         certificates: Vec<CertificateDer<'static>>,
     ) -> Result<Self, Error> {
@@ -69,13 +52,16 @@ impl TrustAnchors {
 
     pub const fn store(&self) -> &Arc<RootCertStore> {
         match self {
-            Self::WebPki(roots) | Self::PinnedLeaves { roots, .. } => roots,
+            Self::WebPki(roots) => roots,
+            #[cfg(feature = "x509")]
+            Self::PinnedLeaves { roots, .. } => roots,
         }
     }
 
     pub fn len(&self) -> usize {
         match self {
             Self::WebPki(roots) => roots.len(),
+            #[cfg(feature = "x509")]
             Self::PinnedLeaves { roots, leaves } => {
                 if leaves.is_empty() {
                     roots.len()
@@ -95,129 +81,4 @@ impl From<Arc<RootCertStore>> for TrustAnchors {
     fn from(store: Arc<RootCertStore>) -> Self {
         Self::WebPki(store)
     }
-}
-
-fn validated_store(
-    certificates: &[CertificateDer<'static>],
-    allow_pinned_leaves: bool,
-) -> Result<RootCertStore, Error> {
-    if certificates.is_empty() {
-        return Err(Error::new(Kind::Config, "no CA certificate"));
-    }
-    ca_store(certificates, allow_pinned_leaves)
-        .map_err(|error| Error::caused(Kind::Config, "invalid CA certificate", error))
-}
-
-fn is_ca_certificate(certificate: &CertificateDer<'static>) -> Result<bool, rustls::Error> {
-    let (_, parsed) = x509_parser::parse_x509_certificate(certificate)
-        .map_err(|_| rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding))?;
-    let constraints = parsed
-        .basic_constraints()
-        .map_err(|_| rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding))?;
-    let key_usage = parsed
-        .key_usage()
-        .map_err(|_| rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding))?;
-    Ok(constraints.is_some_and(|extension| extension.value.ca)
-        && key_usage.is_none_or(|extension| extension.value.key_cert_sign()))
-}
-
-fn ca_store(
-    certificates: &[CertificateDer<'static>],
-    allow_pinned_leaves: bool,
-) -> Result<RootCertStore, rustls::Error> {
-    let mut store = RootCertStore::empty();
-    for certificate in certificates {
-        let prior = store.roots.len();
-        store.add(CertificateDer::from(certificate.as_ref()))?;
-        if is_ca_certificate(certificate)? {
-            continue;
-        }
-        if !allow_pinned_leaves {
-            return Err(rustls::Error::InvalidCertificate(
-                rustls::CertificateError::InvalidPurpose,
-            ));
-        }
-        store.roots.truncate(prior);
-    }
-    Ok(store)
-}
-
-struct Framed {
-    text: Vec<u8>,
-    blocks: usize,
-}
-
-fn frame(pem_bytes: &[u8]) -> Result<Framed, Error> {
-    let mut text = Vec::with_capacity(pem_bytes.len() + 1);
-    let mut blocks = 0;
-    let mut inside = false;
-    for line in pem_bytes.split(|byte| *byte == b'\n').map(trim_space) {
-        text.extend_from_slice(line);
-        text.push(b'\n');
-        match (inside, line) {
-            (false, BEGIN) => {
-                inside = true;
-                blocks += 1;
-            }
-            (false, []) => {}
-            (false, _) => return Err(invalid("non-PEM data")),
-            (true, END) => inside = false,
-            (true, _) if line.starts_with(b"-----") || line.contains(&b':') => {
-                return Err(invalid("unexpected PEM block"));
-            }
-            (true, _) => {}
-        }
-    }
-    if inside {
-        return Err(invalid("malformed PEM block"));
-    }
-    Ok(Framed { text, blocks })
-}
-
-fn parse_pem_certificates(pem_bytes: &[u8]) -> Result<Vec<CertificateDer<'static>>, Error> {
-    let framed = frame(pem_bytes)?;
-    let mut certificates = Vec::with_capacity(framed.blocks);
-    for section in <(SectionKind, Vec<u8>)>::pem_slice_iter(&framed.text) {
-        let (kind, der) = section.map_err(|error| caused("malformed PEM block", error))?;
-        if kind != SectionKind::Certificate {
-            return Err(invalid("unexpected PEM block"));
-        }
-        certificates.push(CertificateDer::from(der));
-    }
-    if certificates.len() != framed.blocks {
-        return Err(invalid("malformed PEM block"));
-    }
-    if certificates.is_empty() {
-        return Err(invalid("no PEM certificate"));
-    }
-    Ok(certificates)
-}
-
-pub fn load_trust_anchors(path: &Path) -> Result<TrustAnchors, Error> {
-    let pem = crate::pemfile::read(path)
-        .map_err(|error| Error::caused(Kind::Config, "read H3 CA cert file", error))?;
-    parse_trust_anchors(&pem)
-}
-
-pub fn parse_trust_anchors(pem_bytes: &[u8]) -> Result<TrustAnchors, Error> {
-    let certificates = parse_pem_certificates(pem_bytes)?;
-    let roots =
-        ca_store(&certificates, false).map_err(|error| caused("invalid certificate", error))?;
-    Ok(TrustAnchors::WebPki(Arc::new(roots)))
-}
-
-pub fn load_pinned_trust_anchors(path: &Path) -> Result<TrustAnchors, Error> {
-    let pem = crate::pemfile::read(path)
-        .map_err(|error| Error::caused(Kind::Config, "read H3 CA cert file", error))?;
-    parse_pinned_trust_anchors(&pem)
-}
-
-pub fn parse_pinned_trust_anchors(pem_bytes: &[u8]) -> Result<TrustAnchors, Error> {
-    let certificates = parse_pem_certificates(pem_bytes)?;
-    let ca_store =
-        ca_store(&certificates, true).map_err(|error| caused("invalid certificate", error))?;
-    Ok(TrustAnchors::PinnedLeaves {
-        roots: Arc::new(ca_store),
-        leaves: certificates,
-    })
 }
