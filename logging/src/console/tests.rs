@@ -7,7 +7,6 @@ use std::os::unix::fs::MetadataExt;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 use tracing::subscriber::with_default;
 use tracing_subscriber::filter::{LevelFilter, Targets};
@@ -45,11 +44,10 @@ fn console(filter: &str, sink: &Sink) -> Console {
     let filter = rust_log_filter(Some(filter)).expect("filter").expect("set");
     Console::writer(filter, POLICY, sink.clone())
         .clock((|| UNIX_EPOCH + Duration::from_secs(1_700_000_000)) as fn() -> SystemTime)
-        .time_zone(TimeZone::UTC)
 }
 
 fn written(console: Console, sink: &Sink, emit: impl FnOnce()) -> Vec<String> {
-    with_default(console.build().expect("subscriber"), emit);
+    with_default(console.build(), emit);
     sink.lines()
 }
 
@@ -142,9 +140,6 @@ fn the_standard_streams_build_a_subscriber() {
         Console::stdout(filter.clone(), POLICY),
         Console::stderr(filter, POLICY),
     ] {
-        console
-            .time_zone(TimeZone::UTC)
-            .build()
-            .expect("subscriber");
+        let _ = console.build();
     }
 }

@@ -17,7 +17,7 @@ path = "src/lib.rs"
 
 [features]
 default = ["file"]
-file = ["dep:flate2"]
+file = ["dep:flate2", "jiff/tz-system", "jiff/tzdb-zoneinfo", "jiff/tzdb-bundle-always"]
 
 [dependencies]
 bytes.workspace = true

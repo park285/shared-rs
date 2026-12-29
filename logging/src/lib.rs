@@ -24,6 +24,7 @@ mod sync;
 #[cfg(test)]
 #[cfg(feature = "file")]
 mod tests;
+#[cfg(feature = "file")]
 mod zone;
 
 use sync::{Mutex, MutexGuard, PoisonError};
@@ -39,12 +40,12 @@ use state::Stamp;
 pub use builder::{Builder, Config, Error, Guard, LogLevel, Stats, install, stats};
 pub use console::Console;
 pub use filter::{FilterError, rust_log_filter};
-pub use jiff::tz::TimeZone;
 pub use layer::JsonLayer;
 #[cfg(feature = "file")]
 pub use perm::PermError;
 pub use redact::redact_diagnostic;
 pub use state::{Clock, SystemClock};
+#[cfg(feature = "file")]
 pub use zone::ZoneError;
 
 pub type Subscriber = Layered<JsonLayer, Registry>;

@@ -15,7 +15,6 @@ use super::layer::{JsonLayer, Lane};
 use super::record::Capture;
 use super::state::{Clock, Stamp, SystemClock};
 use super::sync::Mutex;
-use super::zone::{self, ZoneError};
 use super::{Policy, Subscriber, lock};
 
 #[cfg(test)]
@@ -86,7 +85,6 @@ pub struct Console {
     journal: bool,
     shows_target: bool,
     clock: Arc<dyn Clock>,
-    zone: Option<TimeZone>,
 }
 
 impl std::fmt::Debug for Console {
@@ -98,7 +96,6 @@ impl std::fmt::Debug for Console {
             .field("journal", &self.journal)
             .field("shows_target", &self.shows_target)
             .field("clock", &self.clock)
-            .field("zone", &self.zone)
             .finish_non_exhaustive()
     }
 }
@@ -125,7 +122,6 @@ impl Console {
             journal: false,
             shows_target: false,
             clock: Arc::new(SystemClock),
-            zone: None,
         }
     }
 
@@ -142,25 +138,16 @@ impl Console {
     }
 
     #[must_use]
-    pub fn time_zone(mut self, zone: TimeZone) -> Self {
-        self.zone = Some(zone);
-        self
-    }
-
-    pub fn build(self) -> Result<Subscriber, ZoneError> {
-        let zone = match self.zone {
-            Some(zone) => zone,
-            None => zone::local_zone(env::var_os("TZ").as_deref())?,
-        };
-        Ok(Registry::default().with(JsonLayer {
+    pub fn build(self) -> Subscriber {
+        Registry::default().with(JsonLayer {
             filter: self.filter,
             stamp: Stamp {
                 clock: self.clock,
-                zone,
+                zone: TimeZone::UTC,
                 policy: self.policy,
             },
             shows_target: self.shows_target,
             lane: Arc::new(ConsoleLane::new(self.output, self.journal)),
-        }))
+        })
     }
 }
