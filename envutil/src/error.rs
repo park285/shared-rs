@@ -32,6 +32,19 @@ pub enum Error {
     },
 }
 
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum ReadError {
+    #[error("cannot {action}")]
+    Io {
+        action: &'static str,
+        #[source]
+        source: io::Error,
+    },
+    #[error("secret file {0}")]
+    Refused(#[from] SecretProblem),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum SecretProblem {
@@ -41,6 +54,8 @@ pub enum SecretProblem {
     NotRegular,
     #[error("has insecure permissions {mode:04o}")]
     Permissions { mode: u32 },
+    #[error("is not owned by the running user")]
+    Owner,
     #[error("is larger than {limit} bytes")]
     TooLarge { limit: u64 },
     #[error("is not valid UTF-8")]

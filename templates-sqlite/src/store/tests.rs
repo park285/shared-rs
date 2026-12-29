@@ -2,6 +2,7 @@ mod distribution;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::json;
 use sqlitedb::rusqlite::Connection;
@@ -101,6 +102,18 @@ async fn preview_publish_and_restore_keep_whole_snapshots() {
         store.publish(op("stale", 1), bundle("late")).await,
         Err(Error::Conflict { actual: 3, .. })
     ));
+}
+
+#[tokio::test]
+async fn closing_right_after_opening_does_not_wait_for_the_next_poll() {
+    let dir = TempDir::new().unwrap();
+    let path = path(&dir);
+    create(&path).await.close().await.unwrap();
+    let store = SqliteStore::open(&path, contract()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), store.close())
+        .await
+        .expect("close waited for the publication monitor")
+        .unwrap();
 }
 
 #[tokio::test]
@@ -288,7 +301,7 @@ async fn cancelling_the_waiter_does_not_cancel_commit_and_activation() {
     tokio::task::yield_now().await;
     assert_eq!(store.snapshot().generation, 1);
     drop(guard);
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(3), async {
         while store.snapshot().generation < 2 {
             tokio::task::yield_now().await;
         }

@@ -1,5 +1,6 @@
 mod distribution;
 mod error;
+mod offline;
 mod read;
 mod reader;
 mod store;
@@ -9,6 +10,7 @@ use std::sync::Arc;
 
 pub use distribution::SnapshotPublisher;
 pub use error::Error;
+pub use offline::{OfflineStore, load_publication};
 pub use reader::TemplateReader;
 use serde::Serialize;
 pub use store::SqliteStore;

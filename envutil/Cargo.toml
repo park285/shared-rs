@@ -1,6 +1,6 @@
 [package]
 name = "iris-shared-envutil"
-version = "0.2.2"
+version = "0.2.3"
 description = "Environment snapshot, local dotenv, and secret-file loader for iris-stack"
 edition.workspace = true
 rust-version.workspace = true
@@ -16,7 +16,7 @@ name = "envutil"
 path = "src/lib.rs"
 
 [dependencies]
-rustix.workspace = true
+rustix = { workspace = true, features = ["process"] }
 thiserror.workspace = true
 zeroize.workspace = true
 

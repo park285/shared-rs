@@ -17,7 +17,7 @@ use crate::{Error, Operation, Publication, Snapshot, SnapshotPublisher, Status, 
 #[cfg(test)]
 mod tests;
 
-const MIGRATIONS: &[Migration] = &[
+pub const MIGRATIONS: &[Migration] = &[
     Migration::from_static(
         "0001_template_catalog.sql",
         include_str!("../migrations/0001_template_catalog.sql"),
@@ -47,7 +47,7 @@ struct Inner {
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        self.stop.notify_waiters();
+        self.stop.notify_one();
     }
 }
 
@@ -296,7 +296,7 @@ impl SqliteStore {
 
     pub async fn close(&self) -> Result<(), Error> {
         self.inner.closed.store(true, Ordering::Release);
-        self.inner.stop.notify_waiters();
+        self.inner.stop.notify_one();
         let monitor = self
             .inner
             .monitor

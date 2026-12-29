@@ -10,10 +10,11 @@ mod path;
 mod readers;
 mod writer;
 
+pub use connect::open_immutable;
 pub use db::{Attached, Db, Owner, Role};
 pub use error::Error;
 pub use gate::Priority;
-pub use migrate::Migration;
+pub use migrate::{Migration, verify_migrations};
 pub use options::Options;
 pub use path::DbPath;
 pub use rusqlite;
