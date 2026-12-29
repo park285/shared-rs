@@ -150,6 +150,16 @@ fn dial_host(host: &str) -> (&str, bool) {
     (host, Ipv6Addr::from_str(host).is_ok())
 }
 
+type Exchange<B> = Pin<Box<dyn Future<Output = Result<Response, SendOutcome<B>>> + Send>>;
+
+fn start_exchange<B>(connection: Arc<Connection>, head: http::Request<()>, body: B) -> Exchange<B>
+where
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<Source>,
+{
+    Box::pin(connection.send_retryable(head, body))
+}
+
 impl Client {
     pub fn new(config: ClientConfig, options: ClientOptions) -> Self {
         Self::with_endpoints(config, options, Endpoints::default())
@@ -274,11 +284,17 @@ impl Client {
         if let Some(live) = self.live()? {
             return Ok(live);
         }
+        let dialed: Pin<Box<dyn Future<Output = Result<Arc<Connection>, Error>> + Send + '_>> =
+            Box::pin(self.dial_shared());
+        dialed.await
+    }
+
+    async fn dial_shared(&self) -> Result<Arc<Connection>, Error> {
         let _turn = self.unless_closed(self.dialing.lock()).await?;
         if let Some(live) = self.live()? {
             return Ok(live);
         }
-        let fresh = Arc::new(self.unless_closed(Box::pin(self.dial())).await??);
+        let fresh = Arc::new(self.unless_closed(self.dial()).await??);
         let mut cached = self.cache();
         if self.is_closed() {
             drop(cached);
@@ -307,18 +323,14 @@ impl Client {
         let (parts, body) = request.into_parts();
         let head = http::Request::from_parts(parts, ());
         let connection = self.connection().await?;
-        match Arc::clone(&connection)
-            .send_retryable(head.clone(), body)
-            .await
-        {
+        match start_exchange(Arc::clone(&connection), head.clone(), body).await {
             Ok(response) => Ok(response),
             Err(SendOutcome::Unprocessed {
                 body: Some(body), ..
             }) => {
                 self.forget(&connection);
                 let fresh = self.connection().await?;
-                fresh
-                    .send_retryable(head, body)
+                start_exchange(fresh, head, body)
                     .await
                     .map_err(SendOutcome::into_error)
             }
