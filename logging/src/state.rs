@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use std::time::SystemTime;
 
-use jiff::tz::TimeZone;
+#[cfg(feature = "file")]
+use jiff::{Timestamp, tz::TimeZone};
 
 use super::{Policy, json};
 
@@ -27,14 +28,29 @@ impl Clock for fn() -> SystemTime {
 }
 
 #[derive(Clone, Debug)]
+pub enum Zone {
+    Utc,
+    #[cfg(feature = "file")]
+    Local(TimeZone),
+}
+
+#[derive(Clone, Debug)]
 pub struct Stamp {
     pub clock: Arc<dyn Clock>,
-    pub zone: TimeZone,
+    pub zone: Zone,
     pub policy: Policy,
 }
 
 impl Stamp {
     pub fn text(&self) -> String {
-        json::timestamp(self.clock.now(), &self.zone)
+        let at = self.clock.now();
+        let offset = match &self.zone {
+            Zone::Utc => 0,
+            #[cfg(feature = "file")]
+            Zone::Local(zone) => {
+                Timestamp::try_from(at).map_or(0, |at| zone.to_offset(at).seconds())
+            }
+        };
+        json::timestamp(at, offset)
     }
 }

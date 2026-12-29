@@ -19,7 +19,7 @@ use super::layer::{JsonLayer, Lane};
 use super::maintenance::{self, Plan, Trigger};
 use super::perm::{self, PermError};
 use super::record::{self, Capture, Entry, Header, JsonMerger, encode_unsigned};
-use super::state::{Clock, Stamp, SystemClock};
+use super::state::{Clock, Stamp, SystemClock, Zone};
 use super::stdout::{CLOSE_TIMEOUT, Queued, StdoutLane, Stopped};
 use super::sync::atomic::{AtomicU64, Ordering};
 use super::sync::thread::JoinHandle;
@@ -209,7 +209,7 @@ impl Builder {
         };
         let stamp = Stamp {
             clock: self.clock,
-            zone,
+            zone: Zone::Local(zone),
             policy: self.config.policy,
         };
         let filter =
