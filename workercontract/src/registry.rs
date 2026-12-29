@@ -5,9 +5,13 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
+#[cfg(feature = "http")]
 use bytes::Bytes;
-use http::header::{CONTENT_TYPE, HeaderValue};
-use http::{Response, StatusCode};
+#[cfg(feature = "http")]
+use http::{
+    Response, StatusCode,
+    header::{CONTENT_TYPE, HeaderValue},
+};
 
 use crate::checker::{ProfileFileChecker, ProfileFileStatus};
 use crate::counters::{Counters, WorkerTotals};
@@ -205,6 +209,7 @@ impl Registry {
         )
     }
 
+    #[cfg(feature = "http")]
     pub fn response(&self, observed_at: SampleTime) -> Result<Response<Bytes>, Error> {
         let envelope = self.diagnostics(observed_at);
         let body = serde_json::to_vec(&envelope).map_err(Error::Encode)?;
