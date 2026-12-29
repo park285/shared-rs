@@ -99,6 +99,32 @@ async fn an_upload_cancelled_partway_is_reset_instead_of_finished() {
 }
 
 #[tokio::test]
+async fn a_resumed_session_offers_no_early_data() {
+    let identity = pair();
+    let endpoint = server_endpoint(&identity.certificate, &identity.key);
+    let address = endpoint.local_addr().expect("address");
+    let anchors = crate::parse_trust_anchors(identity.authority.as_bytes()).expect("anchors");
+    let config = crate::client_config(&anchors, crate::QuicSettings::STACK).expect("config");
+    let serving = tokio::spawn(async move {
+        while let Some(incoming) = endpoint.accept().await {
+            let Ok(quic) = incoming.await else { continue };
+            let _control = quic.accept_uni().await;
+            quic.close(0_u32.into(), b"done");
+        }
+    });
+    let first = crate::connect(&config, &[address], "localhost", None)
+        .await
+        .expect("first connection");
+    first.quic.closed().await;
+
+    let local = super::client_endpoint(&config, address).expect("client endpoint");
+    let connecting = super::start(&local, &config, address, "localhost").expect("second dial");
+
+    assert!(connecting.into_0rtt().is_err());
+    serving.abort();
+}
+
+#[tokio::test]
 async fn response_trailers_wait_for_fin_and_finish_once_on_success_or_error() {
     for name in *b"xX" {
         tokio::time::timeout(Duration::from_secs(3), response_with_delayed_fin(name))

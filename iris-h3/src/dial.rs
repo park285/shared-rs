@@ -101,7 +101,9 @@ pub async fn connect(
             .await
             .map_err(Failure::handshake)
     };
-    within(deadline, race(addresses, attempt)).await
+    let dialing: Pin<Box<dyn Future<Output = Result<Connection, Error>> + Send + '_>> =
+        Box::pin(within(deadline, race(addresses, attempt)));
+    dialing.await
 }
 
 pub async fn race<T, A, F>(addresses: &[SocketAddr], attempt: F) -> Result<T, Error>
