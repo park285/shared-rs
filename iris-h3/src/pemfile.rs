@@ -38,6 +38,7 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+#[cfg(feature = "server")]
 fn read_key_bounded(mut file: File, hint: usize) -> io::Result<zeroize::Zeroizing<Vec<u8>>> {
     let initial = hint.min(MAX_PEM_BYTES).saturating_add(1);
     let mut bytes = zeroize::Zeroizing::new(vec![0u8; initial]);
@@ -71,6 +72,7 @@ fn read_key_bounded(mut file: File, hint: usize) -> io::Result<zeroize::Zeroizin
     Ok(bytes)
 }
 
+#[cfg(feature = "server")]
 pub fn read_key(path: &Path) -> io::Result<zeroize::Zeroizing<Vec<u8>>> {
     use std::os::unix::fs::PermissionsExt;
     let file = open(path)?;

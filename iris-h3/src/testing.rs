@@ -38,6 +38,7 @@ pub fn server_endpoint_using(
         .with_single_cert(vec![certificate], key)
         .expect("server identity");
     tls.alpn_protocols = vec![b"h3".to_vec()];
+    tls.max_early_data_size = u32::MAX;
     let config = quinn::ServerConfig::with_crypto(Arc::new(
         QuicServerConfig::try_from(tls).expect("QUIC server config"),
     ));

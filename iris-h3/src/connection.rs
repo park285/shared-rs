@@ -3,7 +3,7 @@ mod tests;
 
 use std::fmt;
 use std::mem::DropGuard;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,20 +15,25 @@ use h3::error::{Code, StreamError};
 use http_body::{Body, Frame};
 use http_body_util::BodyExt;
 use quinn::crypto::rustls::{HandshakeData, QuicClientConfig};
+use rustls::client::Resumption;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::error::{Error, Kind, Source};
 use crate::roots::TrustAnchors;
+#[cfg(feature = "x509")]
 use crate::verifier::Verifier;
 
 const ALPN_H3: &[u8] = b"h3";
 pub const CLOSE_FLUSH: Duration = Duration::from_millis(100);
 const MAX_RESPONSE_FIELD_SECTION_SIZE: u64 = 64 << 10;
+const DEFAULT_SESSION_TICKETS: usize = 256;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct QuicSettings {
     pub initial_mtu: Option<u16>,
+    pub max_udp_payload_size: Option<u16>,
     pub keep_alive: Option<Duration>,
     pub idle_timeout: Option<Duration>,
 }
@@ -36,6 +41,7 @@ pub struct QuicSettings {
 impl QuicSettings {
     pub const STACK: Self = Self {
         initial_mtu: Some(1200),
+        max_udp_payload_size: None,
         keep_alive: Some(Duration::from_secs(10)),
         idle_timeout: Some(Duration::from_secs(60)),
     };
@@ -54,10 +60,37 @@ impl QuicSettings {
         }
         Ok(transport)
     }
+
+    pub(crate) fn endpoint(self) -> Result<quinn::EndpointConfig, Error> {
+        let mut endpoint = quinn::EndpointConfig::default();
+        if let Some(size) = self.max_udp_payload_size {
+            endpoint.max_udp_payload_size(size).map_err(config_error)?;
+        }
+        Ok(endpoint)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ClientSettings {
+    pub quic: QuicSettings,
+    pub session_tickets: usize,
+}
+
+impl From<QuicSettings> for ClientSettings {
+    fn from(quic: QuicSettings) -> Self {
+        Self {
+            quic,
+            session_tickets: DEFAULT_SESSION_TICKETS,
+        }
+    }
 }
 
 #[derive(Clone)]
-pub struct ClientConfig(quinn::ClientConfig);
+pub struct ClientConfig {
+    quic: quinn::ClientConfig,
+    endpoint: quinn::EndpointConfig,
+}
 
 impl fmt::Debug for ClientConfig {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -77,8 +110,12 @@ fn failed(error: impl Into<Source>) -> Error {
 
 pub fn client_config(
     anchors: &TrustAnchors,
-    settings: QuicSettings,
+    settings: impl Into<ClientSettings>,
 ) -> Result<ClientConfig, Error> {
+    let ClientSettings {
+        quic: settings,
+        session_tickets,
+    } = settings.into();
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let builder = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
         .with_protocol_versions(&[&rustls::version::TLS13])
@@ -87,6 +124,7 @@ pub fn client_config(
         TrustAnchors::WebPki(roots) => builder
             .with_root_certificates(Arc::clone(roots))
             .with_no_client_auth(),
+        #[cfg(feature = "x509")]
         TrustAnchors::PinnedLeaves { roots, leaves } => {
             let verifier =
                 Verifier::new(Arc::clone(roots), leaves.clone(), provider).map_err(config_error)?;
@@ -97,10 +135,14 @@ pub fn client_config(
         }
     };
     crypto.alpn_protocols = vec![ALPN_H3.to_vec()];
+    crypto.resumption = Resumption::in_memory_sessions(session_tickets);
     let quic = QuicClientConfig::try_from(crypto).map_err(config_error)?;
     let mut config = quinn::ClientConfig::new(Arc::new(quic));
     config.transport_config(Arc::new(settings.transport()?));
-    Ok(ClientConfig(config))
+    Ok(ClientConfig {
+        quic: config,
+        endpoint: settings.endpoint()?,
+    })
 }
 
 type Driver = DropGuard<JoinHandle<()>, fn(JoinHandle<()>)>;
@@ -176,13 +218,23 @@ fn negotiated_h3(quic: &quinn::Connection) -> Result<(), Error> {
     Err(Error::new(Kind::Protocol, "h3 ALPN was not negotiated"))
 }
 
-pub fn client_endpoint(address: SocketAddr) -> Result<quinn::Endpoint, Error> {
+pub fn client_endpoint(
+    config: &ClientConfig,
+    address: SocketAddr,
+) -> Result<quinn::Endpoint, Error> {
     let bind = if address.is_ipv4() {
         SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
     } else {
         SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))
     };
-    quinn::Endpoint::client(bind).map_err(failed)
+    let socket = UdpSocket::bind(bind).map_err(failed)?;
+    quinn::Endpoint::new(
+        config.endpoint.clone(),
+        None,
+        socket,
+        Arc::new(quinn::TokioRuntime),
+    )
+    .map_err(failed)
 }
 
 pub fn handshake_deadline(limit: Option<Duration>) -> Option<Instant> {
@@ -207,7 +259,7 @@ pub fn start(
     address: SocketAddr,
     server_name: &str,
 ) -> Result<quinn::Connecting, quinn::ConnectError> {
-    endpoint.connect_with(config.0.clone(), address, server_name)
+    endpoint.connect_with(config.quic.clone(), address, server_name)
 }
 
 pub async fn establish(
@@ -367,21 +419,33 @@ where
     })
 }
 
-async fn upload_body<B>(mut send_stream: ClientSendStream, body: B) -> Result<(), Error>
+struct Upload(DropGuard<ClientSendStream, fn(ClientSendStream)>);
+
+impl Upload {
+    fn new(stream: ClientSendStream) -> Self {
+        Self(DropGuard::new(stream, |mut stream| {
+            stream.stop_stream(Code::H3_REQUEST_CANCELLED);
+        }))
+    }
+
+    async fn finish(mut self) -> Result<(), Error> {
+        let outcome = self.0.finish().await;
+        let _ = DropGuard::dismiss(self.0);
+        match outcome {
+            Ok(()) | Err(StreamError::RemoteTerminate { .. }) => Ok(()),
+            Err(error) => Err(after_open_stream_error(error)),
+        }
+    }
+}
+
+async fn upload_body<B>(mut upload: Upload, body: B) -> Result<(), Error>
 where
     B: Body<Data = Bytes>,
     B::Error: Into<Source>,
 {
     let mut body = std::pin::pin!(body);
     while let Some(frame) = next_request_frame(&mut body).await {
-        let frame = match frame {
-            Ok(frame) => frame,
-            Err(error) => {
-                send_stream.stop_stream(Code::H3_REQUEST_CANCELLED);
-                return Err(error);
-            }
-        };
-        if let Err(error) = send_request_frame(&mut send_stream, frame).await {
+        if let Err(error) = send_request_frame(&mut upload.0, frame?).await {
             return match error {
                 StreamError::RemoteTerminate { .. } => Ok(()),
                 other => Err(after_open_stream_error(other)),
@@ -389,10 +453,7 @@ where
         }
         tokio::task::consume_budget().await;
     }
-    match send_stream.finish().await {
-        Ok(()) | Err(StreamError::RemoteTerminate { .. }) => Ok(()),
-        Err(error) => Err(after_open_stream_error(error)),
-    }
+    upload.finish().await
 }
 
 async fn recv_response_head(
@@ -409,9 +470,14 @@ async fn recv_response_head(
     }
 }
 
+enum First {
+    Uploaded(Result<(), Error>),
+    Answered(Result<http::response::Parts, Error>),
+}
+
 async fn drive_exchange<B>(
     connection: Arc<Connection>,
-    send_stream: ClientSendStream,
+    upload: Upload,
     mut recv_stream: ClientRecvStream,
     body: B,
 ) -> Result<Response, Error>
@@ -419,17 +485,24 @@ where
     B: Body<Data = Bytes> + Send + 'static,
     B::Error: Into<Source>,
 {
-    let mut upload = Box::pin(upload_body(send_stream, body));
+    let mut upload = Box::pin(upload_body(upload, body));
     let (head, upload) = {
         let mut response = std::pin::pin!(recv_response_head(&mut recv_stream));
-        tokio::select! {
-            result = &mut upload => {
-                result?;
+        let first = std::future::poll_fn(|context| {
+            if let Poll::Ready(uploaded) = upload.as_mut().poll(context) {
+                return Poll::Ready(First::Uploaded(uploaded));
+            }
+            response.as_mut().poll(context).map(First::Answered)
+        });
+        match first.await {
+            First::Uploaded(uploaded) => {
+                uploaded?;
                 (response.await?, None)
             }
-            received = &mut response => {
+            First::Answered(received) => {
                 let head = received?;
-                let pending: PendingUpload = DropGuard::new(tokio::spawn(upload), |task| task.abort());
+                let pending: PendingUpload =
+                    DropGuard::new(tokio::spawn(upload), |task| task.abort());
                 (head, Some(pending))
             }
         }
@@ -442,7 +515,7 @@ impl Connection {
         self.quic.close(0_u32.into(), b"");
     }
 
-    pub(crate) async fn close_flushed(&self) {
+    pub async fn close_flushed(&self) {
         self.close();
         let _ = tokio::time::timeout(CLOSE_FLUSH, self.endpoint.wait_idle()).await;
     }
@@ -465,9 +538,18 @@ impl Connection {
     {
         let (parts, body) = request.into_parts();
         let head = http::Request::from_parts(parts, ());
-        self.send_retryable(head, body)
-            .await
-            .map_err(SendOutcome::into_error)
+        self.open(head).await?.send(body).await
+    }
+
+    pub async fn open(self: Arc<Self>, head: http::Request<()>) -> Result<OpenRequest, Error> {
+        let mut sender = self.sender.clone();
+        let stream = sender.send_request(head).await.map_err(open_stream_error)?;
+        let (send, recv) = stream.split();
+        Ok(OpenRequest {
+            upload: Upload::new(send),
+            recv,
+            connection: self,
+        })
     }
 
     pub(crate) async fn send_retryable<B>(
@@ -479,34 +561,51 @@ impl Connection {
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Source>,
     {
-        let mut sender = self.sender.clone();
-        let stream = match sender.send_request(request).await {
-            Ok(stream) => stream,
-            Err(error) => {
-                return Err(SendOutcome::from_error(
-                    open_stream_error(error),
-                    Some(body),
-                ));
-            }
+        let open = match self.open(request).await {
+            Ok(open) => open,
+            Err(error) => return Err(SendOutcome::from_error(error, Some(body))),
         };
-        let (mut send_stream, mut recv_stream) = stream.split();
         if body.is_end_stream() {
-            if let Err(error) = send_stream.finish().await
-                && !matches!(error, StreamError::RemoteTerminate { .. })
-            {
-                return Err(SendOutcome::from_error(
-                    after_open_stream_error(error),
-                    Some(body),
-                ));
-            }
-            let head = recv_response_head(&mut recv_stream)
+            return open
+                .send_empty()
                 .await
-                .map_err(|error| SendOutcome::from_error(error, Some(body)))?;
-            return Ok(Response::new(head, recv_stream, None, self));
+                .map_err(|error| SendOutcome::from_error(error, Some(body)));
         }
-        drive_exchange(self, send_stream, recv_stream, body)
-            .await
-            .map_err(SendOutcome::Failed)
+        open.send(body).await.map_err(SendOutcome::Failed)
+    }
+}
+
+pub struct OpenRequest {
+    upload: Upload,
+    recv: ClientRecvStream,
+    connection: Arc<Connection>,
+}
+
+impl fmt::Debug for OpenRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("OpenRequest")
+            .field("connection", &self.connection)
+            .finish_non_exhaustive()
+    }
+}
+
+impl OpenRequest {
+    pub async fn send<B>(self, body: B) -> Result<Response, Error>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Source>,
+    {
+        if body.is_end_stream() {
+            return self.send_empty().await;
+        }
+        drive_exchange(self.connection, self.upload, self.recv, body).await
+    }
+
+    async fn send_empty(mut self) -> Result<Response, Error> {
+        self.upload.finish().await?;
+        let head = recv_response_head(&mut self.recv).await?;
+        Ok(Response::new(head, self.recv, None, self.connection))
     }
 }
 

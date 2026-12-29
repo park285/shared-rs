@@ -14,7 +14,10 @@ rust:
 	if [[ "$(RUST_PACKAGE_ARGS)" == --workspace ]]; then \
 		packages="$$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[].name')"; \
 	fi; \
-	for pkg in $$packages; do cargo clippy --locked --all-targets -p "$$pkg" -- -D warnings; done
+	for pkg in $$packages; do \
+		cargo clippy --locked --all-targets -p "$$pkg" -- -D warnings; \
+		cargo clippy --locked --no-default-features -p "$$pkg" -- -D warnings; \
+	done
 	cargo clippy --locked --all-targets $(RUST_PACKAGE_ARGS) --all-features -- -D warnings
 	@set -e; umask 0002; \
 	stack=$${IRIS_STACK_ROOT:-}; \

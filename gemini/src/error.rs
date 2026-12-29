@@ -1,0 +1,49 @@
+use serde::Deserialize;
+use serde_json::error::Category;
+
+use crate::de::{Object, nullable, object};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ApiError {
+    #[serde(deserialize_with = "nullable")]
+    pub code: i64,
+    #[serde(deserialize_with = "nullable")]
+    pub message: String,
+    #[serde(deserialize_with = "nullable")]
+    pub status: String,
+}
+
+#[derive(Deserialize)]
+struct Envelope {
+    error: Option<Object<ApiError>>,
+}
+
+impl ApiError {
+    pub fn from_body(raw: &[u8]) -> Option<Self> {
+        let Object(error) = object::<Envelope>(raw).ok()??.error?;
+        Some(error)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum DecodeError {
+    #[error("response is not valid JSON")]
+    Syntax,
+    #[error("response has an unexpected shape")]
+    Shape,
+    #[error("event stream block has an unknown field")]
+    Field,
+    #[error("provider reported an error")]
+    Api(ApiError),
+}
+
+impl DecodeError {
+    pub(crate) fn from_json(error: &serde_json::Error) -> Self {
+        if error.classify() == Category::Data {
+            Self::Shape
+        } else {
+            Self::Syntax
+        }
+    }
+}

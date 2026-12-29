@@ -7,7 +7,7 @@ use tokio::sync::Notify;
 
 use super::{echo, post, post_head, raw_client, raw_quic, reply, start_draining, start_with};
 use crate::Kind;
-use crate::server::Drained;
+use crate::server::{Drained, ServerOptions};
 use crate::testing::{client, pair};
 
 async fn late_request(quic: &quinn::Connection) -> Result<Option<usize>, quinn::ReadError> {
@@ -104,9 +104,8 @@ async fn first_success(
 #[tokio::test]
 async fn connections_beyond_the_limit_are_refused_until_one_closes() {
     let identity = pair();
-    let limit = NonZeroUsize::new(1);
     let running = start_with(&identity, echo, Duration::from_secs(1), |options| {
-        options.max_connections = limit;
+        options.max_connections = NonZeroUsize::MIN;
     });
     let first = client(&identity.authority, running.address);
     let answered = first
@@ -131,10 +130,49 @@ async fn connections_beyond_the_limit_are_refused_until_one_closes() {
 }
 
 #[tokio::test]
+async fn one_peer_cannot_take_every_connection_slot() {
+    let identity = pair();
+    let running = start_with(&identity, echo, Duration::from_secs(1), |options| {
+        options.max_connections_per_peer = NonZeroUsize::MIN;
+    });
+    let first = client(&identity.authority, running.address);
+    let answered = first
+        .send(post(running.address, "/first"))
+        .await
+        .expect("first connection");
+    assert_eq!(answered.head.status, StatusCode::OK);
+    let second = client(&identity.authority, running.address);
+    let refused = second.send(post(running.address, "/second")).await.err();
+    assert_eq!(refused.map(|error| error.kind()), Some(Kind::Failed));
+    first.close().await;
+    let third = client(&identity.authority, running.address);
+    let reopened = tokio::time::timeout(
+        Duration::from_secs(2),
+        first_success(&third, running.address, "/third"),
+    )
+    .await
+    .expect("the peer's slot frees after its first connection closes");
+    assert_eq!(reopened, StatusCode::OK);
+    let _ = running.stop.send(());
+    running.serving.await.expect("serve");
+}
+
+#[test]
+fn a_new_server_gives_one_peer_a_quarter_of_the_connections() {
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
+    for (total, per_peer) in [(256, 64), (4, 1), (1, 1)] {
+        let total = NonZeroUsize::new(total).expect("total");
+        let options = ServerOptions::new(address, "cert.pem", "key.pem", total);
+        assert_eq!(options.max_connections, total);
+        assert_eq!(options.max_connections_per_peer.get(), per_peer);
+    }
+}
+
+#[tokio::test]
 async fn a_connection_stuck_in_h3_setup_frees_its_slot_at_the_handshake_deadline() {
     let identity = pair();
     let running = start_with(&identity, echo, Duration::from_secs(1), |options| {
-        options.max_connections = NonZeroUsize::new(1);
+        options.max_connections = NonZeroUsize::MIN;
     });
     let mut transport = quinn::TransportConfig::default();
     transport.max_concurrent_uni_streams(0_u8.into());

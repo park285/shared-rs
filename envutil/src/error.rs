@@ -50,12 +50,16 @@ pub enum ReadError {
 pub enum SecretProblem {
     #[error("must not be a symlink")]
     Symlink,
+    #[error("path must not contain a symlink")]
+    SymlinkInPath,
     #[error("must be a regular file")]
     NotRegular,
     #[error("has insecure permissions {mode:04o}")]
     Permissions { mode: u32 },
     #[error("is not owned by the running user")]
     Owner,
+    #[error("is owned by uid {uid}, not by root or the running user")]
+    UntrustedOwner { uid: u32 },
     #[error("is larger than {limit} bytes")]
     TooLarge { limit: u64 },
     #[error("is not valid UTF-8")]

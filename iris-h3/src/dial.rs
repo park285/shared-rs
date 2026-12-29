@@ -94,14 +94,16 @@ pub async fn connect(
 ) -> Result<Connection, Error> {
     let deadline = handshake_deadline(handshake_timeout);
     let attempt = |address| async move {
-        let endpoint = client_endpoint(address).map_err(Failure::Address)?;
+        let endpoint = client_endpoint(config, address).map_err(Failure::Address)?;
         let connecting = start(&endpoint, config, address, server_name)
             .map_err(|error| Failure::Address(Error::wrapped(Kind::Failed, error)))?;
         establish(endpoint, connecting)
             .await
             .map_err(Failure::handshake)
     };
-    within(deadline, race(addresses, attempt)).await
+    let dialing: Pin<Box<dyn Future<Output = Result<Connection, Error>> + Send + '_>> =
+        Box::pin(within(deadline, race(addresses, attempt)));
+    dialing.await
 }
 
 pub async fn race<T, A, F>(addresses: &[SocketAddr], attempt: F) -> Result<T, Error>

@@ -1,9 +1,8 @@
 use std::borrow::Cow;
-use std::sync::LazyLock;
-
-use regex::Regex;
 
 use super::Policy;
+
+mod mask;
 
 #[cfg(test)]
 mod tests;
@@ -86,22 +85,6 @@ const SECRET_VALUES: [&str; 10] = [
 const SECRET_MIN_BYTES: usize = 24;
 const SECRET_PROBE_BYTES: usize = 64;
 const VALUE_DELIMITERS: &[u8] = b" \t\r\n,;&";
-const ASCII_FOLDS: [char; 2] = ['\u{17F}', '\u{212A}'];
-
-static BEARER: LazyLock<Regex> =
-    LazyLock::new(|| compile(r"(?i)(?-u:\b)(bearer[\t\n\f\r ]+)[A-Za-z0-9._~+/=-]+"));
-static QUERY_SECRET: LazyLock<Regex> = LazyLock::new(|| {
-    compile(
-        r"(?i)([?&;](?:key|api_key|apikey|token|password|pwd|passwd|client_secret|secret|private_key|secret_key)=)[^&\t\n\f\r ]+",
-    )
-});
-static CREDENTIAL_URL: LazyLock<Regex> =
-    LazyLock::new(|| compile(r"(?i)(?-u:\b)([a-z][a-z0-9+.-]*://)[^/@\t\n\f\r ]+@"));
-
-fn compile(pattern: &str) -> Regex {
-    Regex::new(pattern).expect("redaction pattern compiles")
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyClass {
     Masked,
@@ -188,57 +171,12 @@ fn lower(text: &str) -> String {
     text.chars().map(lowercase).collect()
 }
 
-fn redact_with(mut redacted: Cow<'_, str>, hidden: Hidden) -> Cow<'_, str> {
-    let mut has_ws = false;
-    let mut has_eq = false;
-    let mut has_colon = false;
-    let mut has_query = false;
-    let mut has_at = false;
-    let mut has_non_ascii = false;
-    for &byte in redacted.as_bytes() {
-        match byte {
-            b' ' | b'\t' | b'\n' | b'\r' | 0x0c => has_ws = true,
-            b'=' => has_eq = true,
-            b':' => has_colon = true,
-            b'?' | b'&' | b';' => has_query = true,
-            b'@' => has_at = true,
-            0x80.. => has_non_ascii = true,
-            _ => {}
-        }
-    }
-    if (has_ws || has_non_ascii) && may_contain_folded(&redacted, &["bearer"]) {
-        redacted = replace(redacted, &BEARER, "${1}***REDACTED***");
-    }
-    if has_query && has_eq {
-        redacted = replace(redacted, &QUERY_SECRET, "${1}***REDACTED***");
-    }
-    if has_at && has_colon && redacted.contains("://") {
-        redacted = replace(redacted, &CREDENTIAL_URL, "${1}***REDACTED***@");
-    }
-    if !has_colon && !has_eq {
-        return redacted;
-    }
+fn redact_with(text: Cow<'_, str>, hidden: Hidden) -> Cow<'_, str> {
+    let redacted = mask::credentials(text);
     match Assignments::redact(&redacted, hidden) {
         Some(masked) => Cow::Owned(masked),
         None => redacted,
     }
-}
-
-fn replace<'a>(text: Cow<'a, str>, pattern: &Regex, with: &str) -> Cow<'a, str> {
-    let replaced = match pattern.replace_all(&text, with) {
-        Cow::Owned(replaced) => Some(replaced),
-        Cow::Borrowed(_) => None,
-    };
-    replaced.map_or(text, Cow::Owned)
-}
-
-fn may_contain_folded(text: &str, needles: &[&str]) -> bool {
-    text.contains(ASCII_FOLDS)
-        || needles.iter().any(|needle| {
-            text.as_bytes()
-                .windows(needle.len())
-                .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
-        })
 }
 
 pub fn normalize_key(key: &str) -> Cow<'_, str> {

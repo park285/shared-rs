@@ -1,0 +1,128 @@
+use super::{Chunk, TokenCount, UsageMetadata};
+use crate::sse::{Decoder, Limits};
+use crate::{ApiError, DecodeError};
+
+fn from_stream(body: &[u8]) -> Result<Option<Chunk>, DecodeError> {
+    let mut decoder = Decoder::new(Limits {
+        event_bytes: 1 << 10,
+        stream_bytes: 1 << 10,
+    });
+    decoder.feed(body).expect("within limits");
+    decoder.finish();
+    Chunk::from_event(decoder.next_event().expect("limits").expect("event"))
+}
+
+fn usage(json: &str) -> UsageMetadata {
+    serde_json::from_str(json).expect("usage")
+}
+
+#[test]
+fn null_fields_read_as_absent() {
+    let raw = br#"{
+        "candidates":[null,{"content":{"parts":[null,{"text":null,"thought":null},{"text":"a"}]},"finishReason":null}],
+        "modelVersion":null,"promptFeedback":null,"usageMetadata":{"promptTokenCount":null},"error":null,"later":1
+    }"#;
+    let chunk = Chunk::from_json(raw).expect("chunk").expect("object");
+    let [None, Some(candidate)] = chunk.candidates.as_slice() else {
+        panic!("unexpected candidates: {:?}", chunk.candidates);
+    };
+    assert_eq!(candidate.finish_reason, "");
+    let content = candidate.content.as_ref().expect("content");
+    let texts: Vec<&str> = content
+        .parts
+        .iter()
+        .flatten()
+        .map(|part| part.text.as_str())
+        .collect();
+    assert_eq!(texts, ["", "a"]);
+    assert_eq!(
+        chunk.usage_metadata.expect("usage").prompt_token_count,
+        None
+    );
+}
+
+#[test]
+fn a_reported_error_replaces_the_chunk() {
+    let busy = ApiError {
+        code: 503,
+        message: "busy".to_owned(),
+        status: "UNAVAILABLE".to_owned(),
+    };
+    let body = br#"{"candidates":[],"error":{"code":503,"message":"busy","status":"UNAVAILABLE","details":7}}"#;
+    assert_eq!(
+        Chunk::from_json(body).err(),
+        Some(DecodeError::Api(busy.clone()))
+    );
+    assert_eq!(from_stream(body).err(), Some(DecodeError::Api(busy)));
+}
+
+#[test]
+fn malformed_chunks_are_told_apart() {
+    for (body, expected) in [
+        (&b"{"[..], DecodeError::Syntax),
+        (b"{} trailing", DecodeError::Syntax),
+        (b"[]", DecodeError::Shape),
+        (br#"{"candidates":{}}"#, DecodeError::Shape),
+        (br#"{"error":"busy"}"#, DecodeError::Shape),
+        (br#"{"error":[503,"busy"]}"#, DecodeError::Shape),
+        (
+            br#"{"usageMetadata":{"promptTokenCount":1.5}}"#,
+            DecodeError::Shape,
+        ),
+    ] {
+        assert_eq!(
+            Chunk::from_json(body).err(),
+            Some(expected),
+            "{}",
+            String::from_utf8_lossy(body)
+        );
+    }
+    assert_eq!(from_stream(b"<html>").err(), Some(DecodeError::Field));
+    assert_eq!(from_stream(b"data: {").err(), Some(DecodeError::Syntax));
+}
+
+#[test]
+fn blocks_without_an_object_carry_no_chunk() {
+    for body in [&b": ping\n\n"[..], b"event: done\n\n", b"data: null\n\n"] {
+        assert!(from_stream(body).expect("ignored").is_none());
+    }
+}
+
+#[test]
+fn token_counts_accept_whole_floats_inside_int32() {
+    for (raw, expected) in [
+        ("12", Some(12)),
+        ("12.0", Some(12)),
+        ("-2147483648.0", Some(i32::MIN)),
+        ("2147483647", Some(i32::MAX)),
+        ("2147483648", None),
+        ("2147483648.0", None),
+        ("12.5", None),
+        ("1e300", None),
+        ("\"12\"", None),
+    ] {
+        let body = format!(r#"{{"totalTokens":{raw}}}"#);
+        let count = TokenCount::from_json(body.as_bytes())
+            .ok()
+            .flatten()
+            .map(|count| count.total_tokens);
+        assert_eq!(count, expected, "{raw}");
+    }
+}
+
+#[test]
+fn later_counts_replace_earlier_ones_and_drop_a_stale_total() {
+    let mut merged =
+        usage(r#"{"promptTokenCount":10,"candidatesTokenCount":1,"totalTokenCount":11}"#);
+    merged.merge_counts(&usage(
+        r#"{"candidatesTokenCount":5,"thoughtsTokenCount":2}"#,
+    ));
+    assert_eq!(merged.component_total(), 17);
+    assert_eq!(merged.total_token_count, None);
+    assert!(merged.reported());
+
+    let mut kept = usage(r#"{"promptTokenCount":10,"totalTokenCount":30}"#);
+    kept.merge_counts(&usage(r#"{"candidatesTokenCount":5}"#));
+    assert_eq!(kept.total_token_count, Some(30));
+    assert!(!usage(r#"{"promptTokenCount":10}"#).reported());
+}

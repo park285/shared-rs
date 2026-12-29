@@ -1,81 +1,45 @@
-use std::io::Write;
+use std::fmt::Debug;
 use std::sync::Arc;
-
-use crate::sync::Mutex;
 
 use bytes::Bytes;
 use tracing::level_filters::LevelFilter;
 use tracing::span::{Attributes, Id, Record};
+use tracing::subscriber::Interest;
 use tracing::{Event, Level, Metadata, Subscriber};
+use tracing_subscriber::filter::Targets;
 use tracing_subscriber::layer::{Context, Layer};
 use tracing_subscriber::registry::LookupSpan;
 
-use super::file::FileQueue;
-use super::record::{
-    Capture, Entry, Header, JsonMerger, JsonObj, Visitor, level_text, source_text,
-};
+use super::Stamp;
+use super::record::{Capture, Entry, Header, JsonMerger, Visitor, level_text, source_text};
 use super::span::SpanFields;
-use super::stdout::{Queued, StdoutLane};
-use super::{Stamp, lock};
 
-pub enum Lanes {
-    Console(Mutex<Box<dyn Write + Send>>),
-    Split {
-        file: Arc<FileQueue>,
-        stdout: Arc<StdoutLane>,
-    },
-}
-
-impl std::fmt::Debug for Lanes {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Console(_) => formatter.debug_tuple("Console").finish_non_exhaustive(),
-            Self::Split { file, stdout } => formatter
-                .debug_struct("Split")
-                .field("file", file)
-                .field("stdout", stdout)
-                .finish(),
-        }
-    }
+pub trait Lane: Debug + Send + Sync {
+    fn emit(&self, level: Level, line: Bytes, capture: &Capture);
 }
 
 #[derive(Debug)]
 pub struct JsonLayer {
-    pub max: Level,
+    pub filter: Targets,
     pub stamp: Stamp,
-    pub lanes: Arc<Lanes>,
-}
-
-impl JsonLayer {
-    pub fn emits(&self, level: Level) -> bool {
-        level <= self.max
-    }
-
-    pub fn emit(&self, header: &Header<'_>, obj: &JsonObj, capture: &Capture) {
-        let line: Bytes = header.line(obj);
-        match &*self.lanes {
-            Lanes::Console(target) => {
-                let mut target = lock(target);
-                target.write_all(&line).and_then(|()| target.flush()).ok();
-            }
-            Lanes::Split { file, stdout } => {
-                file.send(line.clone());
-                stdout.send(Queued::bounded(line, capture));
-            }
-        }
-    }
+    pub shows_target: bool,
+    pub lane: Arc<dyn Lane>,
 }
 
 impl<S> Layer<S> for JsonLayer
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
-    fn enabled(&self, metadata: &Metadata<'_>, _ctx: Context<'_, S>) -> bool {
-        self.emits(*metadata.level())
+    fn register_callsite(&self, metadata: &'static Metadata<'static>) -> Interest {
+        Layer::<S>::register_callsite(&self.filter, metadata)
+    }
+
+    fn enabled(&self, metadata: &Metadata<'_>, ctx: Context<'_, S>) -> bool {
+        Layer::<S>::enabled(&self.filter, metadata, ctx)
     }
 
     fn max_level_hint(&self) -> Option<LevelFilter> {
-        Some(LevelFilter::from_level(self.max))
+        Layer::<S>::max_level_hint(&self.filter)
     }
 
     fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: Context<'_, S>) {
@@ -114,13 +78,16 @@ where
             time: &time,
             level: level_text(*metadata.level()),
             source: source.as_deref(),
+            target: self.shows_target.then(|| metadata.target()),
             msg: &message,
         };
         let mut merger = JsonMerger::new(policy, header.capture());
+        merger.reserve_target(self.shows_target);
         merge_scope(&ctx, event, &mut merger);
         merger.insert_entries(event_entries);
         let (obj, capture) = merger.finish();
-        self.emit(&header, &obj, &capture);
+        self.lane
+            .emit(*metadata.level(), header.line(&obj), &capture);
     }
 }
 

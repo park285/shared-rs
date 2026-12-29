@@ -2,12 +2,38 @@
 
 ## 미출시
 
-- `iris-shared-logging`과 `iris-shared-workercontract`는 숫자를 `itoa` 대신 표준 라이브러리로 출력합니다. 출력 형식은 같습니다.
-- `iris-shared-h3` 0.3.6 서버는 응답을 보내는 동안 상대가 60초 동안 데이터를 전혀 받지 않으면 그 스트림만 재설정합니다. 종전에는 상대가 연결만 유지하면 응답 본문과 스트림이 계속 남았습니다. 느리더라도 계속 받는 클라이언트는 응답을 끝까지 받습니다.
+## v0.4.0 - 2026-12-30
+
+봇 세 곳과 Iris에 따로 있던 로깅, HTTP/3 클라이언트, 비밀 파일 검사, Gemini 응답 해석을 합쳤습니다. `iris-shared-h3`와 `iris-shared-logging`은 공개 API가 바뀌므로 코드를 함께 고쳐야 합니다.
+
+### 새 크레이트
+
+- `iris-shared-gemini` 0.1.0은 Gemini API 응답을 해석합니다. HTTP 클라이언트와 재시도, 인증 정보 읽기는 들어 있지 않습니다.
+  - `sse::Decoder`는 본문 조각을 받아 이벤트로 나눕니다. 이벤트 하나와 스트림 전체의 크기를 `Limits`로 제한하며, `finish()`를 부르기 전에는 끝이 잘린 이벤트를 내보내지 않습니다.
+  - `generate::Chunk`는 `null`인 필드를 빈 값으로 읽고, 응답에 담긴 `error`는 `DecodeError::Api`로 돌려줍니다.
+  - `decisions::BadRequest`는 400 본문에서 안전 차단 코드와 사유를 읽습니다. `endpoint`는 `us`와 `eu`를 포함한 Vertex 주소를 만듭니다.
+
+### 호환되지 않는 변경
+
+- `iris-shared-h3` 0.4.0의 `ServerOptions`, `ClientOptions`, `QuicSettings`는 `#[non_exhaustive]`입니다. `ServerOptions::new`와 `ClientOptions::new`로 만든 뒤 필요한 필드만 바꾸세요.
+- `iris-shared-h3` 0.4.0 서버는 최대 연결 수를 반드시 지정해야 합니다. 한 주소가 쓸 수 있는 연결은 기본으로 전체의 4분의 1이며 `max_connections_per_peer`로 바꿉니다. IPv6는 같은 네트워크를 한 주소로 셉니다.
+- `iris-shared-h3` 0.4.0은 서버와 인증서 해석을 `server`, `x509` 기능으로 나눴습니다. 둘 다 기본으로 켜집니다. `TrustAnchors::PinnedLeaves`는 `x509`가 있어야 합니다.
+- `iris-shared-logging` 0.3.0은 파일 출력과 시간대 조회를 기본 기능 `file`로 나눴습니다. 파일에 기록하지 않는 프로그램은 `default-features = false`로 내장 시간대 데이터까지 뺄 수 있습니다.
+
+### 추가와 개선
+
+- `iris-shared-h3` 0.4.0의 `Connection::open`은 요청 헤더를 보낸 시점과 본문을 보내는 단계를 나눕니다. 보내지 않은 것이 확실한 요청만 다시 보낼 때 씁니다. `client_config`는 `ClientSettings`로 세션 티켓 수를 받고, `Error::is_stream_scoped`는 연결을 계속 써도 되는 오류인지 알려 줍니다.
+- `iris-shared-h3` 0.4.0은 요청 본문을 보내다 취소하면 스트림을 `H3_REQUEST_CANCELLED`로 재설정합니다. 종전에는 서버가 잘린 본문을 정상으로 끝난 요청으로 받을 수 있었습니다.
+- `iris-shared-h3` 0.4.0 서버는 응답을 보내는 동안 상대가 60초 동안 데이터를 전혀 받지 않으면 그 스트림만 재설정합니다. 종전에는 상대가 연결만 유지하면 응답 본문과 스트림이 계속 남았습니다. 느리더라도 계속 받는 클라이언트는 응답을 끝까지 받습니다.
+- `iris-shared-logging` 0.3.0에 `Console`을 추가했습니다. 표준 출력이나 표준 오류에 UTC 시각의 JSON을 쓰고, systemd 저널에서 읽을 수 있게 우선순위를 붙입니다. `rust_log_filter`는 `RUST_LOG` 형식의 대상별 수준을 해석합니다. 비밀 가림은 `regex` 없이 처리하며 가리는 대상은 같습니다.
+- `iris-shared-envutil` 0.2.4에 `FileAccess::TrustedOwner`를 추가했습니다. 소유자가 root이거나 실행 사용자이고 권한이 `0644` 이내인 파일만 읽으며, 경로 어디에든 심볼릭 링크가 있으면 거부합니다. Linux 5.6 이상이 필요합니다.
 - `iris-shared-workercontract` 0.2.4는 `Registry` 없이도 진단을 만들 수 있습니다.
   - `LoadedProfile::from_bytes`는 이미 읽은 바이트를 파일과 같은 규칙으로 검사합니다.
   - `DiagnosticsEnvelope::new`, `ExecutorDiagnostics::new`, `QueueDiagnostics::new`는 `complete`와 `stale`을 계약대로 계산합니다.
   - `DiagnosticsEnvelope::write_prometheus`는 만들어 둔 진단을 `Registry`와 같은 지표로 출력합니다.
+- `iris-shared-logging`과 `iris-shared-workercontract`는 숫자를 `itoa` 대신 표준 라이브러리로 출력합니다. 출력 형식은 같습니다.
+- `iris-shared-healthprobe` 0.3.7은 `iris-shared-h3` 0.4.0을 사용합니다. 동작은 같습니다.
+- `make rust`는 패키지마다 기본 기능을 끈 조합도 Clippy로 검사합니다.
 
 ## v0.3.13 - 2026-12-29
 
@@ -31,7 +57,3 @@
 - `iris-shared-logging`은 로거가 만드는 시각 형식(`YYYY-MM-DDTHH-MM-SS.mmm`)과 정확히 일치하는 파일만 백업으로 인식합니다. 시를 한 자리로 쓰거나 밀리초 앞에 쉼표를 넣은 이름처럼 형식이 다른 파일은 더 이상 압축하거나 개수·기간 제한에 따라 지우지 않습니다. 로거가 만드는 백업 이름과 정리 기준은 그대로입니다.
 - `make rust`에서 Clippy가 컴파일 오류를 직접 출력합니다. 검사 대상 패키지를 고를 때 `jq`가 필요합니다.
 - 내부 정리로 `iris-shared-h3` 클라이언트의 중복 종료 플래그와 엔드포인트 세대 번호, `iris-shared-logging` 파일 기록기의 불필요한 잠금, `iris-shared-workercontract` 지표의 중복 확인을 없앴습니다. `iris-shared-logging`에서 쓰지 않는 개발 의존성도 뺐습니다. 공개 API와 지표 이름은 그대로입니다.
-
-## v0.3.11 - 2026-12-23
-
-- `iris-shared-healthprobe` 0.3.5의 컨테이너 점검 리스너가 연결 수락에 실패해도 끝나지 않고 1초 뒤 다시 받습니다. 종전에는 열린 파일 한도에 한 번만 걸려도 리스너가 끝나, 서비스가 정상이어도 이후 점검이 모두 실패했습니다. 실패가 이어지는 동안의 점검은 전처럼 실패합니다. 표준 오류 메시지는 `container healthcheck listener stopped`에서 `container healthcheck accept failed`로 바뀝니다. 사용하는 서비스에는 핀을 0.3.5로 올린 뒤 적용됩니다.

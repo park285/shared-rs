@@ -1,9 +1,10 @@
+#[cfg(all(test, shuttle))]
+use shuttle as runtime;
 #[cfg(not(all(test, shuttle)))]
-pub use std::sync::{Mutex, MutexGuard, PoisonError, atomic, mpsc};
-#[cfg(not(all(test, shuttle)))]
-pub use std::thread;
+use std as runtime;
 
-#[cfg(all(test, shuttle))]
-pub use shuttle::sync::{Mutex, MutexGuard, PoisonError, atomic, mpsc};
-#[cfg(all(test, shuttle))]
-pub use shuttle::thread;
+pub use runtime::sync::{Mutex, MutexGuard, PoisonError};
+#[cfg(feature = "file")]
+pub use runtime::sync::{atomic, mpsc};
+#[cfg(feature = "file")]
+pub use runtime::thread;

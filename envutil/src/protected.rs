@@ -3,7 +3,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use rustix::fs::{Mode, OFlags};
+use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
 use rustix::io::Errno;
 use zeroize::Zeroizing;
 
@@ -18,6 +18,7 @@ pub enum FileAccess {
     Unrestricted,
     GroupReadable,
     OwnerOnly,
+    TrustedOwner,
 }
 
 impl FileAccess {
@@ -27,14 +28,18 @@ impl FileAccess {
             Self::Unrestricted => true,
             Self::GroupReadable => mode & 0o7137 == 0 && mode & 0o400 != 0,
             Self::OwnerOnly => matches!(mode, 0o400 | 0o600),
+            Self::TrustedOwner => mode & !0o644 == 0,
         };
         if !allowed {
             return Err(SecretProblem::Permissions { mode });
         }
-        if self == Self::OwnerOnly && metadata.uid() != rustix::process::geteuid().as_raw() {
-            return Err(SecretProblem::Owner);
+        let uid = metadata.uid();
+        let own = uid == rustix::process::geteuid().as_raw();
+        match self {
+            Self::OwnerOnly if !own => Err(SecretProblem::Owner),
+            Self::TrustedOwner if !own && uid != 0 => Err(SecretProblem::UntrustedOwner { uid }),
+            _ => Ok(()),
         }
-        Ok(())
     }
 }
 
@@ -68,8 +73,16 @@ fn open(path: &Path, access: FileAccess) -> Result<File, ReadError> {
     if access != FileAccess::Unrestricted {
         flags |= OFlags::NOFOLLOW;
     }
-    match rustix::fs::open(path, flags, Mode::empty()) {
+    let opened = if access == FileAccess::TrustedOwner {
+        openat2(CWD, path, flags, Mode::empty(), ResolveFlags::NO_SYMLINKS)
+    } else {
+        rustix::fs::open(path, flags, Mode::empty())
+    };
+    match opened {
         Ok(fd) => Ok(File::from(fd)),
+        Err(Errno::LOOP) if access == FileAccess::TrustedOwner => {
+            Err(SecretProblem::SymlinkInPath.into())
+        }
         Err(Errno::LOOP) if flags.contains(OFlags::NOFOLLOW) => Err(SecretProblem::Symlink.into()),
         Err(errno) => Err(failed("open secret file")(errno.into())),
     }

@@ -528,7 +528,7 @@ dependencies = [
 
 [[package]]
 name = "iris-shared-envutil"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "rustix",
  "tempfile",
@@ -537,8 +537,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "iris-shared-gemini"
+version = "0.1.0"
+dependencies = [
+ "http",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "iris-shared-h3"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "bytes",
  "h3",
@@ -561,7 +571,7 @@ dependencies = [
 
 [[package]]
 name = "iris-shared-healthprobe"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "bytes",
  "http",
@@ -610,7 +620,7 @@ dependencies = [
 
 [[package]]
 name = "iris-shared-logging"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "flate2",
