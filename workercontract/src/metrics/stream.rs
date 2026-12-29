@@ -2,11 +2,10 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::LazyLock;
 
-use super::samples::{self, Label};
+use super::samples::{self, Label, ProfileObservation, WorkerObservation};
 use super::{
     DESCRIPTORS, Descriptor, MetricValue, WORKER_FAMILIES, escape_help, write_escaped, write_value,
 };
-use crate::{Registry, SampleTime};
 
 static HEADERS: LazyLock<[String; DESCRIPTORS.len()]> = LazyLock::new(|| {
     DESCRIPTORS.map(|Descriptor(name, help, kind)| {
@@ -18,25 +17,27 @@ static HEADERS: LazyLock<[String; DESCRIPTORS.len()]> = LazyLock::new(|| {
     })
 });
 
-pub(super) fn write(registry: &Registry, out: &mut impl fmt::Write, at: SampleTime) -> fmt::Result {
+pub(super) fn write<'a>(
+    profile: &ProfileObservation<'_>,
+    observations: impl Iterator<Item = WorkerObservation<'a>>,
+    out: &mut impl fmt::Write,
+) -> fmt::Result {
     let headers = &*HEADERS;
-    samples::profile_samples(registry, |family, labels, value| {
+    profile.samples(|family, labels, value| {
         out.write_str(&headers[family as usize])?;
         out.write_str(DESCRIPTORS[family as usize].0)?;
         out.write_char('{')?;
         write_labels(out, labels)?;
         finish_sample(out, value)
     })?;
-    let profile = registry.loaded().profile();
-    let process = samples::process_labels(profile);
-    let mut capacity = label_bytes(&process);
-    let mut workers = Vec::with_capacity(profile.workers.len());
-    for worker in samples::observe(registry, at) {
+    let mut capacity = label_bytes(&profile.process);
+    let mut workers = Vec::with_capacity(observations.size_hint().0);
+    for worker in observations {
         capacity += label_bytes(&worker.queue_labels()) + label_bytes(&[worker.id_label()]);
         workers.push((worker, WorkerLabels::default()));
     }
     let mut text = String::with_capacity(capacity);
-    let process = append_labels(&mut text, &process, true)?;
+    let process = append_labels(&mut text, &profile.process, true)?;
     for (worker, labels) in &mut workers {
         labels.queue = append_labels(&mut text, &worker.queue_labels(), true)?;
         labels.id = append_labels(&mut text, &[worker.id_label()], false)?;

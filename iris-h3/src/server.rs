@@ -30,6 +30,7 @@ use crate::error::{Error, Kind};
 
 const ALPN_H3: &[u8] = b"h3";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const WRITE_STALL_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_FIELD_SECTION_SIZE: u64 = 64 << 10;
 
 #[derive(Debug)]
@@ -60,6 +61,7 @@ pub struct Server {
     header_read_timeout: Duration,
     body_read_timeout: Option<Duration>,
     max_connections: Option<NonZeroUsize>,
+    write_stall_timeout: Duration,
 }
 
 impl std::fmt::Debug for Server {
@@ -145,6 +147,7 @@ impl Server {
             header_read_timeout: options.header_read_timeout,
             body_read_timeout: options.body_read_timeout,
             max_connections: options.max_connections,
+            write_stall_timeout: WRITE_STALL_TIMEOUT,
         })
     }
 
@@ -176,6 +179,7 @@ impl Server {
             header_read_timeout: self.header_read_timeout,
             body_read_timeout: self.body_read_timeout,
             max_connections: self.max_connections,
+            write_stall_timeout: self.write_stall_timeout,
             pending: Arc::clone(&pending),
         };
         let mut connections = JoinSet::new();
@@ -239,6 +243,7 @@ struct Serving<F> {
     header_read_timeout: Duration,
     body_read_timeout: Option<Duration>,
     max_connections: Option<NonZeroUsize>,
+    write_stall_timeout: Duration,
     pending: Arc<Pending>,
 }
 
@@ -249,6 +254,7 @@ impl<F> Clone for Serving<F> {
             header_read_timeout: self.header_read_timeout,
             body_read_timeout: self.body_read_timeout,
             max_connections: self.max_connections,
+            write_stall_timeout: self.write_stall_timeout,
             pending: Arc::clone(&self.pending),
         }
     }
@@ -261,6 +267,7 @@ type ResponseSender = h3::server::RequestStream<quic::Sending, Bytes>;
 async fn handshake(
     incoming: quinn::Incoming,
     deliveries: Deliveries,
+    write_stall_timeout: Duration,
 ) -> Result<(H3Connection, quinn::Connection), Error> {
     let setup = async {
         let quic = incoming
@@ -270,7 +277,7 @@ async fn handshake(
         let mut builder = h3::server::builder();
         builder.max_field_section_size(MAX_FIELD_SECTION_SIZE);
         builder
-            .build(quic::Connection::new(quic, deliveries))
+            .build(quic::Connection::new(quic, deliveries, write_stall_timeout))
             .await
             .map(|connection| (connection, peer))
             .map_err(|error| Error::caused(Kind::Protocol, "h3 connection setup", error))
@@ -284,11 +291,12 @@ async fn accept(
     incoming: quinn::Incoming,
     closed: &mut watch::Receiver<()>,
     deliveries: Deliveries,
+    write_stall_timeout: Duration,
 ) -> Option<(H3Connection, quinn::Connection)> {
     let remote = incoming.remote_address();
     tokio::select! {
         _ = closed.changed() => None,
-        connection = handshake(incoming, deliveries) => match connection {
+        connection = handshake(incoming, deliveries, write_stall_timeout) => match connection {
             Ok(connection) => Some(connection),
             Err(error) => {
                 tracing::debug!(%remote, error = %error, "h3 handshake failed");
@@ -375,8 +383,13 @@ where
 
     async fn connection(self, incoming: quinn::Incoming, mut closed: watch::Receiver<()>) {
         let deliveries = Deliveries::new(Arc::clone(&self.pending));
-        let Some((connection, peer)) = accept(incoming, &mut closed, deliveries.clone()).await
-        else {
+        let accepted = accept(
+            incoming,
+            &mut closed,
+            deliveries.clone(),
+            self.write_stall_timeout,
+        );
+        let Some((connection, peer)) = accepted.await else {
             return;
         };
         let mut session = Session {

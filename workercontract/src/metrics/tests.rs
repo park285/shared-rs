@@ -451,6 +451,33 @@ fn streaming_write_prometheus_matches_family_output_byte_for_byte() {
     assert_eq!(streamed, String::from_utf8(expected).unwrap());
 }
 
+#[test]
+fn a_recorded_envelope_writes_the_same_text_as_its_registry() {
+    let registry = fixture_registry();
+    let observed = sample_at(OBSERVED);
+    let mut expected = String::new();
+    registry.write_prometheus(&mut expected, observed).unwrap();
+    let envelope = registry.diagnostics(observed);
+    let mut recorded = String::new();
+    envelope
+        .write_prometheus(registry.loaded().profile(), &mut recorded)
+        .unwrap();
+    assert_eq!(recorded, expected);
+}
+
+#[test]
+fn an_envelope_is_not_written_against_another_worker_set() {
+    let envelope = fixture_registry().diagnostics(sample_at(OBSERVED));
+    let other = load_workers(&[("solo", worker(true, "{}"))]).unwrap();
+    let mut text = String::new();
+    assert!(
+        envelope
+            .write_prometheus(other.profile(), &mut text)
+            .is_err()
+    );
+    assert_eq!(text, "");
+}
+
 fn observed_registry(reads: &Arc<AtomicUsize>) -> Registry {
     let loaded = load_workers(&[("solo", worker(true, "{}"))]).unwrap();
     let checker = Arc::new(ProfileFileChecker::new(&loaded, at(OBSERVED)));

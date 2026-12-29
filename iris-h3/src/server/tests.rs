@@ -3,6 +3,7 @@ mod admission;
 mod drain_relay;
 mod remote;
 mod response_head;
+mod stalled;
 mod streaming;
 
 use std::future::poll_fn;
@@ -83,6 +84,20 @@ where
     let mut configured = options(directory.path());
     adjust(&mut configured);
     let server = Server::bind(&configured).expect("bind");
+    run(directory, server, handler, drain_timeout)
+}
+
+fn run<F, R, B>(
+    directory: tempfile::TempDir,
+    server: Server,
+    handler: F,
+    drain_timeout: Duration,
+) -> Running
+where
+    F: Fn(http::Request<RequestBody>) -> R + Send + Sync + 'static,
+    R: Future<Output = http::Response<B>> + Send + 'static,
+    B: Body<Data = Bytes> + Send + Unpin + 'static,
+{
     let address = server.local_addr().expect("address");
     let (stop, stopped) = oneshot::channel();
     let serving = tokio::spawn(server.serve(handler, async move {

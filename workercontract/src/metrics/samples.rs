@@ -1,7 +1,7 @@
 use std::fmt::NumBuffer;
 
 use super::{Family, MetricValue};
-use crate::diagnostics::WorkerDiagnostics;
+use crate::diagnostics::{DiagnosticsEnvelope, WorkerDiagnostics};
 use crate::profile::{Profile, WorkerProfile};
 use crate::registry::{RUNTIME, Registry, worker_diagnostics};
 use crate::sampler::QueueSnapshotStatus;
@@ -29,44 +29,92 @@ pub(super) fn observe(
         })
 }
 
-pub(super) fn process_labels(profile: &Profile) -> [Label<'_>; 3] {
+pub(super) fn recorded<'a>(
+    envelope: &'a DiagnosticsEnvelope,
+    profile: &'a Profile,
+) -> impl Iterator<Item = WorkerObservation<'a>> {
+    envelope
+        .workers
+        .iter()
+        .zip(profile.workers.values())
+        .map(|((id, diagnostics), worker)| WorkerObservation {
+            id,
+            worker,
+            diagnostics: *diagnostics,
+        })
+}
+
+pub(super) struct ProfileObservation<'a> {
+    pub(super) process: [Label<'a>; 3],
+    id: &'a str,
+    hash: &'a str,
+    file_match: bool,
+    file_checked_at_epoch_ms: i64,
+}
+
+const fn process_labels<'a>(role: &'a str, service: &'a str) -> [Label<'a>; 3] {
     [
         ("runtime", RUNTIME),
-        ("stack_role", &profile.role),
-        ("stack_service", &profile.service),
+        ("stack_role", role),
+        ("stack_service", service),
     ]
 }
 
-pub(super) fn profile_samples<E>(
-    registry: &Registry,
-    mut emit: impl FnMut(Family, &[Label<'_>], MetricValue) -> Result<(), E>,
-) -> Result<(), E> {
-    let profile = registry.loaded().profile();
-    let file = registry.file_status();
-    let process = process_labels(profile);
-    let [runtime, role, service] = process;
-    let mut buf = NumBuffer::new();
-    let identity = [
-        ("contract_version", CONTRACT_VERSION.format_into(&mut buf)),
-        ("profile_hash", registry.loaded().hash()),
-        ("profile_id", &profile.profile_id),
-        runtime,
-        role,
-        service,
-    ];
-    emit(Family::ProfileInfo, &identity, MetricValue::Count(1))?;
-    emit(
-        Family::ProfileFileMatch,
-        &process,
-        MetricValue::Flag(file.matches),
-    )?;
-    emit(
-        Family::ProfileFileLastCheck,
-        &process,
-        MetricValue::Timestamp {
-            millis: file.checked_at_epoch_ms,
-        },
-    )
+impl<'a> From<&'a Registry> for ProfileObservation<'a> {
+    fn from(registry: &'a Registry) -> Self {
+        let profile = registry.loaded().profile();
+        let file = registry.file_status();
+        Self {
+            process: process_labels(&profile.role, &profile.service),
+            id: &profile.profile_id,
+            hash: registry.loaded().hash(),
+            file_match: file.matches,
+            file_checked_at_epoch_ms: file.checked_at_epoch_ms,
+        }
+    }
+}
+
+impl<'a> From<&'a DiagnosticsEnvelope> for ProfileObservation<'a> {
+    fn from(envelope: &'a DiagnosticsEnvelope) -> Self {
+        Self {
+            process: process_labels(&envelope.role, &envelope.service),
+            id: &envelope.profile.id,
+            hash: &envelope.profile.hash,
+            file_match: envelope.profile.file_match,
+            file_checked_at_epoch_ms: envelope.profile.file_checked_at_epoch_ms,
+        }
+    }
+}
+
+impl ProfileObservation<'_> {
+    pub(super) fn samples<E>(
+        &self,
+        mut emit: impl FnMut(Family, &[Label<'_>], MetricValue) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let [runtime, role, service] = self.process;
+        let mut buf = NumBuffer::new();
+        let identity = [
+            ("contract_version", CONTRACT_VERSION.format_into(&mut buf)),
+            ("profile_hash", self.hash),
+            ("profile_id", self.id),
+            runtime,
+            role,
+            service,
+        ];
+        emit(Family::ProfileInfo, &identity, MetricValue::Count(1))?;
+        emit(
+            Family::ProfileFileMatch,
+            &self.process,
+            MetricValue::Flag(self.file_match),
+        )?;
+        emit(
+            Family::ProfileFileLastCheck,
+            &self.process,
+            MetricValue::Timestamp {
+                millis: self.file_checked_at_epoch_ms,
+            },
+        )
+    }
 }
 
 impl WorkerObservation<'_> {

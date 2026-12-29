@@ -244,6 +244,22 @@ pub struct LoadedProfile {
 }
 
 impl LoadedProfile {
+    pub fn from_bytes(
+        raw: &[u8],
+        path: impl Into<PathBuf>,
+        identity: Identity<'_>,
+    ) -> Result<Self, Error> {
+        if raw.is_empty() || raw.len() > MAX_PROFILE_BYTES || raw.starts_with(BOM) {
+            return Err(Error::ProfileContent);
+        }
+        Ok(Self {
+            profile: decode::profile(raw, identity).map_err(Error::Profile)?,
+            hash: sha256_hex(raw),
+            path: path.into(),
+            source: None,
+        })
+    }
+
     pub const fn profile(&self) -> &Profile {
         &self.profile
     }
@@ -289,16 +305,7 @@ pub fn load_profile_file(
 ) -> Result<LoadedProfile, Error> {
     let path = path.as_ref();
     let raw = file::read(path).map_err(Error::ProfileFile)?;
-    if raw.is_empty() || raw.len() > MAX_PROFILE_BYTES || raw.starts_with(BOM) {
-        return Err(Error::ProfileContent);
-    }
-    let profile = decode::profile(&raw, identity).map_err(Error::Profile)?;
-    Ok(LoadedProfile {
-        profile,
-        hash: sha256_hex(&raw),
-        path: path.to_owned(),
-        source: None,
-    })
+    LoadedProfile::from_bytes(&raw, path, identity)
 }
 
 pub fn read_file(path: &Path) -> Result<Vec<u8>, ProfileFileErrorCode> {

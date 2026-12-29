@@ -11,9 +11,9 @@ use super::{PROFILE_FILE_ENV, PROFILE_SOURCE_FILE_ENV, load_profile_file, load_p
 use crate::tests::{
     CHATBOT, VALID_HASH, load_workers, valid_profile_path, valid_profile_text, worker, write_file,
 };
-use crate::{MAX_PROFILE_BYTES, PositiveDuration, QueueMaxAge};
+use crate::{LoadedProfile, MAX_PROFILE_BYTES, PositiveDuration, QueueMaxAge};
 
-fn load_text(text: &str) -> Result<crate::LoadedProfile, crate::Error> {
+fn load_text(text: &str) -> Result<LoadedProfile, crate::Error> {
     let dir = TempDir::new().unwrap();
     load_profile_file(write_file(&dir, "profile.json", text), CHATBOT)
 }
@@ -45,6 +45,24 @@ fn size_limit_counts_exact_bytes() {
     assert!(load_text(&format!("{padded} ")).is_err());
     assert!(load_text("").is_err());
     assert!(load_text(&format!("\u{feff}{valid}")).is_err());
+}
+
+#[test]
+fn bytes_load_like_the_file_that_holds_them() {
+    let text = valid_profile_text();
+    let path = valid_profile_path();
+    let from_file = load_profile_file(&path, CHATBOT).unwrap();
+    let from_bytes = LoadedProfile::from_bytes(text.as_bytes(), &path, CHATBOT).unwrap();
+    assert_eq!(from_bytes.hash(), VALID_HASH);
+    assert_eq!(from_bytes.profile(), from_file.profile());
+    assert_eq!(from_bytes.path, path);
+    for rejected in [
+        String::new(),
+        format!("\u{feff}{text}"),
+        format!("{text}{{}}"),
+    ] {
+        assert!(LoadedProfile::from_bytes(rejected.as_bytes(), &path, CHATBOT).is_err());
+    }
 }
 
 #[test]
