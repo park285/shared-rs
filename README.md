@@ -62,7 +62,7 @@ bash scripts/ci/verify-tools.sh formal --require tla/SqliteWriterGate --require 
 | `sqlitedb` | `Db<Owner>`가 마이그레이션을 맡고 `Db<Attached>`는 이미 준비된 DB에 연결합니다. 유휴 읽기 연결은 풀에서 분리한 뒤 잠금을 풀고 닫습니다. 사용 중인 연결과 쓰기 권한은 독립적으로 관리합니다. `open_immutable`은 닫힌 DB만 읽기 전용으로 엽니다. |
 | `templates` | `Contract`가 키별 변수, 샘플과 길이 제한을 검사합니다. `Catalog`는 언어와 서식이 같은 문구에서 방별 우선순위를 적용합니다. |
 | `templates_sqlite` | `SqliteStore`가 묶음과 게시 순번을 함께 커밋합니다. 새 판본을 적용한 뒤에도 진행 중인 요청은 기존 스냅샷을 유지합니다. `OfflineStore`는 저장소를 연 프로세스가 없을 때 파일을 바꾸지 않고 게시본을 읽습니다. |
-| `workercontract` | `Registry::metrics`와 `Registry::write_prometheus`는 한 번 수집할 때 작업자별 상태를 한 번씩 읽어 같은 20종의 지표를 구성합니다. `DiagnosticsEnvelope::write_prometheus`는 이미 만든 진단에서 같은 지표를 출력하며, 진단과 프로필의 작업자 목록이 다르면 `fmt::Error`를 반환합니다. 스트리밍 경로는 작업자별 관측값과 인코딩한 라벨을 보관합니다. `QueueSampler::sample`은 해당 조회 결과를, `latest()`는 완료한 조회 중 `SampleTime::mono`가 가장 늦은 시도의 상태를 반환합니다. 시각이 같으면 마지막에 완료한 조회를 따릅니다. 늦게 도착한 과거 성공은 최신 실패를 덮지 않으며 마지막 성공 시각만 갱신할 수 있습니다. |
+| `workercontract` | `Registry::metrics`와 `Registry::write_prometheus`는 한 번 수집할 때 작업자별 상태를 한 번씩 읽어 같은 20종의 지표를 구성합니다. `DiagnosticsEnvelope::write_prometheus`는 이미 만든 진단에서 같은 지표를 출력하며, 진단과 프로필의 작업자 목록이 다르면 `fmt::Error`를 반환합니다. 스트리밍 경로는 작업자별 관측값과 인코딩한 라벨을 보관합니다. `QueueSampler::sample`은 해당 조회 결과를, `latest()`는 완료한 조회 중 `SampleTime::mono`가 가장 늦은 시도의 상태를 반환합니다. 시각이 같으면 마지막에 완료한 조회를 따릅니다. 늦게 도착한 과거 성공은 최신 실패를 덮지 않으며 마지막 성공 시각만 갱신할 수 있습니다. 프로필만 검사하면 기본 기능 `http`와 `tokio`를 끌 수 있습니다. |
 
 ### 메시지 템플릿과 SQLite 게시 이력
 

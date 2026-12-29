@@ -41,9 +41,11 @@ pub use registry::{
     ExecutorSource, QueueBackend, QueueScope, QueueSource, QueueTarget, RUNTIME, Registration,
     Registry, RegistryBuilder, Totals, TotalsSource,
 };
+#[cfg(feature = "tokio")]
+pub use sampler::QueueSampler;
 pub use sampler::{
-    QUEUE_SAMPLE_INTERVAL, QUEUE_SAMPLE_TIMEOUT, QueueSampler, QueueSnapshot,
-    QueueSnapshotErrorCode, QueueSnapshotStatus, QueueValues,
+    QUEUE_SAMPLE_INTERVAL, QUEUE_SAMPLE_TIMEOUT, QueueSnapshot, QueueSnapshotErrorCode,
+    QueueSnapshotStatus, QueueValues,
 };
 pub use settings::Settings;
 pub use shape::{WorkerShape, shape_problems};

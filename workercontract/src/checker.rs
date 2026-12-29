@@ -3,13 +3,17 @@ mod tests;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, SystemTime};
+#[cfg(feature = "tokio")]
+use std::time::Duration;
+use std::time::SystemTime;
 
+#[cfg(feature = "tokio")]
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 
 use crate::profile::{LoadedProfile, ProfileFileErrorCode};
 use crate::{profile, sha256_hex, unix_milli};
 
+#[cfg(feature = "tokio")]
 pub const PROFILE_FILE_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 
 fn observe(path: &Path, loaded_hash: &str) -> Option<ProfileFileErrorCode> {
@@ -73,6 +77,7 @@ impl ProfileFileChecker {
         *self.status.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    #[cfg(feature = "tokio")]
     pub async fn run(&self) {
         let mut ticks = interval_at(
             Instant::now() + PROFILE_FILE_CHECK_INTERVAL,
