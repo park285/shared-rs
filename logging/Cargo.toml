@@ -18,7 +18,6 @@ path = "src/lib.rs"
 [dependencies]
 bytes.workspace = true
 flate2.workspace = true
-itoa.workspace = true
 jiff.workspace = true
 regex.workspace = true
 rustix.workspace = true

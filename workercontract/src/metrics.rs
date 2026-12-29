@@ -5,7 +5,7 @@ mod tests;
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::fmt;
+use std::fmt::{self, NumBuffer};
 use std::io::{self, Write};
 
 use self::samples::Label;
@@ -37,8 +37,8 @@ pub enum MetricValue {
 }
 
 fn write_seconds(out: &mut impl fmt::Write, millis: u64) -> fmt::Result {
-    let mut buf = itoa::Buffer::new();
-    out.write_str(buf.format(millis / 1000))?;
+    let mut buf = NumBuffer::new();
+    out.write_str((millis / 1000).format_into(&mut buf))?;
     let fraction = millis % 1000;
     if fraction == 0 {
         return Ok(());
@@ -55,7 +55,7 @@ fn write_seconds(out: &mut impl fmt::Write, millis: u64) -> fmt::Result {
     if digits >= 2 && trimmed < 10 {
         out.write_char('0')?;
     }
-    out.write_str(buf.format(trimmed))
+    out.write_str(trimmed.format_into(&mut buf))
 }
 
 fn write_timestamp(out: &mut impl fmt::Write, millis: i64) -> fmt::Result {
@@ -66,10 +66,9 @@ fn write_timestamp(out: &mut impl fmt::Write, millis: i64) -> fmt::Result {
 }
 
 pub fn write_value(out: &mut impl fmt::Write, value: MetricValue) -> fmt::Result {
-    let mut buf = itoa::Buffer::new();
     match value {
         MetricValue::Flag(flag) => out.write_str(if flag { "1" } else { "0" }),
-        MetricValue::Count(count) => out.write_str(buf.format(count)),
+        MetricValue::Count(count) => out.write_str(count.format_into(&mut NumBuffer::new())),
         MetricValue::Seconds { millis } => write_seconds(out, millis),
         MetricValue::Timestamp { millis } => write_timestamp(out, millis),
     }
