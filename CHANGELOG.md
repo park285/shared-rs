@@ -3,9 +3,13 @@
 ## 미출시
 
 - `iris-shared-logging`과 `iris-shared-workercontract`는 숫자를 `itoa` 대신 표준 라이브러리로 출력합니다. 출력 형식은 같습니다.
+
+## v0.3.13 - 2026-12-29
+
 - `iris-shared-envutil` 0.2.3에 `read_protected`와 `duration`을 추가했습니다. `read_protected`는 비밀 파일을 크기 한도 안에서 읽고 버퍼를 해제할 때 지웁니다. 허용할 권한은 `FileAccess`의 `Unrestricted`, `GroupReadable`, `OwnerOnly` 중에서 고릅니다. `duration::parse`와 `duration::format`은 `1m30s` 형식의 기간을 다룹니다. `Env::secret`의 허용 조건과 오류는 그대로입니다.
 - `iris-shared-sqlitedb` 0.3.4에 `open_immutable`과 `verify_migrations`를 추가했습니다. `open_immutable`은 닫힌 DB를 파일을 만들지 않고 읽기 전용으로 엽니다. 다른 프로세스가 쓰는 중이거나 WAL이 남은 DB에는 쓰면 안 됩니다. `verify_migrations`는 적용된 마이그레이션이 목록과 같은지 확인하고 적용된 개수를 돌려줍니다.
 - `iris-shared-templates-sqlite` 0.1.2에 `OfflineStore`와 `load_publication`을 추가했습니다. `OfflineStore`는 저장소를 연 프로세스가 없을 때만 게시본을 읽습니다. 파일 권한이 안전하지 않거나, 복구할 WAL이 남았거나, 마이그레이션이 다르면 거부합니다.
+- `iris-shared-templates-sqlite` 0.1.2는 `SqliteStore`를 닫거나 해제하면 30초 주기의 감시 작업도 바로 끝냅니다. 종전에는 이 작업이 최대 30초 동안 남아 있었습니다.
 
 ## v0.3.12 - 2026-12-26
 
@@ -26,8 +30,3 @@
 ## v0.3.11 - 2026-12-23
 
 - `iris-shared-healthprobe` 0.3.5의 컨테이너 점검 리스너가 연결 수락에 실패해도 끝나지 않고 1초 뒤 다시 받습니다. 종전에는 열린 파일 한도에 한 번만 걸려도 리스너가 끝나, 서비스가 정상이어도 이후 점검이 모두 실패했습니다. 실패가 이어지는 동안의 점검은 전처럼 실패합니다. 표준 오류 메시지는 `container healthcheck listener stopped`에서 `container healthcheck accept failed`로 바뀝니다. 사용하는 서비스에는 핀을 0.3.5로 올린 뒤 적용됩니다.
-
-## v0.3.10 - 2026-12-23
-
-- `iris-shared-kakaoformat` 0.2.2의 `escape_markdown()`은 줄 앞부분을 지난 뒤 이스케이프와 관계없는 바이트가 나오면 이스케이프 규칙과 뒤따르는 바이트를 확인하지 않고 넘어갑니다. 이스케이프 결과와 공개 API는 그대로입니다.
-- `iris-shared-kakaoformat`에서 쓰지 않는 개발 의존성을 뺐습니다.
