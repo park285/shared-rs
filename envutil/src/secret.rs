@@ -1,15 +1,11 @@
 use std::fmt;
-use std::fs::{File, Metadata};
-use std::io::Read;
 use std::mem;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use rustix::fs::{Mode, OFlags};
-use rustix::io::Errno;
 use zeroize::Zeroizing;
 
-use crate::error::{Error, SecretProblem};
+use crate::error::{Error, ReadError, SecretProblem};
+use crate::protected::{FileAccess, read_protected};
 
 const MAX_SECRET_BYTES: u64 = 64 * 1024;
 
@@ -56,37 +52,17 @@ pub fn read(file_key: &str, path: &Path) -> Result<SecretString, Error> {
         path: path.to_path_buf(),
         problem,
     };
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let file = match rustix::fs::open(path, flags, Mode::empty()) {
-        Ok(fd) => File::from(fd),
-        Err(errno) if errno == Errno::LOOP => return Err(fail(SecretProblem::Symlink)),
-        Err(errno) => {
-            return Err(Error::Io {
-                action: "open secret file",
-                path: path.to_path_buf(),
-                source: errno.into(),
-            });
-        }
-    };
-    let metadata = file.metadata().map_err(|source| Error::Io {
-        action: "inspect secret file",
-        path: path.to_path_buf(),
-        source,
-    })?;
-    check(&metadata).map_err(fail)?;
-    let mut bytes = Zeroizing::new(Vec::new());
-    file.take(MAX_SECRET_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|source| Error::Io {
-            action: "read secret file",
-            path: path.to_path_buf(),
-            source,
+    let mut bytes =
+        read_protected(path, MAX_SECRET_BYTES, FileAccess::GroupReadable).map_err(|error| {
+            match error {
+                ReadError::Io { action, source } => Error::Io {
+                    action,
+                    path: path.to_path_buf(),
+                    source,
+                },
+                ReadError::Refused(problem) => fail(problem),
+            }
         })?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_SECRET_BYTES {
-        return Err(fail(SecretProblem::TooLarge {
-            limit: MAX_SECRET_BYTES,
-        }));
-    }
     let raw = mem::take(&mut *bytes);
     let mut text = match String::from_utf8(raw) {
         Ok(text) => Zeroizing::new(text),
@@ -100,22 +76,6 @@ pub fn read(file_key: &str, path: &Path) -> Result<SecretString, Error> {
         return Err(fail(SecretProblem::Empty));
     }
     Ok(SecretString::from(text))
-}
-
-fn check(metadata: &Metadata) -> Result<(), SecretProblem> {
-    if !metadata.file_type().is_file() {
-        return Err(SecretProblem::NotRegular);
-    }
-    let mode = metadata.mode() & 0o7777;
-    if mode & 0o7137 != 0 || mode & 0o400 == 0 {
-        return Err(SecretProblem::Permissions { mode });
-    }
-    if metadata.len() > MAX_SECRET_BYTES {
-        return Err(SecretProblem::TooLarge {
-            limit: MAX_SECRET_BYTES,
-        });
-    }
-    Ok(())
 }
 
 fn trim_in_place(text: &mut String) {

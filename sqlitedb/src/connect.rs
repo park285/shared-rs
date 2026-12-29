@@ -1,9 +1,13 @@
+use std::fmt::Write as _;
+use std::path::Path;
+
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags};
 
 use crate::{DbPath, Error, Options};
 
 const WRITER_SETTINGS_SQL: &str = include_str!("../queries/writer_settings.sql");
+const IMMUTABLE_READER_PRAGMAS_SQL: &str = include_str!("../queries/immutable_reader_pragmas.sql");
 const STATEMENT_CACHE_CAPACITY: usize = 256;
 
 pub fn writer(path: &DbPath, options: &Options, create: bool) -> Result<Connection, Error> {
@@ -33,9 +37,32 @@ pub fn reader(path: &DbPath, options: &Options) -> Result<Connection, Error> {
     )
 }
 
-fn open(path: &DbPath, flags: OpenFlags, pragmas: &str) -> Result<Connection, Error> {
-    let connection = Connection::open_with_flags(path.as_path(), flags)
-        .map_err(Error::sqlite("open connection"))?;
+pub fn open_immutable(path: &Path) -> Result<Connection, Error> {
+    open(
+        immutable_uri(path),
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_URI,
+        IMMUTABLE_READER_PRAGMAS_SQL,
+    )
+}
+
+fn immutable_uri(path: &Path) -> String {
+    let mut uri = String::from("file:");
+    for &byte in path.as_os_str().as_encoded_bytes() {
+        if byte == b'/' {
+            uri.push('/');
+        } else {
+            let _ = write!(uri, "%{byte:02X}");
+        }
+    }
+    uri.push_str("?mode=ro&immutable=1");
+    uri
+}
+
+fn open(path: impl AsRef<Path>, flags: OpenFlags, pragmas: &str) -> Result<Connection, Error> {
+    let connection =
+        Connection::open_with_flags(path, flags).map_err(Error::sqlite("open connection"))?;
     connection.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
     for config in [
         DbConfig::SQLITE_DBCONFIG_DQS_DML,

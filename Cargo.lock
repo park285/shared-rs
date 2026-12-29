@@ -528,7 +528,7 @@ dependencies = [
 
 [[package]]
 name = "iris-shared-envutil"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "rustix",
  "tempfile",
@@ -615,7 +615,6 @@ dependencies = [
  "bytes",
  "flate2",
  "iris-shared-jsonv",
- "itoa",
  "jiff",
  "regex",
  "rustix",
@@ -630,7 +629,7 @@ dependencies = [
 
 [[package]]
 name = "iris-shared-sqlitedb"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "aws-lc-rs",
  "rusqlite",
@@ -653,7 +652,7 @@ dependencies = [
 
 [[package]]
 name = "iris-shared-templates-sqlite"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "aws-lc-rs",
  "iris-shared-sqlitedb",
@@ -675,7 +674,6 @@ dependencies = [
  "http",
  "iris-shared-envutil",
  "iris-shared-jsonv",
- "itoa",
  "rustix",
  "serde",
  "serde_json",

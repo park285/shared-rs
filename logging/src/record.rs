@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::error::Error;
-use std::fmt::{self, Write as _};
+use std::fmt::{self, NumBuffer, Write as _};
 
 use bytes::Bytes;
 use tracing::Level;
@@ -95,10 +95,10 @@ impl Scalar {
         match self {
             Self::Raw(bytes) => out.extend_from_slice(bytes),
             Self::Int(value) => {
-                out.extend_from_slice(itoa::Buffer::new().format(*value).as_bytes());
+                out.extend_from_slice(value.format_into(&mut NumBuffer::new()).as_bytes());
             }
             Self::Uint(value) => {
-                out.extend_from_slice(itoa::Buffer::new().format(*value).as_bytes());
+                out.extend_from_slice(value.format_into(&mut NumBuffer::new()).as_bytes());
             }
             Self::Float(value) => {
                 if value.is_finite() {

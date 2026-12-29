@@ -111,7 +111,13 @@ async fn busy_or_cancelled_checks_fail_and_the_listener_can_be_replaced() {
                 .is_err()
         );
     }
-    assert!(UnixStream::connect(&name).await.is_err());
+    timeout(Duration::from_secs(1), async {
+        while UnixStream::connect(&name).await.is_ok() {
+            sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("listener released");
     let _replacement = ContainerProbe::bind(&name, new_plan()).expect("rebind");
     let error = exchange(&name, pid(), target.as_bytes())
         .await

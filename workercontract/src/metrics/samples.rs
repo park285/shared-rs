@@ -1,3 +1,5 @@
+use std::fmt::NumBuffer;
+
 use super::{Family, MetricValue};
 use crate::diagnostics::WorkerDiagnostics;
 use crate::profile::{Profile, WorkerProfile};
@@ -43,9 +45,9 @@ pub(super) fn profile_samples<E>(
     let file = registry.file_status();
     let process = process_labels(profile);
     let [runtime, role, service] = process;
-    let mut buf = itoa::Buffer::new();
+    let mut buf = NumBuffer::new();
     let identity = [
-        ("contract_version", buf.format(CONTRACT_VERSION)),
+        ("contract_version", CONTRACT_VERSION.format_into(&mut buf)),
         ("profile_hash", registry.loaded().hash()),
         ("profile_id", &profile.profile_id),
         runtime,

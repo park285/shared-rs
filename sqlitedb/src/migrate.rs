@@ -84,6 +84,16 @@ fn order_problem(first: &Migration, second: &Migration) -> String {
     }
 }
 
+pub fn verify_migrations(
+    connection: &Connection,
+    migrations: &[Migration],
+) -> Result<usize, Error> {
+    validate(migrations)?;
+    let applied = read_ledger(connection)?;
+    check_ledger(&applied, migrations)?;
+    Ok(applied.len())
+}
+
 pub fn apply(connection: &mut Connection, migrations: &[Migration]) -> Result<(), Error> {
     connection
         .execute_batch(FOREIGN_KEYS_OFF_SQL)
@@ -117,8 +127,8 @@ fn apply_in_transaction(
         .map_err(Error::sqlite("commit migrations"))
 }
 
-fn read_ledger(transaction: &Transaction<'_>) -> Result<Vec<Applied>, Error> {
-    let mut statement = transaction
+fn read_ledger(connection: &Connection) -> Result<Vec<Applied>, Error> {
+    let mut statement = connection
         .prepare(SELECT_MIGRATIONS_SQL)
         .map_err(Error::sqlite("read migration ledger"))?;
     let rows = statement

@@ -2,6 +2,11 @@
 
 ## 미출시
 
+- `iris-shared-logging`과 `iris-shared-workercontract`는 숫자를 `itoa` 대신 표준 라이브러리로 출력합니다. 출력 형식은 같습니다.
+- `iris-shared-envutil` 0.2.3에 `read_protected`와 `duration`을 추가했습니다. `read_protected`는 비밀 파일을 크기 한도 안에서 읽고 버퍼를 해제할 때 지웁니다. 허용할 권한은 `FileAccess`의 `Unrestricted`, `GroupReadable`, `OwnerOnly` 중에서 고릅니다. `duration::parse`와 `duration::format`은 `1m30s` 형식의 기간을 다룹니다. `Env::secret`의 허용 조건과 오류는 그대로입니다.
+- `iris-shared-sqlitedb` 0.3.4에 `open_immutable`과 `verify_migrations`를 추가했습니다. `open_immutable`은 닫힌 DB를 파일을 만들지 않고 읽기 전용으로 엽니다. 다른 프로세스가 쓰는 중이거나 WAL이 남은 DB에는 쓰면 안 됩니다. `verify_migrations`는 적용된 마이그레이션이 목록과 같은지 확인하고 적용된 개수를 돌려줍니다.
+- `iris-shared-templates-sqlite` 0.1.2에 `OfflineStore`와 `load_publication`을 추가했습니다. `OfflineStore`는 저장소를 연 프로세스가 없을 때만 게시본을 읽습니다. 파일 권한이 안전하지 않거나, 복구할 WAL이 남았거나, 마이그레이션이 다르면 거부합니다.
+
 ## v0.3.12 - 2026-12-26
 
 - 12개 크레이트 모두 Rust 1.101.0 이상이 필요합니다. 공개 API와 저장 형식은 그대로입니다.
