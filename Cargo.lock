@@ -538,7 +538,7 @@ dependencies = [
 
 [[package]]
 name = "iris-shared-h3"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "bytes",
  "h3",
@@ -667,7 +667,7 @@ dependencies = [
 
 [[package]]
 name = "iris-shared-workercontract"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "aws-lc-rs",
  "bytes",

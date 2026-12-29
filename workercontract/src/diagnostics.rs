@@ -1,10 +1,18 @@
 use std::collections::BTreeMap;
+use std::time::SystemTime;
 
 use serde::Serialize;
 
+use crate::checker::ProfileFileStatus;
 use crate::counters::WorkerTotals;
-use crate::profile::ProfileFileErrorCode;
-use crate::sampler::{QueueSnapshotErrorCode, QueueSnapshotStatus};
+use crate::profile::{ExecutorProfile, LoadedProfile, ProfileFileErrorCode, QueueProfile};
+use crate::registry::QueueTarget;
+use crate::sampler::{
+    QUEUE_SAMPLE_INTERVAL, QUEUE_SAMPLE_TIMEOUT, QueueSnapshot, QueueSnapshotErrorCode,
+    QueueSnapshotStatus,
+};
+use crate::tracker::ExecutorSnapshot;
+use crate::{CONTRACT_VERSION, SampleTime, unix_milli};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -54,6 +62,35 @@ pub struct DiagnosticsEnvelope {
     pub workers: BTreeMap<String, WorkerDiagnostics>,
 }
 
+impl DiagnosticsEnvelope {
+    pub fn new(
+        loaded: &LoadedProfile,
+        file: ProfileFileStatus,
+        observed_at: SystemTime,
+        workers: BTreeMap<String, WorkerDiagnostics>,
+    ) -> Self {
+        let profile = loaded.profile();
+        Self {
+            contract_version: CONTRACT_VERSION,
+            service: profile.service.clone(),
+            role: profile.role.clone(),
+            observed_at_epoch_ms: unix_milli(observed_at),
+            complete: workers.values().all(|worker| {
+                worker.executor.running_workers.is_some()
+                    && worker.queue.snapshot_status == QueueSnapshotStatus::Current
+            }),
+            profile: ProfileDiagnostics {
+                id: profile.profile_id.clone(),
+                hash: loaded.hash().to_owned(),
+                file_match: file.matches,
+                file_checked_at_epoch_ms: file.checked_at_epoch_ms,
+                file_error_code: file.error_code,
+            },
+            workers,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileDiagnostics {
@@ -83,6 +120,23 @@ pub struct ExecutorDiagnostics {
     pub oldest_in_flight_age_ms: Option<u64>,
 }
 
+impl ExecutorDiagnostics {
+    pub fn new(profile: ExecutorProfile, observed: Option<ExecutorSnapshot>) -> Self {
+        let snapshot = if profile.enabled {
+            observed
+        } else {
+            Some(ExecutorSnapshot::default())
+        };
+        Self {
+            enabled: profile.enabled,
+            configured_workers: profile.configured_workers,
+            running_workers: snapshot.map(|snapshot| snapshot.running_workers),
+            in_flight: snapshot.map(|snapshot| snapshot.in_flight),
+            oldest_in_flight_age_ms: snapshot.map(|snapshot| snapshot.oldest_in_flight_age_ms),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueDiagnostics {
@@ -95,4 +149,43 @@ pub struct QueueDiagnostics {
     pub snapshot_status: QueueSnapshotStatus,
     pub last_success_at_epoch_ms: Option<i64>,
     pub error_code: Option<QueueSnapshotErrorCode>,
+}
+
+impl QueueDiagnostics {
+    pub fn new(
+        profile: QueueProfile,
+        target: QueueTarget,
+        latest: QueueSnapshot,
+        observed_at: SampleTime,
+    ) -> Self {
+        let snapshot = if stale(latest, observed_at) {
+            QueueSnapshot::unavailable(
+                QueueSnapshotErrorCode::Stale,
+                latest.last_success_at_epoch_ms(),
+            )
+        } else {
+            latest
+        };
+        let capacity = profile.capacity.items();
+        Self {
+            backend: target.backend(),
+            scope: target.scope(),
+            bounded: capacity.is_some(),
+            capacity,
+            depth: snapshot.depth(),
+            oldest_queued_age_ms: snapshot.oldest_queued_age_ms(),
+            snapshot_status: snapshot.status(),
+            last_success_at_epoch_ms: snapshot.last_success_at_epoch_ms(),
+            error_code: snapshot.error_code(),
+        }
+    }
+}
+
+fn stale(snapshot: QueueSnapshot, observed_at: SampleTime) -> bool {
+    let limit = QUEUE_SAMPLE_INTERVAL * 2 + QUEUE_SAMPLE_TIMEOUT;
+    snapshot.status() == QueueSnapshotStatus::Current
+        && snapshot
+            .last_success_mono()
+            .and_then(|success| observed_at.mono.checked_duration_since(success))
+            .is_some_and(|age| age > limit)
 }

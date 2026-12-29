@@ -3,6 +3,11 @@
 ## 미출시
 
 - `iris-shared-logging`과 `iris-shared-workercontract`는 숫자를 `itoa` 대신 표준 라이브러리로 출력합니다. 출력 형식은 같습니다.
+- `iris-shared-h3` 0.3.6 서버는 응답을 보내는 동안 상대가 60초 동안 데이터를 전혀 받지 않으면 그 스트림만 재설정합니다. 종전에는 상대가 연결만 유지하면 응답 본문과 스트림이 계속 남았습니다. 느리더라도 계속 받는 클라이언트는 응답을 끝까지 받습니다.
+- `iris-shared-workercontract` 0.2.4는 `Registry` 없이도 진단을 만들 수 있습니다.
+  - `LoadedProfile::from_bytes`는 이미 읽은 바이트를 파일과 같은 규칙으로 검사합니다.
+  - `DiagnosticsEnvelope::new`, `ExecutorDiagnostics::new`, `QueueDiagnostics::new`는 `complete`와 `stale`을 계약대로 계산합니다.
+  - `DiagnosticsEnvelope::write_prometheus`는 만들어 둔 진단을 `Registry`와 같은 지표로 출력합니다.
 
 ## v0.3.13 - 2026-12-29
 

@@ -4,12 +4,14 @@ use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, ready};
+use std::time::Duration;
 
 use bytes::{Buf, Bytes};
 use h3::error::Code;
 use h3::quic::{self, ConnectionErrorIncoming, StreamErrorIncoming, StreamId, WriteBuf};
 use quinn::VarInt;
 use tokio::sync::oneshot;
+use tokio::time::Sleep;
 
 pub(super) type Delivery = Pin<Box<dyn Future<Output = ()> + Send>>;
 type Opened = Result<(quinn::SendStream, quinn::RecvStream), quinn::ConnectionError>;
@@ -154,16 +156,22 @@ pub(super) struct Connection {
     accepting: Option<Opening>,
     opening: Option<Opening>,
     deliveries: Deliveries,
+    write_stall_timeout: Duration,
 }
 
 impl Connection {
-    pub(super) fn new(quic: quinn::Connection, deliveries: Deliveries) -> Self {
+    pub(super) fn new(
+        quic: quinn::Connection,
+        deliveries: Deliveries,
+        write_stall_timeout: Duration,
+    ) -> Self {
         Self {
             uni: h3_quinn::Connection::new(quic.clone()),
             quic,
             accepting: None,
             opening: None,
             deliveries,
+            write_stall_timeout,
         }
     }
 }
@@ -183,6 +191,7 @@ fn poll_open_bidi(
     connection: &quinn::Connection,
     slot: &mut Option<Opening>,
     deliveries: &Deliveries,
+    write_stall_timeout: Duration,
     context: &mut Context<'_>,
 ) -> Poll<Result<Bidi, StreamErrorIncoming>> {
     let result = ready!(opened(
@@ -194,7 +203,12 @@ fn poll_open_bidi(
         context,
     ));
     let (send, recv) = result.map_err(stream_connection_error)?;
-    Poll::Ready(Ok(Bidi::new(send, recv, deliveries.clone())))
+    Poll::Ready(Ok(Bidi::new(
+        send,
+        recv,
+        deliveries.clone(),
+        write_stall_timeout,
+    )))
 }
 
 impl quic::Connection<Bytes> for Connection {
@@ -221,7 +235,12 @@ impl quic::Connection<Bytes> for Connection {
             context,
         ));
         let (send, recv) = accepted.map_err(connection_error)?;
-        Poll::Ready(Ok(Bidi::new(send, recv, self.deliveries.clone())))
+        Poll::Ready(Ok(Bidi::new(
+            send,
+            recv,
+            self.deliveries.clone(),
+            self.write_stall_timeout,
+        )))
     }
 
     fn opener(&self) -> Self::OpenStreams {
@@ -230,6 +249,7 @@ impl quic::Connection<Bytes> for Connection {
             uni: quic::Connection::<Bytes>::opener(&self.uni),
             opening: None,
             deliveries: self.deliveries.clone(),
+            write_stall_timeout: self.write_stall_timeout,
         }
     }
 }
@@ -242,7 +262,13 @@ impl quic::OpenStreams<Bytes> for Connection {
         &mut self,
         context: &mut Context<'_>,
     ) -> Poll<Result<Self::BidiStream, StreamErrorIncoming>> {
-        poll_open_bidi(&self.quic, &mut self.opening, &self.deliveries, context)
+        poll_open_bidi(
+            &self.quic,
+            &mut self.opening,
+            &self.deliveries,
+            self.write_stall_timeout,
+            context,
+        )
     }
 
     fn poll_open_send(
@@ -262,6 +288,7 @@ pub(super) struct Opener {
     uni: h3_quinn::OpenStreams,
     opening: Option<Opening>,
     deliveries: Deliveries,
+    write_stall_timeout: Duration,
 }
 
 impl quic::OpenStreams<Bytes> for Opener {
@@ -272,7 +299,13 @@ impl quic::OpenStreams<Bytes> for Opener {
         &mut self,
         context: &mut Context<'_>,
     ) -> Poll<Result<Self::BidiStream, StreamErrorIncoming>> {
-        poll_open_bidi(&self.quic, &mut self.opening, &self.deliveries, context)
+        poll_open_bidi(
+            &self.quic,
+            &mut self.opening,
+            &self.deliveries,
+            self.write_stall_timeout,
+            context,
+        )
     }
 
     fn poll_open_send(
@@ -293,11 +326,20 @@ pub(super) struct Bidi {
 }
 
 impl Bidi {
-    const fn new(send: quinn::SendStream, recv: quinn::RecvStream, deliveries: Deliveries) -> Self {
+    const fn new(
+        send: quinn::SendStream,
+        recv: quinn::RecvStream,
+        deliveries: Deliveries,
+        write_stall_timeout: Duration,
+    ) -> Self {
         Self {
             send: Sending {
                 stream: send,
                 writing: None,
+                stall: Stall {
+                    limit: write_stall_timeout,
+                    timer: None,
+                },
                 deliveries,
                 released: None,
                 stage: Stage::Unanswered,
@@ -363,9 +405,35 @@ impl quic::RecvStream for Bidi {
 pub(super) struct Sending {
     stream: quinn::SendStream,
     writing: Option<WriteBuf<Bytes>>,
+    stall: Stall,
     deliveries: Deliveries,
     released: Option<oneshot::Sender<()>>,
     stage: Stage,
+}
+
+struct Stall {
+    limit: Duration,
+    timer: Option<Pin<Box<Sleep>>>,
+}
+
+impl Stall {
+    fn guard(
+        &mut self,
+        context: &mut Context<'_>,
+        write: impl FnOnce(&mut Context<'_>) -> Poll<Result<usize, quinn::WriteError>>,
+    ) -> Poll<Result<usize, StreamErrorIncoming>> {
+        if let Poll::Ready(result) = write(context) {
+            self.timer = None;
+            return Poll::Ready(result.map_err(write_error));
+        }
+        let timer = self
+            .timer
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(self.limit)));
+        ready!(timer.as_mut().poll(context));
+        Poll::Ready(Err(StreamErrorIncoming::Unknown(
+            "h3 peer stopped reading the response".into(),
+        )))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -390,8 +458,9 @@ impl quic::SendStream<Bytes> for Sending {
     fn poll_ready(&mut self, context: &mut Context<'_>) -> Poll<Result<(), StreamErrorIncoming>> {
         if let Some(data) = self.writing.as_mut() {
             while data.has_remaining() {
-                let written = ready!(Pin::new(&mut self.stream).poll_write(context, data.chunk()))
-                    .map_err(write_error)?;
+                let written = ready!(self.stall.guard(context, |context| {
+                    Pin::new(&mut self.stream).poll_write(context, data.chunk())
+                }))?;
                 data.advance(written);
             }
         }

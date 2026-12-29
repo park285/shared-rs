@@ -12,17 +12,13 @@ use http::{Response, StatusCode};
 use crate::checker::{ProfileFileChecker, ProfileFileStatus};
 use crate::counters::{Counters, WorkerTotals};
 use crate::diagnostics::{
-    DiagnosticsEnvelope, ExecutorDiagnostics, ProfileDiagnostics, QueueDiagnostics,
-    WorkerDiagnostics,
+    DiagnosticsEnvelope, ExecutorDiagnostics, QueueDiagnostics, WorkerDiagnostics,
 };
 pub use crate::diagnostics::{QueueBackend, QueueScope};
 use crate::profile::{DurationMode, LoadedProfile, WorkerProfile};
-use crate::sampler::{
-    QUEUE_SAMPLE_INTERVAL, QUEUE_SAMPLE_TIMEOUT, QueueSnapshot, QueueSnapshotErrorCode,
-    QueueSnapshotStatus, QueueValues,
-};
+use crate::sampler::{QueueSnapshot, QueueValues};
 use crate::tracker::ExecutorSnapshot;
-use crate::{CONTRACT_VERSION, Error, RegistrationProblem, SampleTime, unix_milli};
+use crate::{Error, RegistrationProblem, SampleTime};
 
 pub const RUNTIME: &str = "rust";
 
@@ -192,9 +188,7 @@ pub struct Registry {
 
 impl Registry {
     pub fn diagnostics(&self, observed_at: SampleTime) -> DiagnosticsEnvelope {
-        let file = self.checker.status();
-        let profile = self.loaded.profile();
-        let workers: BTreeMap<String, WorkerDiagnostics> = self
+        let workers = self
             .workers()
             .map(|(id, worker, registration)| {
                 (
@@ -203,24 +197,12 @@ impl Registry {
                 )
             })
             .collect();
-        DiagnosticsEnvelope {
-            contract_version: CONTRACT_VERSION,
-            service: profile.service.clone(),
-            role: profile.role.clone(),
-            observed_at_epoch_ms: unix_milli(observed_at.wall),
-            complete: workers.values().all(|worker| {
-                worker.executor.running_workers.is_some()
-                    && worker.queue.snapshot_status == QueueSnapshotStatus::Current
-            }),
-            profile: ProfileDiagnostics {
-                id: profile.profile_id.clone(),
-                hash: self.loaded.hash().to_owned(),
-                file_match: file.matches,
-                file_checked_at_epoch_ms: file.checked_at_epoch_ms,
-                file_error_code: file.error_code,
-            },
+        DiagnosticsEnvelope::new(
+            &self.loaded,
+            self.checker.status(),
+            observed_at.wall,
             workers,
-        }
+        )
     }
 
     pub fn response(&self, observed_at: SampleTime) -> Result<Response<Bytes>, Error> {
@@ -259,68 +241,19 @@ pub fn worker_diagnostics(
     registration: &Registration,
     observed_at: SampleTime,
 ) -> WorkerDiagnostics {
-    WorkerDiagnostics {
-        runtime: RUNTIME,
-        executor: executor_diagnostics(worker, registration),
-        queue: queue_diagnostics(worker, registration, observed_at),
-        totals: registration.totals.snapshot(),
-    }
-}
-
-fn executor_diagnostics(
-    worker: &WorkerProfile,
-    registration: &Registration,
-) -> ExecutorDiagnostics {
-    let snapshot = if worker.executor.enabled {
-        registration.executor.as_ref().and_then(|source| source())
-    } else {
-        Some(ExecutorSnapshot::default())
-    };
-    ExecutorDiagnostics {
-        enabled: worker.executor.enabled,
-        configured_workers: worker.executor.configured_workers,
-        running_workers: snapshot.map(|snapshot| snapshot.running_workers),
-        in_flight: snapshot.map(|snapshot| snapshot.in_flight),
-        oldest_in_flight_age_ms: snapshot.map(|snapshot| snapshot.oldest_in_flight_age_ms),
-    }
-}
-
-fn queue_diagnostics(
-    worker: &WorkerProfile,
-    registration: &Registration,
-    observed_at: SampleTime,
-) -> QueueDiagnostics {
-    let snapshot = registration.queue.as_ref().map_or_else(
+    let executor = worker
+        .executor
+        .enabled
+        .then(|| registration.executor.as_ref().and_then(|source| source()))
+        .flatten();
+    let queue = registration.queue.as_ref().map_or_else(
         || QueueSnapshot::current(QueueValues::default(), observed_at),
         |source| source(),
     );
-    let snapshot = if stale(snapshot, observed_at) {
-        QueueSnapshot::unavailable(
-            QueueSnapshotErrorCode::Stale,
-            snapshot.last_success_at_epoch_ms(),
-        )
-    } else {
-        snapshot
-    };
-    let capacity = worker.queue.capacity.items();
-    QueueDiagnostics {
-        backend: registration.queue_target.backend(),
-        scope: registration.queue_target.scope(),
-        bounded: capacity.is_some(),
-        capacity,
-        depth: snapshot.depth(),
-        oldest_queued_age_ms: snapshot.oldest_queued_age_ms(),
-        snapshot_status: snapshot.status(),
-        last_success_at_epoch_ms: snapshot.last_success_at_epoch_ms(),
-        error_code: snapshot.error_code(),
+    WorkerDiagnostics {
+        runtime: RUNTIME,
+        executor: ExecutorDiagnostics::new(worker.executor, executor),
+        queue: QueueDiagnostics::new(worker.queue, registration.queue_target, queue, observed_at),
+        totals: registration.totals.snapshot(),
     }
-}
-
-fn stale(snapshot: QueueSnapshot, observed_at: SampleTime) -> bool {
-    let limit = QUEUE_SAMPLE_INTERVAL * 2 + QUEUE_SAMPLE_TIMEOUT;
-    snapshot.status() == QueueSnapshotStatus::Current
-        && snapshot
-            .last_success_mono()
-            .and_then(|success| observed_at.mono.checked_duration_since(success))
-            .is_some_and(|age| age > limit)
 }

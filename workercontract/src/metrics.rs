@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use std::fmt::{self, NumBuffer};
 use std::io::{self, Write};
 
-use self::samples::Label;
-use crate::{Registry, SampleTime};
+use self::samples::{Label, ProfileObservation};
+use crate::{DiagnosticsEnvelope, Profile, Registry, SampleTime};
 
 pub type Labels = BTreeMap<&'static str, String>;
 
@@ -276,16 +276,16 @@ impl Registry {
             kind,
             samples: Vec::new(),
         });
-        let Ok(()) = samples::profile_samples(self, |family, labels, value| {
+        let profile = ProfileObservation::from(self);
+        let Ok(()) = profile.samples(|family, labels, value| {
             families[family as usize].samples.push(MetricSample {
                 labels: owned_labels(labels).collect(),
                 value,
             });
             Ok::<_, !>(())
         });
-        let process = samples::process_labels(self.loaded().profile());
         for worker in samples::observe(self, observed_at) {
-            append_worker(&mut families, &process, &worker);
+            append_worker(&mut families, &profile.process, &worker);
         }
         families.into()
     }
@@ -295,7 +295,24 @@ impl Registry {
         out: &mut impl fmt::Write,
         observed_at: SampleTime,
     ) -> fmt::Result {
-        stream::write(self, out, observed_at)
+        stream::write(
+            &ProfileObservation::from(self),
+            samples::observe(self, observed_at),
+            out,
+        )
+    }
+}
+
+impl DiagnosticsEnvelope {
+    pub fn write_prometheus(&self, profile: &Profile, out: &mut impl fmt::Write) -> fmt::Result {
+        if !self.workers.keys().eq(profile.workers.keys()) {
+            return Err(fmt::Error);
+        }
+        stream::write(
+            &ProfileObservation::from(self),
+            samples::recorded(self, profile),
+            out,
+        )
     }
 }
 
