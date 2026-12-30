@@ -1,6 +1,6 @@
 [package]
 name = "iris-shared-gemini"
-version = "0.1.1"
+version = "0.1.2"
 description = "Gemini and Vertex AI response types, event stream decoding, endpoints and key headers for iris-stack"
 edition.workspace = true
 rust-version.workspace = true

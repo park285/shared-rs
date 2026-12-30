@@ -52,7 +52,7 @@ bash scripts/ci/verify-tools.sh formal --require tla/SqliteWriterGate --require 
 |---|---|
 | `cache` | `SieveCache`는 항목 수·총 바이트·단일 항목 크기를 제한합니다. `insert_at` 등으로 TTL 만료 순서가 뒤바뀌어도 목록 중간에 만료 항목이 생길 수 있는 시각까지는 전체 검사를 건너뜁니다. `purge_expired_into`는 만료 항목을 최근에 넣은 순서로 돌려줍니다. `ConcurrentSieveCache`는 `RwLock`으로 접근을 조정합니다. 같은 키의 초기화 함수는 동시에 실행될 수 있습니다. 작업 자체를 합칠 때는 `SyncFlight` 또는 `tokio` 기능의 `SingleFlight`를 사용합니다. `Generations`는 64개 스트라이프로 커밋을 조정합니다. |
 | `envutil` | `Env::parse<T>`는 `FromStr`로 값을 해석하고 `Env::path`는 OS 경로를 보존합니다. `Env::secret`의 결과인 `SecretString`은 `Debug` 출력에서 값을 가리고 해제 시 내용을 지웁니다. `read_protected`는 `FileAccess`로 고른 권한 조건에 맞는 파일만 크기 한도 안에서 읽습니다. `TrustedOwner`는 소유자가 root이거나 실행 사용자인 파일만 받고 경로의 심볼릭 링크를 거부하며, Linux 5.6 이상에서 동작합니다. `duration`은 `1m30s` 형식의 기간을 해석하고 출력합니다. |
-| `gemini` | `sse::Decoder`는 조각을 받을 때마다 `feed`, 본문이 끝나면 `finish`를 부르고 `next_event`로 꺼냅니다. 한도를 넘으면 `LimitError`를 돌려줍니다. `Chunk::from_event`는 데이터가 없거나 공백뿐이거나 `null`인 이벤트에 `None`을 돌려줍니다. HTTP 전송, 재시도, 인증 정보와 종료 사유의 해석은 호출하는 쪽에서 정합니다. |
+| `gemini` | `sse::Decoder`는 조각을 받을 때마다 `feed`, 본문이 끝나면 `finish`를 부르고 `next_event`로 꺼냅니다. 한도를 넘으면 `LimitError`를 돌려줍니다. `Chunk::from_event`는 데이터가 없거나 비었거나 `null`인 이벤트에 `None`을 돌려줍니다. HTTP 전송, 재시도, 인증 정보와 종료 사유의 해석은 호출하는 쪽에서 정합니다. |
 | `jsonv` | `Syntax::STRICT`와 `STRICT_EXACT`는 이스케이프를 해석한 뒤 같은 객체 안의 중복 키를 거부합니다. 작은 객체는 키 목록을 사용하고, 커지면 해시 집합으로 전환합니다. 이스케이프가 없는 문자열은 원문에서 빌릴 수 있습니다. 건너뛴 필드와 `RawJson`에도 문자열, 숫자와 중복 키 검사를 적용합니다. |
 | `httputil` | `read_limited`는 선언된 크기 하한과 실제로 수신한 바이트 합계를 검사합니다. 단일 `Bytes` 프레임은 그대로 반환하며 두 번째 유효 프레임에서 병합 버퍼를 만듭니다. `constant_time_eq`는 HMAC-SHA256 결과를 상수 시간에 비교합니다. |
 | `kakaoformat` | `render`는 `pulldown_cmark` 이벤트를 처리합니다. `escape_markdown`은 줄 시작과 목록 번호를 구분하고, `code_ranges`는 원본의 코드 구간을 반환합니다. |
