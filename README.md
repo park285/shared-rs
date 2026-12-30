@@ -24,7 +24,7 @@
 
 ```toml
 [dependencies]
-iris-shared-h3 = "0.4.0"
+iris-shared-h3 = "0.4.1"
 iris-shared-logging = "0.3.0"
 ```
 
@@ -52,12 +52,12 @@ bash scripts/ci/verify-tools.sh formal --require tla/SqliteWriterGate --require 
 |---|---|
 | `cache` | `SieveCache`는 항목 수·총 바이트·단일 항목 크기를 제한합니다. `insert_at` 등으로 TTL 만료 순서가 뒤바뀌어도 목록 중간에 만료 항목이 생길 수 있는 시각까지는 전체 검사를 건너뜁니다. `purge_expired_into`는 만료 항목을 최근에 넣은 순서로 돌려줍니다. `ConcurrentSieveCache`는 `RwLock`으로 접근을 조정합니다. 같은 키의 초기화 함수는 동시에 실행될 수 있습니다. 작업 자체를 합칠 때는 `SyncFlight` 또는 `tokio` 기능의 `SingleFlight`를 사용합니다. `Generations`는 64개 스트라이프로 커밋을 조정합니다. |
 | `envutil` | `Env::parse<T>`는 `FromStr`로 값을 해석하고 `Env::path`는 OS 경로를 보존합니다. `Env::secret`의 결과인 `SecretString`은 `Debug` 출력에서 값을 가리고 해제 시 내용을 지웁니다. `read_protected`는 `FileAccess`로 고른 권한 조건에 맞는 파일만 크기 한도 안에서 읽습니다. `TrustedOwner`는 소유자가 root이거나 실행 사용자인 파일만 받고 경로의 심볼릭 링크를 거부하며, Linux 5.6 이상에서 동작합니다. `duration`은 `1m30s` 형식의 기간을 해석하고 출력합니다. |
-| `gemini` | `sse::Decoder`는 조각을 받을 때마다 `feed`, 본문이 끝나면 `finish`를 부르고 `next_event`로 꺼냅니다. 한도를 넘으면 `LimitError`를 돌려줍니다. `Chunk::from_event`는 데이터가 없거나 `null`인 이벤트에 `None`을 돌려줍니다. HTTP 전송, 재시도, 인증 정보와 종료 사유의 해석은 호출하는 쪽에서 정합니다. |
+| `gemini` | `sse::Decoder`는 조각을 받을 때마다 `feed`, 본문이 끝나면 `finish`를 부르고 `next_event`로 꺼냅니다. 한도를 넘으면 `LimitError`를 돌려줍니다. `Chunk::from_event`는 데이터가 없거나 공백뿐이거나 `null`인 이벤트에 `None`을 돌려줍니다. HTTP 전송, 재시도, 인증 정보와 종료 사유의 해석은 호출하는 쪽에서 정합니다. |
 | `jsonv` | `Syntax::STRICT`와 `STRICT_EXACT`는 이스케이프를 해석한 뒤 같은 객체 안의 중복 키를 거부합니다. 작은 객체는 키 목록을 사용하고, 커지면 해시 집합으로 전환합니다. 이스케이프가 없는 문자열은 원문에서 빌릴 수 있습니다. 건너뛴 필드와 `RawJson`에도 문자열, 숫자와 중복 키 검사를 적용합니다. |
 | `httputil` | `read_limited`는 선언된 크기 하한과 실제로 수신한 바이트 합계를 검사합니다. 단일 `Bytes` 프레임은 그대로 반환하며 두 번째 유효 프레임에서 병합 버퍼를 만듭니다. `constant_time_eq`는 HMAC-SHA256 결과를 상수 시간에 비교합니다. |
 | `kakaoformat` | `render`는 `pulldown_cmark` 이벤트를 처리합니다. `escape_markdown`은 줄 시작과 목록 번호를 구분하고, `code_ranges`는 원본의 코드 구간을 반환합니다. |
 | `logging` | 이벤트와 스팬 필드를 JSON 객체로 병합합니다. 점으로 나눈 키에 빈 구간이 있으면 원래 이름을 보존합니다. 필드를 가리는 정책은 그룹화와 독립적으로 적용합니다. 파일 출력은 `try_send`를 사용하며 누락 횟수는 `Stats::file_dropped`로 확인합니다. 파일이 필요 없으면 기본 기능 `file`을 끄고 `Console::stdout`이나 `Console::stderr`를 사용합니다. 콘솔의 시각은 항상 UTC입니다. `rust_log_filter`는 `RUST_LOG` 형식의 대상별 수준을 해석합니다. |
-| `iris_h3` | `TrustAnchors`와 `DialGuard`로 클라이언트 연결을 설정합니다. `Client::send`는 요청과 응답을 동시에 처리할 수 있고 `Server::serve`는 `http_body::Body`를 받습니다. 재시도 여부를 직접 정하려면 `Connection::open`으로 헤더를 보낸 뒤 `OpenRequest::send`로 본문을 보냅니다. 본문을 보내다 취소하면 스트림을 재설정합니다. 서버는 전체 연결 수와 한 주소의 연결 수(기본은 전체의 4분의 1)를 제한합니다. 클라이언트만 쓰면 `server`를, 인증서 고정이 필요 없으면 `x509`를 끌 수 있습니다. |
+| `iris_h3` | `TrustAnchors`와 `DialGuard`로 클라이언트 연결을 설정합니다. `Client::send`는 요청과 응답을 동시에 처리할 수 있고 `Server::serve`는 `http_body::Body`를 받습니다. 재시도 여부를 직접 정하려면 `Connection::open`으로 헤더를 보낸 뒤 `OpenRequest::send`로 본문을 보냅니다. 헤더나 본문을 보내다 취소하면 스트림을 재설정합니다. 여러 클라이언트가 소켓을 함께 쓰는 `ClientEndpoint`는 `max_udp_payload_size`를 바꾼 설정을 첫 연결에서 거부합니다. 서버는 전체 연결 수와 한 주소의 연결 수(기본은 전체의 4분의 1)를 제한합니다. `ServerOptions`로 동시 요청 수, 읽는 중인 헤더 수, 쓰기 시간, 클라이언트 인증서 검증과 개인 키 권한을 정하고, `Server::handle`로 인증서를 바로 갱신하거나 활동 수치를 읽습니다. `ServerHandle::reload_certificates`는 파일을 읽는 동안 호출한 스레드를 멈춥니다. 클라이언트만 쓰면 `server`를, 인증서 고정이 필요 없으면 `x509`를 끌 수 있습니다. |
 | `healthprobe` | `TargetUrl`과 `redact_raw_target`은 진단 메시지에서 사용자 정보를 제거합니다. HTTP/3 설정을 재사용하고 `ClientPool`은 호스트·포트·서버 이름별로 클라이언트를 공유합니다. |
 | `sqlitedb` | `Db<Owner>`가 마이그레이션을 맡고 `Db<Attached>`는 이미 준비된 DB에 연결합니다. 유휴 읽기 연결은 풀에서 분리한 뒤 잠금을 풀고 닫습니다. 사용 중인 연결과 쓰기 권한은 독립적으로 관리합니다. `open_immutable`은 닫힌 DB만 읽기 전용으로 엽니다. |
 | `templates` | `Contract`가 키별 변수, 샘플과 길이 제한을 검사합니다. `Catalog`는 언어와 서식이 같은 문구에서 방별 우선순위를 적용합니다. |

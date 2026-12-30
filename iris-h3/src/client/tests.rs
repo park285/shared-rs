@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -67,12 +68,9 @@ fn a_closed_client_tells_the_server_before_its_runtime_ends() {
     });
     request_then_close(&authority, address.recv().expect("address"));
     let reason = server.join().expect("server thread");
-    assert!(
-        matches!(
-            reason,
-            Ok(Some(quinn::ConnectionError::ApplicationClosed(_)))
-        ),
-        "{reason:?}"
+    assert_matches!(
+        reason,
+        Ok(Some(quinn::ConnectionError::ApplicationClosed(_)))
     );
 }
 
@@ -377,6 +375,36 @@ async fn shared_socket_keeps_separate_connections_and_independent_client_shutdow
 }
 
 #[tokio::test]
+async fn a_shared_socket_refuses_a_udp_payload_size_it_cannot_apply() {
+    let Pair {
+        authority,
+        certificate,
+        key,
+    } = pair();
+    let server = server_endpoint(&certificate, &key);
+    let address = server.local_addr().expect("address");
+    tokio::spawn(async move { while answer_once(server.clone()).await.is_some() {} });
+    let anchors = parse_trust_anchors(authority.as_bytes()).expect("anchors");
+    let socket = super::ClientEndpoint::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .expect("local socket");
+    for (size, expected) in [
+        (None, Ok(())),
+        (Some(1472), Ok(())),
+        (Some(1400), Err(Kind::Config)),
+    ] {
+        let mut quic = QuicSettings::STACK;
+        quic.max_udp_payload_size = size;
+        let config = client_config(&anchors, quic).expect("config");
+        let mut options = ClientOptions::new(address.ip().to_string(), address.port());
+        options.server_name = Some("localhost".to_owned());
+        options.handshake_timeout = Some(Duration::from_secs(2));
+        let client = socket.client(config, options);
+        assert_eq!(outcome(&client, address).await, expected, "{size:?}");
+        client.close().await;
+    }
+}
+
+#[tokio::test]
 async fn a_reconnect_reuses_the_client_socket() {
     let Pair {
         authority,
@@ -575,17 +603,14 @@ async fn dropping_a_client_closes_its_connection_and_endpoints() {
     let config = client.config.clone();
     drop(client);
     assert!(*closed.borrow());
-    assert!(matches!(
+    assert_matches!(
         start(&cached_endpoint, &config, address, "localhost"),
         Err(quinn::ConnectError::EndpointStopping)
-    ));
+    );
     let reason = server.await.expect("server task");
-    assert!(
-        matches!(
-            reason,
-            Some(Ok(quinn::ConnectionError::ApplicationClosed(_)))
-        ),
-        "{reason:?}"
+    assert_matches!(
+        reason,
+        Some(Ok(quinn::ConnectionError::ApplicationClosed(_)))
     );
 }
 
@@ -697,12 +722,9 @@ fn close_racing_with_post_dial_cache_store_closes_the_fresh_connection() {
         (dialed, client.cache().is_none()),
         (Err(Kind::Closed), true)
     );
-    assert!(
-        matches!(
-            reason,
-            Some(Ok(quinn::ConnectionError::ApplicationClosed(_)))
-        ),
-        "{reason:?}"
+    assert_matches!(
+        reason,
+        Some(Ok(quinn::ConnectionError::ApplicationClosed(_)))
     );
 }
 

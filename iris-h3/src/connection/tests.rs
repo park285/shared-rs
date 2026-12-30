@@ -1,24 +1,39 @@
 use std::assert_matches;
 use std::future::poll_fn;
+use std::net::SocketAddr;
 use std::pin::Pin;
-use std::task::Poll;
+use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
 use h3::error::{Code, StreamError};
-use http_body::Body;
+use http_body::{Body, Frame};
 use http_body_util::{BodyExt, Empty, Full};
+use quinn::{ReadError, ReadToEndError};
+use tokio::sync::oneshot;
 
-use super::RecvStage;
+use super::{Connection, RecvStage};
 use crate::Kind;
-use crate::testing::{accept, client, headers_frame, pair, server_endpoint};
+use crate::testing::{H3Server, accept, client, headers_frame, pair, server_endpoint};
+
+async fn dial(authority: &str, address: SocketAddr) -> Arc<Connection> {
+    let anchors = crate::parse_trust_anchors(authority.as_bytes()).expect("anchors");
+    let config = crate::client_config(&anchors, crate::QuicSettings::STACK).expect("config");
+    let connection = crate::connect(&config, &[address], "localhost", None).await;
+    Arc::new(connection.expect("connection"))
+}
+
+fn uri(address: SocketAddr) -> String {
+    format!("https://localhost:{}/", address.port())
+}
 
 async fn response_with_delayed_fin(name: u8) {
     let identity = pair();
     let endpoint = server_endpoint(&identity.certificate, &identity.key);
     let address = endpoint.local_addr().expect("address");
     let client = client(&identity.authority, address);
-    let request = http::Request::get(format!("https://localhost:{}/", address.port()))
+    let request = http::Request::get(uri(address))
         .body(Empty::<Bytes>::new())
         .expect("request");
     let serve = async {
@@ -60,9 +75,16 @@ async fn response_with_delayed_fin(name: u8) {
     assert!(body.next().await.expect("terminal poll").is_none());
 }
 
+async fn read_request(connection: &mut H3Server) -> Result<(), StreamError> {
+    let resolver = connection.accept().await.expect("accept").expect("request");
+    let (_, mut stream) = resolver.resolve_request().await?;
+    while stream.recv_data().await?.is_some() {}
+    Ok(())
+}
+
 async fn read_after_cancel(
     endpoint: quinn::Endpoint,
-    cancelled: tokio::sync::oneshot::Receiver<()>,
+    cancelled: oneshot::Receiver<()>,
 ) -> Result<(), StreamError> {
     let (_quic, mut connection) = accept(&endpoint).await.expect("connection");
     let resolver = connection.accept().await.expect("accept").expect("request");
@@ -77,10 +99,10 @@ async fn an_upload_cancelled_partway_is_reset_instead_of_finished() {
     let identity = pair();
     let endpoint = server_endpoint(&identity.certificate, &identity.key);
     let address = endpoint.local_addr().expect("address");
-    let (cancel, cancelled) = tokio::sync::oneshot::channel();
+    let (cancel, cancelled) = oneshot::channel();
     let reading = tokio::spawn(read_after_cancel(endpoint, cancelled));
     let client = client(&identity.authority, address);
-    let request = http::Request::post(format!("https://localhost:{}/", address.port()))
+    let request = http::Request::post(uri(address))
         .body(Full::new(Bytes::from(vec![0; 4 << 20])))
         .expect("request");
 
@@ -96,6 +118,151 @@ async fn an_upload_cancelled_partway_is_reset_instead_of_finished() {
         read,
         Err(StreamError::RemoteTerminate { code, .. }) if code == Code::H3_REQUEST_CANCELLED
     );
+}
+
+#[tokio::test]
+async fn a_request_cancelled_while_its_head_is_sent_is_reset_instead_of_finished() {
+    let identity = pair();
+    let endpoint = server_endpoint(&identity.certificate, &identity.key);
+    let address = endpoint.local_addr().expect("address");
+    let (started, head_started) = oneshot::channel();
+    let (cancel, cancelled) = oneshot::channel();
+    let reading = tokio::spawn(async move {
+        let incoming = endpoint.accept().await.expect("incoming");
+        let quic = incoming.await.expect("connection");
+        let (_send, mut recv) = quic.accept_bi().await.expect("request stream");
+        started.send(()).expect("client waits");
+        cancelled.await.expect("cancelled");
+        recv.read_to_end(16 << 20).await
+    });
+    let connection = dial(&identity.authority, address).await;
+    let head = http::Request::get(uri(address))
+        .header("x-large", "a".repeat(4 << 20))
+        .body(())
+        .expect("request");
+
+    tokio::select! {
+        opened = Arc::clone(&connection).open(head) => {
+            panic!("the head must not fit the stream window: {opened:?}")
+        }
+        started = head_started => started.expect("server reads"),
+    }
+
+    cancel.send(()).expect("server waits");
+    let read = tokio::time::timeout(Duration::from_secs(5), reading)
+        .await
+        .expect("server finishes")
+        .expect("server task");
+    assert_matches!(
+        read.map(|head| head.len()),
+        Err(ReadToEndError::Read(ReadError::Reset(code)))
+            if code.into_inner() == Code::H3_REQUEST_CANCELLED.value()
+    );
+}
+
+struct BrokenBody;
+
+impl Body for BrokenBody {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, std::io::Error>>> {
+        Poll::Ready(Some(Err(std::io::Error::other("broken body"))))
+    }
+}
+
+#[tokio::test]
+async fn a_failed_request_body_is_stream_scoped_and_leaves_the_connection_usable() {
+    let identity = pair();
+    let endpoint = server_endpoint(&identity.certificate, &identity.key);
+    let address = endpoint.local_addr().expect("address");
+    let serving = tokio::spawn(async move {
+        let (_quic, mut connection) = accept(&endpoint).await.expect("connection");
+        let read = read_request(&mut connection).await;
+        let next = connection.accept().await.expect("accept").expect("request");
+        let (_, mut stream) = next.resolve_request().await.expect("head");
+        let response = http::Response::new(());
+        stream.send_response(response).await.expect("response");
+        stream.finish().await.expect("fin");
+        let _ = connection.accept().await;
+        read
+    });
+    let connection = dial(&identity.authority, address).await;
+    let broken = http::Request::post(uri(address)).body(BrokenBody);
+    let error = Arc::clone(&connection)
+        .send(broken.expect("request"))
+        .await
+        .expect_err("body failure");
+    assert_eq!(
+        (error.kind(), error.is_stream_scoped()),
+        (Kind::Failed, true)
+    );
+
+    let next = http::Request::get(uri(address)).body(Empty::<Bytes>::new());
+    let response = connection.send(next.expect("request")).await;
+    assert_eq!(
+        response.expect("response").head.status,
+        http::StatusCode::OK
+    );
+    let read = tokio::time::timeout(Duration::from_secs(5), serving)
+        .await
+        .expect("server finishes")
+        .expect("server task");
+    assert_matches!(
+        read,
+        Err(StreamError::RemoteTerminate { code, .. }) if code == Code::H3_REQUEST_CANCELLED
+    );
+}
+
+#[tokio::test]
+async fn a_head_over_the_peer_limit_resets_the_stream_it_opened() {
+    let identity = pair();
+    let endpoint = server_endpoint(&identity.certificate, &identity.key);
+    let address = endpoint.local_addr().expect("address");
+    let (seen, mut streams) = tokio::sync::mpsc::unbounded_channel();
+    let serving = tokio::spawn(async move {
+        let incoming = endpoint.accept().await.expect("incoming");
+        let quic = incoming.await.expect("connection");
+        let mut control = quic.open_uni().await.expect("control stream");
+        let field_section_limit_of_16_bytes = [0x00, 0x04, 0x02, 0x06, 0x10];
+        control
+            .write_all(&field_section_limit_of_16_bytes)
+            .await
+            .expect("settings");
+        while let Ok((_send, mut recv)) = quic.accept_bi().await {
+            let _ = seen.send(recv.read_to_end(1 << 10).await);
+        }
+    });
+    let connection = dial(&identity.authority, address).await;
+    let mut opened = 0;
+    let refused = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            opened += 1;
+            let head = http::Request::get(uri(address)).body(()).expect("request");
+            if let Err(error) = Arc::clone(&connection).open(head).await {
+                break error;
+            }
+        }
+    })
+    .await
+    .expect("the limit arrives");
+    assert_matches!(
+        std::error::Error::source(&refused).and_then(|source| source.downcast_ref::<StreamError>()),
+        Some(StreamError::HeaderTooBig { max_size: 16, .. })
+    );
+    assert!(refused.is_stream_scoped());
+
+    for _ in 0..opened {
+        assert_matches!(
+            streams.recv().await.expect("stream"),
+            Err(ReadToEndError::Read(ReadError::Reset(code)))
+                if code.into_inner() == Code::H3_REQUEST_CANCELLED.value()
+        );
+    }
+    serving.abort();
 }
 
 #[tokio::test]

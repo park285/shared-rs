@@ -6,7 +6,6 @@ mod tests;
 use std::sync::Arc;
 
 use rustls::RootCertStore;
-#[cfg(feature = "x509")]
 use rustls_pki_types::CertificateDer;
 
 #[cfg(feature = "x509")]
@@ -21,7 +20,6 @@ use crate::error::Error;
 #[derive(Clone, Debug)]
 pub enum TrustAnchors {
     WebPki(Arc<RootCertStore>),
-    #[cfg(feature = "x509")]
     PinnedLeaves {
         roots: Arc<RootCertStore>,
         leaves: Vec<CertificateDer<'static>>,
@@ -52,16 +50,13 @@ impl TrustAnchors {
 
     pub const fn store(&self) -> &Arc<RootCertStore> {
         match self {
-            Self::WebPki(roots) => roots,
-            #[cfg(feature = "x509")]
-            Self::PinnedLeaves { roots, .. } => roots,
+            Self::WebPki(roots) | Self::PinnedLeaves { roots, .. } => roots,
         }
     }
 
     pub fn len(&self) -> usize {
         match self {
             Self::WebPki(roots) => roots.len(),
-            #[cfg(feature = "x509")]
             Self::PinnedLeaves { roots, leaves } => {
                 if leaves.is_empty() {
                     roots.len()

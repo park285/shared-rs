@@ -23,7 +23,7 @@ hyper-util = { version = "0.1.22", default-features = false }
 envutil = { package = "iris-shared-envutil", version = "0.2.4", path = "envutil" }
 flate2 = "1.2.0"
 httputil = { package = "iris-shared-httputil", version = "0.2.3", path = "httputil" }
-iris-h3 = { package = "iris-shared-h3", version = "0.4.0", path = "iris-h3" }
+iris-h3 = { package = "iris-shared-h3", version = "0.4.1", path = "iris-h3" }
 jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 jsonv = { package = "iris-shared-jsonv", version = "0.2.2", path = "jsonv" }
 minijinja = { version = "3.1.0", default-features = false, features = ["serde", "fuel", "builtins", "std_collections"] }

@@ -38,6 +38,18 @@ pub struct Error {
     context: Option<String>,
     #[source]
     source: Option<Source>,
+    stream_scoped: bool,
+}
+
+fn ends_only_the_stream(source: &Source) -> bool {
+    matches!(
+        source.downcast_ref::<StreamError>(),
+        Some(
+            StreamError::StreamError { .. }
+                | StreamError::RemoteTerminate { .. }
+                | StreamError::HeaderTooBig { .. }
+        )
+    )
 }
 
 impl Error {
@@ -46,22 +58,31 @@ impl Error {
             kind,
             context: Some(message.to_string()),
             source: None,
+            stream_scoped: false,
         }
     }
 
     pub(crate) fn wrapped(kind: Kind, source: impl Into<Source>) -> Self {
+        let source = source.into();
         Self {
             kind,
             context: None,
-            source: Some(source.into()),
+            stream_scoped: ends_only_the_stream(&source),
+            source: Some(source),
         }
     }
 
     pub(crate) fn caused(kind: Kind, context: &str, source: impl Into<Source>) -> Self {
         Self {
-            kind,
             context: Some(context.to_owned()),
-            source: Some(source.into()),
+            ..Self::wrapped(kind, source)
+        }
+    }
+
+    pub(crate) fn request_body(context: &str, source: impl Into<Source>) -> Self {
+        Self {
+            stream_scoped: true,
+            ..Self::caused(Kind::Failed, context, source)
         }
     }
 
@@ -69,18 +90,8 @@ impl Error {
         self.kind
     }
 
-    pub fn is_stream_scoped(&self) -> bool {
-        self.source
-            .as_deref()
-            .and_then(|source| source.downcast_ref::<StreamError>())
-            .is_some_and(|error| {
-                matches!(
-                    error,
-                    StreamError::StreamError { .. }
-                        | StreamError::RemoteTerminate { .. }
-                        | StreamError::HeaderTooBig { .. }
-                )
-            })
+    pub const fn is_stream_scoped(&self) -> bool {
+        self.stream_scoped
     }
 
     fn message(&self) -> &str {

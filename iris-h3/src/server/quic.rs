@@ -1,7 +1,7 @@
 use std::future::Future;
 use std::mem;
 use std::pin::{Pin, pin};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
@@ -13,36 +13,53 @@ use quinn::VarInt;
 use tokio::sync::oneshot;
 use tokio::time::Sleep;
 
+use super::ServerActivity;
+
 pub(super) type Delivery = Pin<Box<dyn Future<Output = ()> + Send>>;
 type Opened = Result<(quinn::SendStream, quinn::RecvStream), quinn::ConnectionError>;
 type Opening = Pin<Box<dyn Future<Output = Opened> + Send + Sync>>;
 
 #[derive(Default)]
 pub(super) struct Pending {
+    connections: AtomicUsize,
     requests: AtomicUsize,
     deliveries: AtomicUsize,
+    rejected_heads: AtomicU64,
+    timed_out_writes: AtomicU64,
 }
 
 pub(super) struct Held {
     pending: Arc<Pending>,
-    request: bool,
+    counter: fn(&Pending) -> &AtomicUsize,
 }
 
 impl Pending {
-    pub(super) fn request(self: &Arc<Self>) -> Held {
-        self.requests.fetch_add(1, Ordering::AcqRel);
+    fn hold(self: &Arc<Self>, counter: fn(&Self) -> &AtomicUsize) -> Held {
+        counter(self).fetch_add(1, Ordering::AcqRel);
         Held {
             pending: Arc::clone(self),
-            request: true,
+            counter,
         }
     }
 
+    pub(super) fn connection(self: &Arc<Self>) -> Held {
+        self.hold(|pending| &pending.connections)
+    }
+
+    pub(super) fn request(self: &Arc<Self>) -> Held {
+        self.hold(|pending| &pending.requests)
+    }
+
     fn delivery(self: &Arc<Self>) -> Held {
-        self.deliveries.fetch_add(1, Ordering::AcqRel);
-        Held {
-            pending: Arc::clone(self),
-            request: false,
-        }
+        self.hold(|pending| &pending.deliveries)
+    }
+
+    pub(super) fn head_rejected(&self) {
+        self.rejected_heads.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn write_timed_out(&self) {
+        self.timed_out_writes.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(super) fn counts(&self) -> (usize, usize) {
@@ -51,16 +68,19 @@ impl Pending {
             self.deliveries.load(Ordering::Acquire),
         )
     }
+
+    pub(super) fn activity(&self) -> ServerActivity {
+        ServerActivity {
+            connections: self.connections.load(Ordering::Acquire),
+            rejected_heads: self.rejected_heads.load(Ordering::Relaxed),
+            timed_out_writes: self.timed_out_writes.load(Ordering::Relaxed),
+        }
+    }
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
-        let counter = if self.request {
-            &self.pending.requests
-        } else {
-            &self.pending.deliveries
-        };
-        counter.fetch_sub(1, Ordering::AcqRel);
+        (self.counter)(&self.pending).fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -420,6 +440,7 @@ impl Stall {
     fn guard(
         &mut self,
         context: &mut Context<'_>,
+        pending: &Pending,
         write: impl FnOnce(&mut Context<'_>) -> Poll<Result<usize, quinn::WriteError>>,
     ) -> Poll<Result<usize, StreamErrorIncoming>> {
         if let Poll::Ready(result) = write(context) {
@@ -430,6 +451,7 @@ impl Stall {
             .timer
             .get_or_insert_with(|| Box::pin(tokio::time::sleep(self.limit)));
         ready!(timer.as_mut().poll(context));
+        pending.write_timed_out();
         Poll::Ready(Err(StreamErrorIncoming::Unknown(
             "h3 peer stopped reading the response".into(),
         )))
@@ -458,13 +480,17 @@ impl quic::SendStream<Bytes> for Sending {
     fn poll_ready(&mut self, context: &mut Context<'_>) -> Poll<Result<(), StreamErrorIncoming>> {
         if let Some(data) = self.writing.as_mut() {
             while data.has_remaining() {
-                let written = ready!(self.stall.guard(context, |context| {
-                    Pin::new(&mut self.stream).poll_write(context, data.chunk())
-                }))?;
+                let written = ready!(self.stall.guard(
+                    context,
+                    &self.deliveries.pending,
+                    |context| { Pin::new(&mut self.stream).poll_write(context, data.chunk()) }
+                ))?;
                 data.advance(written);
             }
         }
-        self.writing = None;
+        if self.writing.take().is_some() && matches!(self.stage, Stage::Unanswered) {
+            self.stage = Stage::Settled;
+        }
         Poll::Ready(Ok(()))
     }
 
@@ -477,9 +503,6 @@ impl quic::SendStream<Bytes> for Sending {
             });
         }
         self.writing = Some(data.into());
-        if matches!(self.stage, Stage::Unanswered) {
-            self.stage = Stage::Settled;
-        }
         Ok(())
     }
 

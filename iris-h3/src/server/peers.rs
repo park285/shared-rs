@@ -3,12 +3,38 @@ use std::net::{IpAddr, Ipv6Addr};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
 
-#[derive(Default)]
-pub(super) struct Peers(Mutex<HashMap<IpAddr, usize>>);
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+pub(super) const PEER_SHARE: usize = 4;
+const MAX_PENDING_HEADS_PER_PEER: usize = 32;
+
+struct Peer {
+    connections: usize,
+    heads: Arc<Semaphore>,
+}
+
+pub(super) struct Peers {
+    active: Mutex<HashMap<IpAddr, Peer>>,
+    max_connections: NonZeroUsize,
+    max_pending_heads: usize,
+    heads: Arc<Semaphore>,
+}
 
 pub(super) struct Admitted {
     peers: Arc<Peers>,
     peer: IpAddr,
+    heads: HeadLimits,
+}
+
+#[derive(Clone)]
+pub(super) struct HeadLimits {
+    peer: Arc<Semaphore>,
+    server: Arc<Semaphore>,
+}
+
+pub(super) struct HeadPermit {
+    _peer: OwnedSemaphorePermit,
+    _server: OwnedSemaphorePermit,
 }
 
 const fn limit_key(ip: IpAddr) -> IpAddr {
@@ -24,67 +50,78 @@ const fn limit_key(ip: IpAddr) -> IpAddr {
 }
 
 impl Peers {
-    pub(super) fn admit(self: &Arc<Self>, ip: IpAddr, limit: NonZeroUsize) -> Option<Admitted> {
-        let peer = limit_key(ip);
-        let mut counts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let connections = counts.entry(peer).or_default();
-        if *connections >= limit.get() {
+    pub(super) fn new(
+        max_connections: NonZeroUsize,
+        max_pending_heads: Option<NonZeroUsize>,
+    ) -> Self {
+        let (server, peer) =
+            max_pending_heads.map_or((Semaphore::MAX_PERMITS, Semaphore::MAX_PERMITS), |limit| {
+                let server = limit.get().min(Semaphore::MAX_PERMITS);
+                let peer = (server / PEER_SHARE).clamp(1, MAX_PENDING_HEADS_PER_PEER);
+                (server, peer)
+            });
+        Self {
+            active: Mutex::default(),
+            max_connections,
+            max_pending_heads: peer,
+            heads: Arc::new(Semaphore::new(server)),
+        }
+    }
+
+    pub(super) fn admit(self: &Arc<Self>, ip: IpAddr) -> Option<Admitted> {
+        let key = limit_key(ip);
+        let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        let peer = active.entry(key).or_insert_with(|| Peer {
+            connections: 0,
+            heads: Arc::new(Semaphore::new(self.max_pending_heads)),
+        });
+        if peer.connections >= self.max_connections.get() {
             return None;
         }
-        *connections += 1;
-        drop(counts);
+        peer.connections += 1;
+        let heads = HeadLimits {
+            peer: Arc::clone(&peer.heads),
+            server: Arc::clone(&self.heads),
+        };
+        drop(active);
         Some(Admitted {
             peers: Arc::clone(self),
-            peer,
+            peer: key,
+            heads,
+        })
+    }
+}
+
+impl Admitted {
+    pub(super) fn head_limits(&self) -> HeadLimits {
+        self.heads.clone()
+    }
+}
+
+impl HeadLimits {
+    pub(super) fn acquire(self) -> Option<HeadPermit> {
+        Some(HeadPermit {
+            _peer: self.peer.try_acquire_owned().ok()?,
+            _server: self.server.try_acquire_owned().ok()?,
         })
     }
 }
 
 impl Drop for Admitted {
     fn drop(&mut self) {
-        let mut counts = self.peers.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(connections) = counts.get_mut(&self.peer) {
-            *connections -= 1;
-            if *connections == 0 {
-                counts.remove(&self.peer);
+        let mut active = self
+            .peers
+            .active
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(peer) = active.get_mut(&self.peer) {
+            peer.connections -= 1;
+            if peer.connections == 0 {
+                active.remove(&self.peer);
             }
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use std::net::IpAddr;
-    use std::num::NonZeroUsize;
-    use std::sync::Arc;
-
-    use super::Peers;
-
-    fn ip(text: &str) -> IpAddr {
-        text.parse().expect("address")
-    }
-
-    #[test]
-    fn one_ipv6_network_shares_a_limit_while_private_addresses_count_alone() {
-        let limit = NonZeroUsize::MIN;
-        for (first, second, shared) in [
-            ("192.0.2.1", "::ffff:192.0.2.1", true),
-            ("192.0.2.1", "192.0.2.2", false),
-            ("2001:db8:0:1::1", "2001:db8:0:1:ffff::2", true),
-            ("2001:db8:0:1::1", "2001:db8:0:2::1", false),
-            ("fd00::1", "fd00::2", false),
-            ("fe80::1", "fe80::2", false),
-        ] {
-            let peers = Arc::new(Peers::default());
-            let held = peers.admit(ip(first), limit);
-            assert!(held.is_some(), "{first}");
-            assert_eq!(
-                peers.admit(ip(second), limit).is_none(),
-                shared,
-                "{first} {second}"
-            );
-            drop(held);
-            assert!(peers.admit(ip(second), limit).is_some(), "{first} {second}");
-        }
-    }
-}
+mod tests;

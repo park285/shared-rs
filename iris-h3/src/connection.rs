@@ -1,3 +1,4 @@
+mod streams;
 #[cfg(test)]
 mod tests;
 
@@ -19,6 +20,7 @@ use rustls::client::Resumption;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use self::streams::{RequestSend, Requests};
 use crate::error::{Error, Kind, Source};
 use crate::roots::TrustAnchors;
 #[cfg(feature = "x509")]
@@ -92,6 +94,13 @@ pub struct ClientConfig {
     endpoint: quinn::EndpointConfig,
 }
 
+impl ClientConfig {
+    pub(crate) fn resizes_udp_payloads(&self) -> bool {
+        self.endpoint.get_max_udp_payload_size()
+            != quinn::EndpointConfig::default().get_max_udp_payload_size()
+    }
+}
+
 impl fmt::Debug for ClientConfig {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -133,6 +142,13 @@ pub fn client_config(
                 .with_custom_certificate_verifier(Arc::new(verifier))
                 .with_no_client_auth()
         }
+        #[cfg(not(feature = "x509"))]
+        TrustAnchors::PinnedLeaves { .. } => {
+            return Err(Error::new(
+                Kind::Config,
+                "pinned h3 certificates need the x509 feature",
+            ));
+        }
     };
     crypto.alpn_protocols = vec![ALPN_H3.to_vec()];
     crypto.resumption = Resumption::in_memory_sessions(session_tickets);
@@ -146,11 +162,11 @@ pub fn client_config(
 }
 
 type Driver = DropGuard<JoinHandle<()>, fn(JoinHandle<()>)>;
-type ClientSendStream = h3::client::RequestStream<h3_quinn::SendStream<Bytes>, Bytes>;
+type ClientSendStream = h3::client::RequestStream<RequestSend, Bytes>;
 type ClientRecvStream = h3::client::RequestStream<h3_quinn::RecvStream, Bytes>;
 
 pub struct Connection {
-    sender: h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>,
+    sender: h3::client::SendRequest<Requests<h3_quinn::OpenStreams>, Bytes>,
     quic: quinn::Connection,
     _driver: Driver,
     endpoint: quinn::Endpoint,
@@ -270,7 +286,7 @@ pub async fn establish(
     negotiated_h3(&quic)?;
     let (mut driver, sender) = h3::client::builder()
         .max_field_section_size(MAX_RESPONSE_FIELD_SECTION_SIZE)
-        .build(h3_quinn::Connection::new(quic.clone()))
+        .build(Requests::new(quic.clone()))
         .await
         .map_err(failed)?;
     let ended = Arc::new(AtomicBool::new(false));
@@ -414,38 +430,26 @@ where
     B: Body<Data = Bytes>,
     B::Error: Into<Source>,
 {
-    BodyExt::frame(body).await.map(|result| {
-        result.map_err(|error| Error::caused(Kind::Failed, "read h3 request body", error))
-    })
+    BodyExt::frame(body)
+        .await
+        .map(|result| result.map_err(|error| Error::request_body("read h3 request body", error)))
 }
 
-struct Upload(DropGuard<ClientSendStream, fn(ClientSendStream)>);
-
-impl Upload {
-    fn new(stream: ClientSendStream) -> Self {
-        Self(DropGuard::new(stream, |mut stream| {
-            stream.stop_stream(Code::H3_REQUEST_CANCELLED);
-        }))
-    }
-
-    async fn finish(mut self) -> Result<(), Error> {
-        let outcome = self.0.finish().await;
-        let _ = DropGuard::dismiss(self.0);
-        match outcome {
-            Ok(()) | Err(StreamError::RemoteTerminate { .. }) => Ok(()),
-            Err(error) => Err(after_open_stream_error(error)),
-        }
+async fn finish_upload(mut upload: ClientSendStream) -> Result<(), Error> {
+    match upload.finish().await {
+        Ok(()) | Err(StreamError::RemoteTerminate { .. }) => Ok(()),
+        Err(error) => Err(after_open_stream_error(error)),
     }
 }
 
-async fn upload_body<B>(mut upload: Upload, body: B) -> Result<(), Error>
+async fn upload_body<B>(mut upload: ClientSendStream, body: B) -> Result<(), Error>
 where
     B: Body<Data = Bytes>,
     B::Error: Into<Source>,
 {
     let mut body = std::pin::pin!(body);
     while let Some(frame) = next_request_frame(&mut body).await {
-        if let Err(error) = send_request_frame(&mut upload.0, frame?).await {
+        if let Err(error) = send_request_frame(&mut upload, frame?).await {
             return match error {
                 StreamError::RemoteTerminate { .. } => Ok(()),
                 other => Err(after_open_stream_error(other)),
@@ -453,7 +457,7 @@ where
         }
         tokio::task::consume_budget().await;
     }
-    upload.finish().await
+    finish_upload(upload).await
 }
 
 async fn recv_response_head(
@@ -477,7 +481,7 @@ enum First {
 
 async fn drive_exchange<B>(
     connection: Arc<Connection>,
-    upload: Upload,
+    upload: ClientSendStream,
     mut recv_stream: ClientRecvStream,
     body: B,
 ) -> Result<Response, Error>
@@ -544,9 +548,9 @@ impl Connection {
     pub async fn open(self: Arc<Self>, head: http::Request<()>) -> Result<OpenRequest, Error> {
         let mut sender = self.sender.clone();
         let stream = sender.send_request(head).await.map_err(open_stream_error)?;
-        let (send, recv) = stream.split();
+        let (upload, recv) = stream.split();
         Ok(OpenRequest {
-            upload: Upload::new(send),
+            upload,
             recv,
             connection: self,
         })
@@ -576,7 +580,7 @@ impl Connection {
 }
 
 pub struct OpenRequest {
-    upload: Upload,
+    upload: ClientSendStream,
     recv: ClientRecvStream,
     connection: Arc<Connection>,
 }
@@ -603,7 +607,7 @@ impl OpenRequest {
     }
 
     async fn send_empty(mut self) -> Result<Response, Error> {
-        self.upload.finish().await?;
+        finish_upload(self.upload).await?;
         let head = recv_response_head(&mut self.recv).await?;
         Ok(Response::new(head, self.recv, None, self.connection))
     }
