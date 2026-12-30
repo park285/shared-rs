@@ -1,3 +1,5 @@
+use std::assert_matches;
+
 use super::{Chunk, TokenCount, UsageMetadata};
 use crate::sse::{Decoder, Limits};
 use crate::{ApiError, DecodeError};
@@ -83,8 +85,15 @@ fn malformed_chunks_are_told_apart() {
 
 #[test]
 fn blocks_without_an_object_carry_no_chunk() {
-    for body in [&b": ping\n\n"[..], b"event: done\n\n", b"data: null\n\n"] {
-        assert!(from_stream(body).expect("ignored").is_none());
+    for body in [
+        &b": ping\n\n"[..],
+        b"event: done\n\n",
+        b"data: null\n\n",
+        b"data:\n\n",
+        b"data:  \n\n",
+        b"data:\ndata:\n\n",
+    ] {
+        assert_matches!(from_stream(body), Ok(None), "{}", body.escape_ascii());
     }
 }
 

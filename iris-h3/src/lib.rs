@@ -24,6 +24,8 @@ pub use connection::{
 };
 pub use dial::{candidates, connect, resolve};
 pub use error::{Error, Kind};
+#[cfg(feature = "server")]
+pub use pemfile::KeyFileAccess;
 pub use pemfile::read as read_pem_file;
 pub use roots::TrustAnchors;
 #[cfg(feature = "x509")]
@@ -31,6 +33,8 @@ pub use roots::{
     load_pinned_trust_anchors, load_trust_anchors, parse_pinned_trust_anchors, parse_trust_anchors,
 };
 #[cfg(feature = "server")]
-pub use server::{Drained, RemoteAddr, RequestBody, Server, ServerOptions};
+pub use server::{
+    Drained, RemoteAddr, RequestBody, Server, ServerActivity, ServerHandle, ServerOptions,
+};
 #[cfg(feature = "x509")]
 pub use verifier::Verifier;

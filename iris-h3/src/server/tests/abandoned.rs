@@ -1,15 +1,20 @@
 use std::assert_matches;
-use std::sync::Arc;
+use std::convert::Infallible;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
+use bytes::Bytes;
 use h3::error::{Code, StreamError};
 use http::StatusCode;
-use http_body::Body;
+use http_body::{Body, Frame};
 use http_body_util::BodyExt;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, oneshot};
 
 use super::{
-    RequestBody, echo, post, post_head, raw_client, reply, request_headers_frame, start, start_with,
+    RequestBody, echo, post, post_head, raw_client, raw_quic, reply, request_headers_frame, start,
+    start_with,
 };
 use crate::Kind;
 use crate::testing::{Pair, accept, client, headers_frame, pair, read_all, server_endpoint};
@@ -230,9 +235,9 @@ async fn dropping_an_unfinished_body_stops_the_upload_without_an_error() {
     running.serving.await.expect("serve");
 }
 
-fn oversized_field_section_frame() -> Vec<u8> {
+fn field_section_frame(count: usize) -> Vec<u8> {
     let mut fields = vec![0x00, 0x00];
-    for _ in 0..30_000 {
+    for _ in 0..count {
         prefixed(0x20, 3, 5, &mut fields);
         fields.extend_from_slice(b"x-big");
         prefixed(0x00, 7, 0, &mut fields);
@@ -259,13 +264,14 @@ async fn an_oversized_header_section_is_answered_and_finished_not_reset() {
     let (_sender, quic, driving) = raw_client(&identity, running.address).await;
     let (mut oversized, mut answer) = quic.open_bi().await.expect("oversized stream");
     oversized
-        .write_all(&oversized_field_section_frame())
+        .write_all(&field_section_frame(30_000))
         .await
         .expect("oversized headers");
     let read = tokio::time::timeout(Duration::from_secs(5), answer.read_to_end(4096))
         .await
         .expect("an answer before the deadline");
     let answered = read.expect("a finished 431 response, not a reset");
+    assert_eq!(running.handle.activity().rejected_heads, 1);
     assert_response(
         &identity,
         &answered,
@@ -273,6 +279,113 @@ async fn an_oversized_header_section_is_answered_and_finished_not_reset() {
         b"",
     )
     .await;
+    driving.abort();
+    let _ = running.stop.send(());
+    running.serving.await.expect("serve");
+}
+
+#[tokio::test]
+async fn a_header_section_is_too_large_only_past_64_kib() {
+    const FIELD_SIZE: usize = 32 + "x-big".len();
+    let identity = pair();
+    let running = start(&identity, echo);
+    let (_sender, quic, driving) = raw_client(&identity, running.address).await;
+    let largest = (64 << 10) / FIELD_SIZE;
+    for (fields, rejected) in [(largest, 0), (largest + 1, 1)] {
+        let (mut send, mut answer) = quic.open_bi().await.expect("request stream");
+        send.write_all(&field_section_frame(fields))
+            .await
+            .expect("headers");
+        let read = tokio::time::timeout(Duration::from_secs(2), answer.read_to_end(4096))
+            .await
+            .expect("an answer before the deadline");
+        assert_eq!(
+            (read.is_ok(), running.handle.activity().rejected_heads),
+            (rejected == 1, rejected),
+            "{fields} fields"
+        );
+    }
+    driving.abort();
+    let _ = running.stop.send(());
+    running.serving.await.expect("serve");
+}
+
+#[tokio::test]
+async fn a_rejection_the_client_has_no_room_for_is_reset_instead_of_finished() {
+    const CLIENT_WINDOW: u32 = 4096;
+    let identity = pair();
+    let running = start(&identity, async |_| {
+        reply(StatusCode::OK, vec![0_u8; 64 << 10])
+    });
+    let mut transport = quinn::TransportConfig::default();
+    transport.receive_window(CLIENT_WINDOW.into());
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let quic = raw_quic(&identity, running.address, provider, transport).await;
+    let (mut filling, _unread) = quic.open_bi().await.expect("filling stream");
+    let headers = request_headers_frame(&format!("localhost:{}", running.address.port()));
+    filling.write_all(&headers).await.expect("request headers");
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while quic.stats().udp_rx.bytes <= CLIENT_WINDOW.into() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the first response fills the client window");
+    let (mut oversized, mut answer) = quic.open_bi().await.expect("oversized stream");
+    oversized
+        .write_all(&field_section_frame(30_000))
+        .await
+        .expect("oversized headers");
+    let read = tokio::time::timeout(Duration::from_secs(5), answer.read_to_end(4096))
+        .await
+        .expect("an answer before the deadline");
+    assert_matches!(
+        read,
+        Err(quinn::ReadToEndError::Read(quinn::ReadError::Reset(code)))
+            if code.into_inner() == Code::H3_REQUEST_REJECTED.value()
+    );
+    quic.close(0_u8.into(), b"");
+    let _ = running.stop.send(());
+    running.serving.await.expect("serve");
+}
+
+struct Silent {
+    _held: oneshot::Sender<()>,
+}
+
+impl Body for Silent {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        _context: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        Poll::Pending
+    }
+}
+
+#[tokio::test]
+async fn a_lost_connection_releases_a_response_with_nothing_to_send() {
+    let identity = pair();
+    let (held, released) = oneshot::channel();
+    let held = Mutex::new(Some(held));
+    let running = start(&identity, move |_| {
+        let held = held.lock().expect("held").take().expect("one request");
+        async move { http::Response::new(Silent { _held: held }) }
+    });
+    let (mut sender, quic, driving) = raw_client(&identity, running.address).await;
+    let mut stream = sender
+        .send_request(post_head(running.address, "/silent"))
+        .await
+        .expect("request");
+    let response = stream.recv_response().await.expect("response head");
+    assert_eq!(response.status(), StatusCode::OK);
+    quic.close(0_u8.into(), b"");
+    let dropped = tokio::time::timeout(Duration::from_secs(1), released)
+        .await
+        .expect("the body is released with its connection");
+    assert!(dropped.is_err());
     driving.abort();
     let _ = running.stop.send(());
     running.serving.await.expect("serve");

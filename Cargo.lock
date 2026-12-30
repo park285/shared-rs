@@ -538,7 +538,7 @@ dependencies = [
 
 [[package]]
 name = "iris-shared-gemini"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "http",
  "serde",
@@ -548,7 +548,7 @@ dependencies = [
 
 [[package]]
 name = "iris-shared-h3"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "bytes",
  "h3",
@@ -556,6 +556,7 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
+ "iris-shared-envutil",
  "quinn",
  "rcgen",
  "rustix",

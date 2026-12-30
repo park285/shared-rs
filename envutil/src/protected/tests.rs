@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::fs::{self, Permissions};
 use std::io::ErrorKind;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -87,15 +88,16 @@ fn a_trusted_file_has_no_symlink_anywhere_in_its_path() {
 #[test]
 fn a_trusted_file_may_belong_to_root() {
     let path = Path::new("/etc/hostname");
-    let read = read_protected(path, 1024, FileAccess::TrustedOwner);
-    if rustix::process::geteuid().is_root() || !path.exists() {
+    let present = fs::exists(path).expect("look up /etc/hostname");
+    if rustix::process::geteuid().is_root() || !present {
         return;
     }
+    let read = read_protected(path, 1024, FileAccess::TrustedOwner);
     assert!(read.is_ok(), "{read:?}");
-    assert!(matches!(
+    assert_matches!(
         read_protected(path, 1024, FileAccess::OwnerOnly),
         Err(ReadError::Refused(_))
-    ));
+    );
 }
 
 #[test]
@@ -120,9 +122,9 @@ fn every_access_level_bounds_the_file_and_keeps_io_errors() {
             Some(SecretProblem::TooLarge { limit: LIMIT })
         );
         assert_eq!(problem(dir.path(), access), Some(SecretProblem::NotRegular));
-        assert!(matches!(
+        assert_matches!(
             read_protected(&dir.path().join("missing"), LIMIT, access),
             Err(ReadError::Io { source, .. }) if source.kind() == ErrorKind::NotFound
-        ));
+        );
     }
 }

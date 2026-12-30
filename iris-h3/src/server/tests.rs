@@ -1,6 +1,8 @@
 mod abandoned;
 mod admission;
 mod drain_relay;
+mod handle;
+mod limits;
 mod remote;
 mod response_head;
 mod stalled;
@@ -24,7 +26,7 @@ use http_body::Body;
 use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinHandle;
 
-use super::{Drained, RequestBody, Server, ServerOptions};
+use super::{Drained, RequestBody, Server, ServerHandle, ServerOptions};
 use crate::testing::{Files, Pair, client, files, only, pair, pair_for, read_all};
 use crate::{
     Error, Kind, QuicSettings, client_config, parse_pinned_trust_anchors, parse_trust_anchors,
@@ -36,21 +38,20 @@ struct Running {
     address: SocketAddr,
     stop: oneshot::Sender<()>,
     serving: JoinHandle<Drained>,
+    handle: ServerHandle,
     files: Files,
     _directory: tempfile::TempDir,
 }
 
 fn options(directory: &std::path::Path) -> ServerOptions {
     let paths = files(directory);
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     ServerOptions {
-        address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
-        cert_file: paths.cert,
-        key_file: paths.key,
         reload_interval: Duration::from_millis(100),
         header_read_timeout: Duration::from_millis(200),
         body_read_timeout: Some(Duration::from_millis(200)),
-        max_connections: MAX_CONNECTIONS,
         max_connections_per_peer: MAX_CONNECTIONS,
+        ..ServerOptions::new(address, paths.cert, paths.key, MAX_CONNECTIONS)
     }
 }
 
@@ -103,6 +104,7 @@ where
     B: Body<Data = Bytes> + Send + Unpin + 'static,
 {
     let address = server.local_addr().expect("address");
+    let handle = server.handle();
     let (stop, stopped) = oneshot::channel();
     let serving = tokio::spawn(server.serve(handler, async move {
         let _ = stopped.await;
@@ -112,6 +114,7 @@ where
         address,
         stop,
         serving,
+        handle,
         files: files(directory.path()),
         _directory: directory,
     }
@@ -241,11 +244,40 @@ fn zero_intervals_are_refused() {
         },
         ServerOptions {
             body_read_timeout: Some(Duration::ZERO),
+            ..options(directory.path())
+        },
+        ServerOptions {
+            write_timeout: Some(Duration::ZERO),
+            ..options(directory.path())
+        },
+        ServerOptions {
+            quic: QuicSettings {
+                keep_alive: Some(Duration::ZERO),
+                ..QuicSettings::STACK
+            },
+            ..options(directory.path())
+        },
+        ServerOptions {
+            quic: QuicSettings {
+                idle_timeout: Some(Duration::from_micros(999)),
+                ..QuicSettings::STACK
+            },
             ..base
         },
     ]
     .map(|options| Server::bind(&options).err().map(|error| error.kind()));
-    assert_eq!(refused, [Some(Kind::Config); 3]);
+    assert_eq!(refused, [Some(Kind::Config); 6]);
+}
+
+#[test]
+fn binding_outside_a_runtime_is_an_error() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let identity = pair();
+    files(directory.path()).write(&identity.certificate, &identity.key);
+    let refused = Server::bind(&options(directory.path()))
+        .err()
+        .map(|error| error.kind());
+    assert_eq!(refused, Some(Kind::Failed));
 }
 
 #[tokio::test]

@@ -1,6 +1,6 @@
 [package]
 name = "iris-shared-h3"
-version = "0.4.0"
+version = "0.4.1"
 description = "HTTP/3 over QUIC client and server transport for iris-stack"
 edition.workspace = true
 rust-version.workspace = true
@@ -17,11 +17,12 @@ path = "src/lib.rs"
 
 [features]
 default = ["server", "x509"]
-server = ["dep:zeroize", "tokio/macros"]
+server = ["dep:envutil", "dep:zeroize", "tokio/macros"]
 x509 = ["dep:x509-parser"]
 
 [dependencies]
 bytes = { workspace = true }
+envutil = { workspace = true, optional = true }
 h3 = { workspace = true }
 h3-quinn = { workspace = true }
 http = { workspace = true }

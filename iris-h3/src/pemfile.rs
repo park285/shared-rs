@@ -39,51 +39,34 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
 }
 
 #[cfg(feature = "server")]
-fn read_key_bounded(mut file: File, hint: usize) -> io::Result<zeroize::Zeroizing<Vec<u8>>> {
-    let initial = hint.min(MAX_PEM_BYTES).saturating_add(1);
-    let mut bytes = zeroize::Zeroizing::new(vec![0u8; initial]);
-    let mut filled = 0;
-    loop {
-        if filled == bytes.len() {
-            if bytes.len() > MAX_PEM_BYTES {
-                return Err(io::Error::new(
-                    ErrorKind::FileTooLarge,
-                    format!("larger than {MAX_PEM_BYTES} bytes"),
-                ));
-            }
-            let mut grown = zeroize::Zeroizing::new(vec![0u8; MAX_PEM_BYTES + 1]);
-            grown[..filled].copy_from_slice(&bytes[..filled]);
-            bytes = grown;
-        }
-        match file.read(&mut bytes[filled..]) {
-            Ok(0) => break,
-            Ok(count) => filled += count,
-            Err(error) if error.kind() == ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-    if filled > MAX_PEM_BYTES {
-        return Err(io::Error::new(
-            ErrorKind::FileTooLarge,
-            format!("larger than {MAX_PEM_BYTES} bytes"),
-        ));
-    }
-    bytes.truncate(filled);
-    Ok(bytes)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum KeyFileAccess {
+    #[default]
+    GroupReadable,
+    OwnerOnly,
 }
 
 #[cfg(feature = "server")]
-pub fn read_key(path: &Path) -> io::Result<zeroize::Zeroizing<Vec<u8>>> {
-    use std::os::unix::fs::PermissionsExt;
-    let file = open(path)?;
-    let metadata = file.metadata()?;
-    let mode = metadata.permissions().mode() & 0o7777;
-    if mode & 0o7137 != 0 || mode & 0o400 == 0 {
-        return Err(io::Error::new(
-            ErrorKind::PermissionDenied,
-            "private key permissions are too broad",
-        ));
-    }
-    let hint = usize::try_from(metadata.len()).unwrap_or(MAX_PEM_BYTES);
-    read_key_bounded(file, hint)
+pub fn read_key(path: &Path, access: KeyFileAccess) -> io::Result<zeroize::Zeroizing<Vec<u8>>> {
+    use envutil::{FileAccess, ReadError, SecretProblem, read_protected};
+
+    let limit = MAX_PEM_BYTES as u64;
+    let read = match access {
+        KeyFileAccess::GroupReadable => {
+            let resolved = std::fs::canonicalize(path)?;
+            read_protected(&resolved, limit, FileAccess::GroupReadable)
+        }
+        KeyFileAccess::OwnerOnly => read_protected(path, limit, FileAccess::OwnerOnly),
+    };
+    read.map_err(|error| match error {
+        ReadError::Io { source, .. } => source,
+        ReadError::Refused(SecretProblem::NotRegular) => {
+            io::Error::new(ErrorKind::InvalidInput, error)
+        }
+        ReadError::Refused(SecretProblem::TooLarge { .. }) => {
+            io::Error::new(ErrorKind::FileTooLarge, error)
+        }
+        refused => io::Error::new(ErrorKind::PermissionDenied, refused),
+    })
 }

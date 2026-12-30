@@ -41,6 +41,13 @@ fn events_are_the_same_however_the_body_is_split() {
 }
 
 #[test]
+fn an_empty_data_line_still_carries_data() {
+    let stream = b"data:\n\ndata: \r\n\r\ndata\n\ndata:\ndata:\n\ndata: a\n\n";
+    let expected = ["", "", "", "\n", "a"].map(|data| Some(data.to_owned()));
+    assert_eq!(read(stream, stream.len()), expected);
+}
+
+#[test]
 fn an_unterminated_tail_is_only_an_event_after_the_body_ends() {
     let mut decoder = Decoder::new(ROOMY);
     decoder.feed(b"data: tail\r\n").expect("feed");

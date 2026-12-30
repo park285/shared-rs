@@ -243,6 +243,12 @@ impl Client {
     }
 
     async fn dial(&self) -> Result<Connection, Error> {
+        if self.config.resizes_udp_payloads() && matches!(*self.endpoints(), Endpoints::Shared(_)) {
+            return Err(Error::new(
+                Kind::Config,
+                "a shared h3 client endpoint keeps the default max_udp_payload_size",
+            ));
+        }
         let deadline = handshake_deadline(self.options.handshake_timeout);
         within(deadline, async {
             let (host, prefer_ipv6) = dial_host(&self.options.host);
