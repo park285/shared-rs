@@ -164,7 +164,8 @@ impl Chunk {
         let data = event.data().map_err(|_| {
             ApiError::from_body(event.block()).map_or(DecodeError::Field, DecodeError::Api)
         })?;
-        data.map_or(Ok(None), |data| Self::from_json(&data))
+        data.filter(|data| !data.is_empty())
+            .map_or(Ok(None), |data| Self::from_json(&data))
     }
 }
 

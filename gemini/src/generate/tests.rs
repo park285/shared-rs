@@ -2,13 +2,18 @@ use super::{Chunk, TokenCount, UsageMetadata};
 use crate::sse::{Decoder, Limits};
 use crate::{ApiError, DecodeError};
 
-fn from_stream(body: &[u8]) -> Result<Option<Chunk>, DecodeError> {
+fn stream(body: &[u8]) -> Decoder {
     let mut decoder = Decoder::new(Limits {
         event_bytes: 1 << 10,
         stream_bytes: 1 << 10,
     });
     decoder.feed(body).expect("within limits");
     decoder.finish();
+    decoder
+}
+
+fn from_stream(body: &[u8]) -> Result<Option<Chunk>, DecodeError> {
+    let mut decoder = stream(body);
     Chunk::from_event(decoder.next_event().expect("limits").expect("event"))
 }
 
@@ -78,7 +83,37 @@ fn malformed_chunks_are_told_apart() {
         );
     }
     assert_eq!(from_stream(b"<html>").err(), Some(DecodeError::Field));
-    assert_eq!(from_stream(b"data: {").err(), Some(DecodeError::Syntax));
+    assert_eq!(
+        from_stream(b"data:\nunknown: x\n\n").err(),
+        Some(DecodeError::Field)
+    );
+    for body in [&b"data: {"[..], b"data:  \n\n", b"data:\ndata:\n\n"] {
+        assert_eq!(from_stream(body).err(), Some(DecodeError::Syntax));
+    }
+    assert_eq!(from_stream(b"data: []\n\n").err(), Some(DecodeError::Shape));
+    assert_eq!(Chunk::from_json(b"").err(), Some(DecodeError::Syntax));
+}
+
+#[test]
+fn empty_data_does_not_interrupt_a_stream() {
+    let body = b"data:\n\n: ping\n\ndata: {\"modelVersion\":\"ok\"}\n\ndata: \r\n\r\n";
+    let mut decoder = stream(body);
+    for (data, expected) in [
+        (Some(""), None),
+        (None, None),
+        (Some(r#"{"modelVersion":"ok"}"#), Some("ok")),
+        (Some(""), None),
+    ] {
+        let event = decoder.next_event().expect("limits").expect("event");
+        assert_eq!(
+            event.data().expect("known fields").as_deref(),
+            data.map(str::as_bytes)
+        );
+        let chunk = Chunk::from_event(event).expect("valid event");
+        let model = chunk.map(|chunk| chunk.model_version);
+        assert_eq!(model.as_deref(), expected);
+    }
+    assert!(decoder.next_event().expect("limits").is_none());
 }
 
 #[test]
