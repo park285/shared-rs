@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -63,7 +64,7 @@ async fn a_missing_listener_or_an_unexpected_process_cannot_report_success() {
     let mut sent = Vec::new();
     stream.read_to_end(&mut sent).await.expect("read");
     assert_eq!(sent, b"");
-    assert!(matches!(request(&[]).await, Err(CliError::Usage)));
+    assert_matches!(request(&[]).await, Err(CliError::Usage));
 }
 
 #[tokio::test]

@@ -420,7 +420,7 @@ impl<'a> Renderer<'a> {
             raw.trailing_nl = text.ends_with('\n');
             return;
         }
-        let body = text.strip_suffix('\n').unwrap_or(&text);
+        let body = text.trim_suffix('\n');
         let prev_nl = raw.trailing_nl;
         raw.trailing_nl = text.ends_with('\n');
         let has_content = !body.is_empty();

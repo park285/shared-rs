@@ -5,7 +5,7 @@
 | Rust 구현 | Lean 대응과 독립 명세 |
 |---|---|
 | `State::next`, `Gate::release` | `poll`은 닫힌 수신자를 건너뛴다. `grant`는 높은 우선순위 큐부터 꺼낸다. `poll_spec`, `grant_spec`은 살아 있는 두 목록을 우선순위순으로 이어 붙여 첫 항목을 꺼낸 것과 선택 결과 및 남은 목록이 같음을 보인다. |
-| `Waiting::drop`, `Gate::forget_dropped` | `close_spec`은 닫힌 등록 번호만 생존자 목록에서 제거함을 보인다. `sweep_spec`과 `sweep_idempotent`는 물리적 청소가 생존자 순서를 유지하고 두 번 해도 결과가 같음을 보인다. |
+| `Waiting::abandon`, `Gate::forget_dropped` | `close_spec`은 닫힌 등록 번호만 생존자 목록에서 제거함을 보인다. `sweep_spec`과 `sweep_idempotent`는 물리적 청소가 생존자 순서를 유지하고 두 번 해도 결과가 같음을 보인다. |
 | `Gate::enqueue`와 위 동작의 조합 | `step_spec`은 등록·취소·청소·인계가 관찰 가능한 큐와 선택 결과를 보존함을 보인다. `history_spec`은 귀납으로 모든 단계의 통지 이력과 최종 대기열까지 확장한다. |
 
 `grant_order`는 두 큐의 생존자를 우선순위 순으로 합친 목록에서 첫 항목만 꺼낸다는 사실을 도출한다. `passes_spec`은 새 등록과 취소가 없는 구간에서 인계를 임의의 횟수 `n`만큼 반복한 결과가 그 목록의 앞 `n`개이고 잔여 목록은 나머지와 같음을 보인다. `finite_drain`은 생존자 수만큼 인계하면 빈 통지가 한 번도 없고 모든 생존자가 순서대로 통지되며 생존자가 남지 않음을 증명한다. 실제로 인계 단계가 실행된다는 조건은 별도다.

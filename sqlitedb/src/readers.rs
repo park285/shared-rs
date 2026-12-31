@@ -109,12 +109,6 @@ impl Readers {
     fn lock(&self) -> MutexGuard<'_, Pool> {
         self.pool.lock().unwrap_or_else(PoisonError::into_inner)
     }
-
-    #[cfg(test)]
-    pub fn open_count(&self) -> usize {
-        let pool = self.lock();
-        pool.idle.len() + pool.leased
-    }
 }
 
 impl Idle {
@@ -125,3 +119,6 @@ impl Idle {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

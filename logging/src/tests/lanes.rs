@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Write};
@@ -71,7 +72,7 @@ fn zero_rotation_limits_are_rejected_before_touching_the_disk() {
             .clock(clock as fn() -> SystemTime)
             .time_zone(TimeZone::UTC)
             .build();
-        assert!(matches!(built, Err(Error::InvalidConfig { .. })));
+        assert_matches!(built, Err(Error::InvalidConfig { .. }));
     }
     assert!(!dir.path().join("bot.log").exists());
 }
@@ -96,7 +97,7 @@ fn blank_file_names_name_the_log_dir_and_are_rejected() {
         "{error}"
     );
     let cause = std::error::Error::source(&error).and_then(|source| source.downcast_ref());
-    assert!(matches!(cause, Some(PermError::Directory)), "{cause:?}");
+    assert_matches!(cause, Some(PermError::Directory), "{cause:?}");
 }
 
 struct Exploding;

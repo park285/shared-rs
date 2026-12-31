@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
@@ -267,10 +268,10 @@ fn targets_drop_userinfo_and_accept_any_scheme_case() {
             )),
         ]
     );
-    assert!(matches!(
+    assert_matches!(
         TargetUrl::parse("https://probe.test/ready#sec"),
         Err(UrlError::Fragment)
-    ));
+    );
 }
 
 #[tokio::test]
@@ -283,9 +284,10 @@ async fn a_refused_connection_keeps_its_io_error_as_the_source() {
         .expect_err("refused");
     let cause =
         std::error::Error::source(&error).and_then(|source| source.downcast_ref::<super::Cause>());
-    assert!(
-        matches!(cause, Some(super::Cause::Connect(io)) if io.kind() == std::io::ErrorKind::ConnectionRefused),
-        "{error:?}"
+    assert_matches!(
+        cause,
+        Some(super::Cause::Connect(io)) if io.kind() == std::io::ErrorKind::ConnectionRefused,
+        "{error:?}",
     );
 }
 
@@ -412,10 +414,10 @@ async fn failed_tls_setup_leaves_the_same_settings_ready_for_a_later_fetch() {
     .expect("settings");
     let target = format!("https://{}/ready", server.address);
     let key = HeaderValue::from_static("probe-secret");
-    assert!(matches!(
+    assert_matches!(
         fetch(&target, Some(&key), &settings, soon()).await,
-        Err(Error::Client(ClientError::Tls(_)))
-    ));
+        Err(Error::Client(ClientError::Tls(_))),
+    );
     assert!(settings.pool().is_empty());
 
     std::fs::copy(&server.certificate, path).expect("provide test CA");

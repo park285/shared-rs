@@ -1,3 +1,4 @@
+use std::assert_matches;
 use tempfile::TempDir;
 
 use super::{count, db_path, exec, open, options, query};
@@ -141,7 +142,7 @@ async fn migrate_rejects_foreign_key_violations() {
             transaction.execute("INSERT INTO c VALUES (5)", [])
         })
         .await;
-    assert!(matches!(rejected, Err(Error::ForeignKeyViolation { .. })));
+    assert_matches!(rejected, Err(Error::ForeignKeyViolation { .. }));
     assert_eq!(
         (
             count(&db, "sqlitedb_migrations").await,

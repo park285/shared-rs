@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::fs::{self, DirBuilder, Permissions};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::time::Duration;
@@ -185,10 +186,7 @@ async fn open_rejects_a_shared_directory() {
     fs::create_dir(path.directory()).expect("database directory");
     fs::set_permissions(path.directory(), Permissions::from_mode(0o750)).expect("mode");
     let opened = Db::<Owner>::open(path, options()).await;
-    assert!(matches!(
-        opened,
-        Err(Error::SharedDirectory { mode: 0o750, .. })
-    ));
+    assert_matches!(opened, Err(Error::SharedDirectory { mode: 0o750, .. }));
 }
 
 #[tokio::test]

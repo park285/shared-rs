@@ -1,5 +1,6 @@
 use serde::Serialize;
 use serde_json::json;
+use std::assert_matches;
 
 use super::{Bundle, Contract, Entry, Error, Key, Message, Problem, Scope, Spec};
 
@@ -117,15 +118,15 @@ fn overrides_follow_exact_locale_and_variant() {
 fn malformed_placeholders_fail_before_activation() {
     let spec = Spec::simple(key("bot.status"), &["Name"]);
     for body in ["{}", "{Name", "}", "{{Name}}", "{Name}{a.b}", "{1}"] {
-        assert!(matches!(problem(spec.clone(), body), Problem::Syntax));
+        assert_matches!(problem(spec.clone(), body), Problem::Syntax);
     }
 }
 
 #[test]
 fn undeclared_and_missing_names_fail_before_activation() {
     let spec = Spec::simple(key("bot.status"), &["Name"]);
-    assert!(matches!(problem(spec.clone(), "{name}"), Problem::Unknown(n) if n == "name"));
-    assert!(matches!(problem(spec, "hello"), Problem::Omitted(n) if n == "Name"));
+    assert_matches!(problem(spec.clone(), "{name}"), Problem::Unknown(n) if n == "name");
+    assert_matches!(problem(spec, "hello"), Problem::Omitted(n) if n == "Name");
 }
 
 #[test]
@@ -143,13 +144,13 @@ fn optional_fields_need_not_appear_and_missing_values_do_not_leak_placeholders()
         "3 / 3"
     );
     for args in [json!({}), json!({"count":null}), json!({"count":[]})] {
-        assert!(matches!(
+        assert_matches!(
             view.render_key("vote", &args),
             Err(Error::Template {
                 problem: Problem::Argument(_),
                 ..
-            })
-        ));
+            }),
+        );
     }
 }
 
@@ -159,7 +160,7 @@ fn complete_unique_base_and_known_keys_are_required() {
     let base = text("a", Scope::Base, "a");
     let mut wrong = bundle(vec![base.clone()]);
     wrong.contract_id = "other".into();
-    assert!(matches!(contract.validate(wrong), Err(Error::Bundle)));
+    assert_matches!(contract.validate(wrong), Err(Error::Bundle));
     for entries in [
         vec![],
         vec![text("a", Scope::Global, "g")],
@@ -177,9 +178,9 @@ fn limits_cover_source_samples_and_runtime_utf8_bytes() {
     let mut spec = Spec::simple(key("x"), &["v"]);
     spec.max_source_bytes = 3;
     spec.max_output_bytes = 3;
-    assert!(matches!(problem(spec.clone(), "{v}!"), Problem::TooLong));
+    assert_matches!(problem(spec.clone(), "{v}!"), Problem::TooLong);
     spec.samples = vec![json!({"v":""}), json!({"v":"안녕"})];
-    assert!(matches!(problem(spec.clone(), "{v}"), Problem::TooLong));
+    assert_matches!(problem(spec.clone(), "{v}"), Problem::TooLong);
     spec.samples.pop();
     let catalog = Contract::new("game", [spec])
         .unwrap()
@@ -203,11 +204,11 @@ fn jinja_spec() -> Spec {
 #[test]
 fn jinja_rejects_unavailable_variables_including_sample_failures() {
     let spec = jinja_spec();
-    assert!(matches!(
+    assert_matches!(
         problem(spec.clone(), "{{ names }}{{ secret }}"),
         Problem::Unknown(_)
-    ));
-    assert!(matches!(problem(spec, "{{ names[0] }}"), Problem::Jinja(_)));
+    );
+    assert_matches!(problem(spec, "{{ names[0] }}"), Problem::Jinja(_));
 }
 
 #[cfg(feature = "minijinja")]
@@ -226,13 +227,13 @@ fn jinja_runtime_is_strict_and_bounded() {
         "<a>b\n"
     );
     assert!(view.render_key("x", &json!({})).is_err());
-    assert!(matches!(
+    assert_matches!(
         view.render_key("x", &json!({"names":["12345678"]})),
         Err(Error::Template {
             problem: Problem::TooLong,
             ..
-        })
-    ));
+        }),
+    );
 }
 
 #[test]
@@ -329,13 +330,13 @@ fn paired_channels_must_cover_the_same_variants_per_locale() {
         },
         text("post", channel.clone(), "custom"),
     ]);
-    assert!(matches!(
+    assert_matches!(
         contract.validate(candidate.clone()),
         Err(Error::Template {
             problem: Problem::ChannelVariants,
             ..
-        })
-    ));
+        }),
+    );
     candidate.entries.push(Entry {
         key: rich,
         scope: channel,
@@ -389,10 +390,10 @@ fn channel_variants_compare_channel_ids_within_each_name_and_locale() {
         "base"
     );
     entries.last_mut().unwrap().scope = Scope::Channel("B".into());
-    assert!(matches!(
+    assert_matches!(
         contract.validate(bundle(entries)),
-        Err(Error::Template { key, problem: Problem::ChannelVariants }) if key == keys[2]
-    ));
+        Err(Error::Template { key, problem: Problem::ChannelVariants }) if key == keys[2],
+    );
 }
 
 #[test]

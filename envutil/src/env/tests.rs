@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
@@ -45,11 +46,8 @@ fn parse_and_parse_or_handle_typed_values() {
         ],
         [Some(-7), None]
     );
-    assert!(matches!(env.parse::<i64>("BAD"), Err(Error::Parse { .. })));
-    assert!(matches!(
-        env.parse::<i64>("OVERFLOW"),
-        Err(Error::Parse { .. })
-    ));
+    assert_matches!(env.parse::<i64>("BAD"), Err(Error::Parse { .. }));
+    assert_matches!(env.parse::<i64>("OVERFLOW"), Err(Error::Parse { .. }));
 }
 
 #[test]
@@ -72,7 +70,7 @@ fn booleans_accept_standard_spellings() {
     assert_eq!(trues, [Some(true); 5]);
     assert_eq!(falses, [Some(false); 5]);
     assert_eq!(env.bool("UNSET").expect("unset"), None);
-    assert!(matches!(env.bool("BAD"), Err(Error::Parse { .. })));
+    assert_matches!(env.bool("BAD"), Err(Error::Parse { .. }));
 }
 
 #[test]
@@ -104,22 +102,16 @@ fn non_utf8_values_and_paths_behave_consistently() {
             None,
         )
     );
-    assert!(matches!(
-        env.parse::<i64>("RAW"),
-        Err(Error::NotUtf8 { .. })
-    ));
-    assert!(matches!(env.bool("RAW"), Err(Error::NotUtf8 { .. })));
-    assert!(matches!(env.require("RAW"), Err(Error::NotUtf8 { .. })));
+    assert_matches!(env.parse::<i64>("RAW"), Err(Error::NotUtf8 { .. }));
+    assert_matches!(env.bool("RAW"), Err(Error::NotUtf8 { .. }));
+    assert_matches!(env.require("RAW"), Err(Error::NotUtf8 { .. }));
 }
 
 #[test]
 fn secret_rejects_conflict_and_reads_inline_or_unset() {
     let conflict = env(&[("TOKEN", "inline-secret"), ("TOKEN_FILE", "/nowhere")]);
     let inline = env(&[("TOKEN", " inline-secret ")]);
-    assert!(matches!(
-        conflict.secret("TOKEN"),
-        Err(Error::Conflict { ref key }) if key == "TOKEN"
-    ));
+    assert_matches!(conflict.secret("TOKEN"), Err(Error::Conflict { ref key }) if key == "TOKEN");
     assert!(Env::default().secret("TOKEN").expect("unset").is_none());
     let read = inline.secret("TOKEN").expect("inline").expect("some");
     assert_eq!(read.expose(), "inline-secret");
@@ -133,8 +125,8 @@ fn get_and_require_handle_blank_and_missing() {
         [Some("value"), None, None]
     );
     assert_eq!(env.require("SET").expect("present"), "value");
-    assert!(matches!(env.require("BLANK"), Err(Error::Missing { .. })));
-    assert!(matches!(env.require("UNSET"), Err(Error::Missing { .. })));
+    assert_matches!(env.require("BLANK"), Err(Error::Missing { .. }));
+    assert_matches!(env.require("UNSET"), Err(Error::Missing { .. }));
 }
 
 #[test]

@@ -1,5 +1,6 @@
 mod distribution;
 
+use std::assert_matches;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -98,10 +99,10 @@ async fn preview_publish_and_restore_keep_whole_snapshots() {
     assert_eq!(store.snapshot().generation, 3);
     assert_eq!(store.snapshot().bundle(), first.bundle());
     assert_eq!(store.rollback(op("undo", 2), 1).await.unwrap(), undo);
-    assert!(matches!(
+    assert_matches!(
         store.publish(op("stale", 1), bundle("late")).await,
-        Err(Error::Conflict { actual: 3, .. })
-    ));
+        Err(Error::Conflict { actual: 3, .. }),
+    );
 }
 
 #[tokio::test]
@@ -130,15 +131,15 @@ async fn same_operation_is_idempotent_across_reordering_and_later_edits() {
     assert_eq!(render(&store.snapshot()), "first room {x}");
     let mut different = op("edit", 1);
     different.actor = "other".into();
-    assert!(matches!(
+    assert_matches!(
         store.publish(different, next.clone()).await,
         Err(Error::OperationConflict)
-    ));
+    );
     next.entries[0].body.push('!');
-    assert!(matches!(
+    assert_matches!(
         store.publish(op("edit", 1), next).await,
         Err(Error::OperationConflict)
-    ));
+    );
     assert_eq!(store.history(None, 10).await.unwrap().len(), 3);
 }
 
@@ -156,13 +157,13 @@ async fn concurrent_editors_cannot_publish_from_the_same_generation() {
     } else {
         (right, left)
     };
-    assert!(matches!(
+    assert_matches!(
         loser,
         Err(Error::Conflict {
             expected: 1,
             actual: 2
-        })
-    ));
+        }),
+    );
     assert_eq!(store.snapshot().bundle().id, winner.unwrap().bundle_id);
     assert_eq!(store.status().await.unwrap().stored_generation, 2);
     let count: i64 = Connection::open(path)
@@ -181,20 +182,20 @@ async fn invalid_edits_and_late_sql_errors_leave_no_partial_bundle() {
     let mut broken = bundle("next");
     broken.entries[2].body = "{enrty}".into();
     assert!(store.preview(broken.clone()).is_err());
-    assert!(matches!(
+    assert_matches!(
         store.publish(op("edit", 1), broken).await,
         Err(Error::Template(_))
-    ));
+    );
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch(
         "CREATE TRIGGER stop BEFORE INSERT ON template_publication
         BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
     )
     .unwrap();
-    assert!(matches!(
+    assert_matches!(
         store.publish(op("edit", 1), bundle("next")).await,
         Err(Error::Sql(_))
-    ));
+    );
     assert!(Arc::ptr_eq(&store.snapshot(), &active));
     assert_eq!(store.operation("edit").await.unwrap(), None);
     conn.execute_batch("DROP TRIGGER stop").unwrap();
@@ -206,10 +207,10 @@ async fn invalid_edits_and_late_sql_errors_leave_no_partial_bundle() {
 async fn initialization_is_explicit_and_reopen_revalidates_the_contract() {
     let dir = TempDir::new().unwrap();
     let path = path(&dir);
-    assert!(matches!(
+    assert_matches!(
         SqliteStore::open(&path, contract()).await,
         Err(Error::NotFound)
-    ));
+    );
     assert!(!path.exists());
     let mut invalid = bundle("init");
     invalid.entries.clear();
@@ -228,10 +229,10 @@ async fn initialization_is_explicit_and_reopen_revalidates_the_contract() {
             .is_err()
     );
     let other = Contract::new("game/1", [Spec::simple(key(), &["question"])]).unwrap();
-    assert!(matches!(
+    assert_matches!(
         SqliteStore::open(&path, other).await,
         Err(Error::Template(_))
-    ));
+    );
     let store = SqliteStore::open(&path, contract()).await.unwrap();
     assert_eq!(render(&store.snapshot()), "first room {x}");
 }
@@ -276,7 +277,7 @@ async fn reconciliation_validates_before_swapping_and_preserves_last_good_snapsh
         INSERT INTO template_publication VALUES (4,'bad','publish','b','fp','a','r',0);",
     )
     .unwrap();
-    assert!(matches!(store.reconcile().await, Err(Error::Template(_))));
+    assert_matches!(store.reconcile().await, Err(Error::Template(_)));
     assert_eq!(render(&store.snapshot()), "first room {x}");
     let status = store.status().await.unwrap();
     assert_eq!(status.stored_generation, 4);
@@ -330,10 +331,10 @@ async fn uncertain_outcomes_require_a_matching_durable_operation() {
     .await
     .unwrap();
     let db = &store.inner.db;
-    assert!(matches!(
+    assert_matches!(
         request.recover(db, InvalidQuery).await,
         Err(Error::CommitUnknown { .. })
-    ));
+    );
     assert_eq!(store.history(None, 10).await.unwrap().len(), 1);
     let record = store.publish(op("edit", 1), bundle("next")).await.unwrap();
     assert_eq!(request.recover(db, InvalidQuery).await.unwrap(), record);
@@ -345,10 +346,10 @@ async fn uncertain_outcomes_require_a_matching_durable_operation() {
     )
     .await
     .unwrap();
-    assert!(matches!(
+    assert_matches!(
         other.recover(db, InvalidQuery).await,
         Err(Error::OperationConflict)
-    ));
+    );
     assert_eq!(store.history(None, 10).await.unwrap().len(), 2);
 }
 
@@ -365,10 +366,10 @@ async fn failed_open_closes_database_without_leaving_wal_companions() {
     assert!(!shm.exists());
 
     let other = Contract::new("game/1", [Spec::simple(key(), &["question"])]).unwrap();
-    assert!(matches!(
+    assert_matches!(
         SqliteStore::open(&db_path, other).await,
         Err(Error::Template(_))
-    ));
+    );
     assert!(!wal.exists());
     assert!(!shm.exists());
 }

@@ -26,7 +26,7 @@ pub fn resolve_with_localtime(tz: Option<&OsStr>, localtime: &Path) -> Result<Ti
         return Ok(TimeZone::UTC);
     }
     let bytes = tz.as_encoded_bytes();
-    let trimmed = bytes.strip_prefix(b":").unwrap_or(bytes);
+    let trimmed = bytes.trim_prefix(b":");
     if trimmed.is_empty() {
         return Ok(TimeZone::UTC);
     }

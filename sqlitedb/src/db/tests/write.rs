@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -58,7 +59,7 @@ async fn write_rolls_back_on_error() {
             Err::<(), _>("stop")
         })
         .await;
-    assert!(matches!(written, Err(WriteError::Aborted("stop"))));
+    assert_matches!(written, Err(WriteError::Aborted("stop")));
     assert_eq!(count(&db, "t").await, 0);
     db.close().await.expect("close");
 }
@@ -98,10 +99,7 @@ async fn write_reports_the_deadline_while_the_database_is_locked() {
         .execute_batch("ROLLBACK")
         .expect("release the write lock");
     drop(holder);
-    assert!(matches!(
-        written,
-        Err(WriteError::NotStarted(Error::Deadline))
-    ));
+    assert_matches!(written, Err(WriteError::NotStarted(Error::Deadline)));
     assert!(waited < opts.busy_timeout, "{waited:?}");
     db.close().await.expect("close");
 }
@@ -177,7 +175,7 @@ async fn a_statement_interrupted_by_the_deadline_expires_the_write() {
             transaction.execute(ENDLESS_INSERT, [])
         })
         .await;
-    assert!(matches!(written, Err(WriteError::Expired)), "{written:?}");
+    assert_matches!(written, Err(WriteError::Expired), "{written:?}");
     assert_eq!(count(&db, "t").await, 0);
     db.close().await.expect("close");
 }
@@ -218,7 +216,7 @@ async fn statements_after_an_interrupt_do_not_commit() {
             Ok::<_, &str>((interrupted, late))
         })
         .await;
-    assert!(matches!(written, Err(WriteError::Expired)), "{written:?}");
+    assert_matches!(written, Err(WriteError::Expired), "{written:?}");
     assert_eq!(count(&db, "t").await, 0);
     db.close().await.expect("close");
 }
@@ -255,7 +253,7 @@ async fn a_write_past_its_deadline_is_rolled_back() {
             Ok::<_, rusqlite::Error>(())
         })
         .await;
-    assert!(matches!(written, Err(WriteError::Expired)));
+    assert_matches!(written, Err(WriteError::Expired));
     assert_eq!(count(&db, "t").await, 0);
     db.close().await.expect("close");
 }
@@ -275,7 +273,7 @@ async fn a_failed_commit_reports_an_unknown_outcome_and_the_next_write_still_run
             transaction.execute("INSERT INTO child VALUES (1)", [])
         })
         .await;
-    assert!(matches!(written, Err(WriteError::CommitUnknown(_))));
+    assert_matches!(written, Err(WriteError::CommitUnknown(_)));
     assert!(!db.inner.writer.is_open());
     assert_eq!(count(&db, "child").await, 0);
     let after = db
@@ -371,10 +369,10 @@ async fn close_passes_queued_normal_writes_but_follows_earlier_high_priority_wri
     drop(permit);
     high.await.expect("high priority write");
     close.await.expect("join").expect("close");
-    assert!(matches!(
+    assert_matches!(
         normal.await.expect("join"),
         Err(WriteError::NotStarted(Error::Closed))
-    ));
+    );
     let reopened = open(&path, &options()).await;
     let remaining: String = query(&reopened, "SELECT group_concat(v) FROM t".to_owned()).await;
     assert_eq!(remaining, "2");

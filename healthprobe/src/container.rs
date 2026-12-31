@@ -204,8 +204,6 @@ async fn exchange(socket: &str, pid: i32, message: &[u8]) -> io::Result<()> {
     if reply == SUCCESS {
         Ok(())
     } else {
-        Err(io::Error::other(
-            String::from_utf8_lossy(&reply).into_owned(),
-        ))
+        Err(io::Error::other(String::from_utf8_lossy_owned(reply)))
     }
 }
