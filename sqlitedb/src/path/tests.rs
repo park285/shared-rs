@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
@@ -36,7 +37,7 @@ fn rejects_root_empty_relative_dot_and_unclean_paths() {
         );
     }
     let nul = PathBuf::from(OsString::from_vec(b"/srv/state\0.db".to_vec()));
-    assert!(matches!(DbPath::try_from(nul), Err(Error::InvalidPath(_))));
+    assert_matches!(DbPath::try_from(nul), Err(Error::InvalidPath(_)));
 }
 
 #[test]

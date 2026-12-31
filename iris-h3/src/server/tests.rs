@@ -8,6 +8,7 @@ mod response_head;
 mod stalled;
 mod streaming;
 
+use std::assert_matches;
 use std::future::poll_fn;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::num::NonZeroUsize;
@@ -712,14 +713,12 @@ async fn a_data_frame_cut_short_by_fin_closes_the_connection_with_frame_error() 
         .await
         .expect("the server answers the truncated frame");
     let frame_error = quinn::VarInt::from_u32(0x106);
-    assert!(
-        matches!(
-            &outcome,
-            Err(quinn::ReadToEndError::Read(quinn::ReadError::ConnectionLost(
-                quinn::ConnectionError::ApplicationClosed(close)
-            ))) if close.error_code == frame_error
-        ),
-        "{outcome:?}"
+    assert_matches!(
+        &outcome,
+        Err(quinn::ReadToEndError::Read(quinn::ReadError::ConnectionLost(
+            quinn::ConnectionError::ApplicationClosed(close)
+        ))) if close.error_code == frame_error,
+        "{outcome:?}",
     );
     let (mut sender, _quic, driving) = raw_client(&identity, running.address).await;
     let mut stream = sender

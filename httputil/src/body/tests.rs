@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::pin::Pin;
@@ -256,10 +257,7 @@ async fn total_byte_overflow_at_u64_max_is_rejected() {
         ]),
     };
     let outcome = read_limited(body, u64::MAX).await;
-    assert!(matches!(
-        outcome,
-        Err(ReadError::TooLarge { limit: u64::MAX })
-    ));
+    assert_matches!(outcome, Err(ReadError::TooLarge { limit: u64::MAX }));
 }
 
 #[tokio::test]

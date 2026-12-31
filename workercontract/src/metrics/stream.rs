@@ -1,5 +1,5 @@
 use std::fmt;
-use std::ops::Range;
+use std::range::Range;
 use std::sync::LazyLock;
 
 use super::samples::{self, Label, ProfileObservation, WorkerObservation};
@@ -75,7 +75,7 @@ fn append_labels(
     if trailing_comma {
         text.push(',');
     }
-    Ok(start..text.len())
+    Ok(Range::from(start..text.len()))
 }
 
 #[derive(Default)]
@@ -102,13 +102,13 @@ impl EncodedLabels {
             write_labels(out, before_queue)?;
             out.write_char(',')?;
         }
-        out.write_str(&self.text[worker.queue.clone()])?;
+        out.write_str(&self.text[worker.queue])?;
         if !after_queue.is_empty() {
             write_labels(out, after_queue)?;
             out.write_char(',')?;
         }
-        out.write_str(&self.text[self.process.clone()])?;
-        out.write_str(&self.text[worker.id.clone()])
+        out.write_str(&self.text[self.process])?;
+        out.write_str(&self.text[worker.id])
     }
 }
 
