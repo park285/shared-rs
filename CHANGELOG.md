@@ -3,6 +3,7 @@
 ## 미출시
 
 - 내부 구현을 Rust 1.101 표준 API(`DropGuard`, `array_windows` 등)로 정리했습니다. 공개 API와 동작은 같습니다.
+- `healthprobe`, `iris-h3`, `logging`, `sqlitedb` 시험의 고정 대기를 신호 대기와 가상 시계로 바꿨습니다. 공개 API와 동작은 같습니다.
 
 ## v0.4.5 - 2026-12-30
 

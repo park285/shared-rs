@@ -144,6 +144,10 @@ impl Gate {
         state.high.len() + state.normal.len()
     }
 
+    pub fn waiting_high(&self) -> usize {
+        self.lock().high.len()
+    }
+
     pub fn is_held(&self) -> bool {
         self.lock().held
     }

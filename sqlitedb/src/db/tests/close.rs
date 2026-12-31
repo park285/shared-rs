@@ -100,22 +100,26 @@ async fn a_closed_database_rejects_work() {
     );
 }
 
-fn hold_writer(
-    db: &Arc<Db<Owner>>,
-    held: Duration,
-) -> (oneshot::Receiver<()>, tokio::task::JoinHandle<()>) {
+type Held = (
+    oneshot::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+    tokio::task::JoinHandle<()>,
+);
+
+fn hold_writer(db: &Arc<Db<Owner>>) -> Held {
     let (entered, started) = oneshot::channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
     let db = Arc::clone(db);
     let task = tokio::spawn(async move {
         db.write(WriteOptions::default(), move |_| {
             entered.send(()).expect("entered");
-            std::thread::sleep(held);
+            held.recv().ok();
             Ok::<_, &str>(())
         })
         .await
         .expect("held write");
     });
-    (started, task)
+    (started, release, task)
 }
 
 async fn reopen(path: &crate::DbPath, options: &crate::Options) -> Result<Db<Owner>, Error> {
@@ -136,11 +140,12 @@ async fn a_dropped_close_still_finishes() {
     let path = db_path(&dir);
     let opts = options();
     let db = Arc::new(open(&path, &opts).await);
-    let (started, holder) = hold_writer(&db, Duration::from_millis(300));
+    let (started, release, holder) = hold_writer(&db);
     started.await.expect("started");
     let abandoned = tokio::time::timeout(Duration::from_millis(50), db.close())
         .await
         .is_err();
+    drop(release);
     holder.await.expect("holder");
     let reopened = reopen(&path, &opts).await;
     assert!(
@@ -188,7 +193,7 @@ async fn an_admitted_read_does_not_open_a_connection_after_close() {
 async fn work_arriving_while_close_waits_is_refused() {
     let dir = TempDir::new().expect("dir");
     let db = Arc::new(open(&db_path(&dir), &options()).await);
-    let (started, holder) = hold_writer(&db, Duration::from_millis(300));
+    let (started, release, holder) = hold_writer(&db);
     started.await.expect("started");
     let closing = db.close();
     tokio::pin!(closing);
@@ -199,6 +204,7 @@ async fn work_arriving_while_close_waits_is_refused() {
     let written = db
         .write(WriteOptions::default(), |_| Ok::<_, &str>(()))
         .await;
+    drop(release);
     holder.await.expect("holder");
     let closed = closing.await;
     assert!(

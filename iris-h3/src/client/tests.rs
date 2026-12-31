@@ -713,7 +713,11 @@ fn close_racing_with_post_dial_cache_store_closes_the_fresh_connection() {
         .accepted
         .recv_timeout(Duration::from_secs(2))
         .expect("server accepts");
-    std::thread::sleep(Duration::from_millis(50));
+    let dialed_by = std::time::Instant::now() + Duration::from_secs(2);
+    while client.closed.receiver_count() > 0 {
+        assert!(std::time::Instant::now() < dialed_by, "dial did not finish");
+        std::thread::yield_now();
+    }
     client.closed.send_replace(true);
     drop(hold);
     let dialed = connecting.join().expect("connect thread");

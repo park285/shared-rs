@@ -129,7 +129,10 @@ fn abandon_stops_worker_loop_without_double_counting() {
         .read(true)
         .open(&fifo)
         .expect("open fifo");
-    thread::sleep(Duration::from_millis(50));
+    assert!(
+        stalled.stopped.wait(CLOSE_TIMEOUT),
+        "writer loop did not stop"
+    );
     assert_eq!(
         counters.file_dropped.load(Ordering::Relaxed),
         dropped_after_abandon
