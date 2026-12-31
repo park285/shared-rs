@@ -10,12 +10,12 @@
 |---|---|---|
 | `iris-shared-cache` | `cache` | zero-`unsafe` SIEVE 축출 캐시, 동기·비동기 SingleFlight 요청 병합, 스코프 세대 펜스 |
 | `iris-shared-envutil` | `envutil` | 불변 환경 스냅샷, `SecretString`, `FromStr` 파싱, dotenv 로더 |
-| `iris-shared-gemini` | `gemini` | Gemini SSE 분리와 응답 해석, Decisions 400 본문 해석, Vertex 주소 |
 | `iris-shared-healthprobe` | `healthprobe` | 컨테이너 HTTP/1.1·HTTP/3 상태 확인 실행기(`TargetUrl`, `ClientPool`, `ExitCode`) |
 | `iris-shared-httputil` | `httputil` | `checked_add` 제한 본문 읽기와 HMAC 블라인딩 상수 시간 비교 |
 | `iris-shared-h3` | `iris_h3` | `TrustAnchors`·`CanonicalIp`·풀듀플렉스 스트리밍 기반 HTTP/3 클라이언트·서버 |
 | `iris-shared-jsonv` | `jsonv` | 단일 패스 RFC 8259 검증기, `serde::Deserializer`, `RawJson` |
 | `iris-shared-kakaoformat` | `kakaoformat` | 단일 패스 `pulldown_cmark` 기반 KakaoTalk 평문 렌더러 |
+| `iris-shared-llm` | `llm` | Gemini·Vertex AI, OpenAI Responses, Anthropic Messages의 요청·응답과 SSE 해석 |
 | `iris-shared-logging` | `logging` | 논블로킹 `try_send` JSON 로거, 콘솔·systemd 저널 출력, `jiff` DST 시간대, 비밀 가림, 파일 회전 |
 | `iris-shared-sqlitedb` | `sqlitedb` | Type-State(`Db<Owner>`/`Db<Attached>`) SQLite WAL 풀, 마이그레이션, 트랜잭션 |
 | `iris-shared-templates` | `templates` | 메시지 명세 검증과 방별 렌더링, 선택 기능인 MiniJinja |
@@ -52,7 +52,7 @@ bash scripts/ci/verify-tools.sh formal --require tla/SqliteWriterGate --require 
 |---|---|
 | `cache` | `SieveCache`는 항목 수·총 바이트·단일 항목 크기를 제한합니다. `insert_at` 등으로 TTL 만료 순서가 뒤바뀌어도 목록 중간에 만료 항목이 생길 수 있는 시각까지는 전체 검사를 건너뜁니다. `purge_expired_into`는 만료 항목을 최근에 넣은 순서로 돌려줍니다. `ConcurrentSieveCache`는 `RwLock`으로 접근을 조정합니다. 같은 키의 초기화 함수는 동시에 실행될 수 있습니다. 작업 자체를 합칠 때는 `SyncFlight` 또는 `tokio` 기능의 `SingleFlight`를 사용합니다. `Generations`는 64개 스트라이프로 커밋을 조정합니다. |
 | `envutil` | `Env::parse<T>`는 `FromStr`로 값을 해석하고 `Env::path`는 OS 경로를 보존합니다. `Env::secret`의 결과인 `SecretString`은 `Debug` 출력에서 값을 가리고 해제 시 내용을 지웁니다. `read_protected`는 `FileAccess`로 고른 권한 조건에 맞는 파일만 크기 한도 안에서 읽습니다. `TrustedOwner`는 소유자가 root이거나 실행 사용자인 파일만 받고 경로의 심볼릭 링크를 거부하며, Linux 5.6 이상에서 동작합니다. `duration`은 `1m30s` 형식의 기간을 해석하고 출력합니다. |
-| `gemini` | `sse::Decoder`는 조각을 받을 때마다 `feed`, 본문이 끝나면 `finish`를 부르고 `next_event`로 꺼냅니다. 한도를 넘으면 `LimitError`를 돌려줍니다. `Chunk::from_event`는 데이터가 없거나 비었거나 `null`인 이벤트에 `None`을 돌려줍니다. HTTP 전송, 재시도, 인증 정보와 종료 사유의 해석은 호출하는 쪽에서 정합니다. |
+| `llm` | `gemini`는 Vertex 주소·생성 응답·Decisions 오류를, `openai`와 `anthropic`은 구조화 출력과 스트림을 해석합니다. `Usage`에서 미보고 값은 `None`이며 `0`과 다릅니다. `ErrorKind`로 거절·한도·미완료·형식 오류를 구분합니다. |
 | `jsonv` | `Syntax::STRICT`와 `STRICT_EXACT`는 이스케이프를 해석한 뒤 같은 객체 안의 중복 키를 거부합니다. 작은 객체는 키 목록을 사용하고, 커지면 해시 집합으로 전환합니다. 이스케이프가 없는 문자열은 원문에서 빌릴 수 있습니다. 건너뛴 필드와 `RawJson`에도 문자열, 숫자와 중복 키 검사를 적용합니다. |
 | `httputil` | `read_limited`는 선언된 크기 하한과 실제로 수신한 바이트 합계를 검사합니다. 단일 `Bytes` 프레임은 그대로 반환하며 두 번째 유효 프레임에서 병합 버퍼를 만듭니다. `constant_time_eq`는 HMAC-SHA256 결과를 상수 시간에 비교합니다. |
 | `kakaoformat` | `render`는 `pulldown_cmark` 이벤트를 처리합니다. `escape_markdown`은 줄 시작과 목록 번호를 구분하고, `code_ranges`는 원본의 코드 구간을 반환합니다. |
@@ -63,6 +63,20 @@ bash scripts/ci/verify-tools.sh formal --require tla/SqliteWriterGate --require 
 | `templates` | `Contract`가 키별 변수, 샘플과 길이 제한을 검사합니다. `Catalog`는 언어와 서식이 같은 문구에서 방별 우선순위를 적용합니다. |
 | `templates_sqlite` | `SqliteStore`가 묶음과 게시 순번을 함께 커밋합니다. 새 판본을 적용한 뒤에도 진행 중인 요청은 기존 스냅샷을 유지합니다. `OfflineStore`는 저장소를 연 프로세스가 없을 때 파일을 바꾸지 않고 게시본을 읽습니다. |
 | `workercontract` | `Registry::metrics`와 `Registry::write_prometheus`는 한 번 수집할 때 작업자별 상태를 한 번씩 읽어 같은 20종의 지표를 구성합니다. `DiagnosticsEnvelope::write_prometheus`는 이미 만든 진단에서 같은 지표를 출력하며, 진단과 프로필의 작업자 목록이 다르면 `fmt::Error`를 반환합니다. 스트리밍 경로는 작업자별 관측값과 인코딩한 라벨을 보관합니다. `QueueSampler::sample`은 해당 조회 결과를, `latest()`는 완료한 조회 중 `SampleTime::mono`가 가장 늦은 시도의 상태를 반환합니다. 시각이 같으면 마지막에 완료한 조회를 따릅니다. 늦게 도착한 과거 성공은 최신 실패를 덮지 않으며 마지막 성공 시각만 갱신할 수 있습니다. 프로필만 검사하면 기본 기능 `http`와 `tokio`를 끌 수 있습니다. |
+
+### LLM 프로토콜 전환
+
+`iris-shared-gemini` 대신 `iris-shared-llm`을 사용합니다. 기존 `gemini::sse`는 `llm::sse`로, 나머지 `gemini::…`는 `llm::gemini::…`로 옮겼습니다. `UsageMetadata::usage()`로 공통 사용량을 얻은 뒤 `reported()`로 입력과 출력이 모두 보고됐는지 확인합니다.
+
+게시 전에는 `make llm-snapshot OUT=<새 디렉터리>`로 Cargo 패키지에서 소스와 독립 빌드용 `Cargo.toml`을 추출합니다. Cargo가 이전 빌드를 재사용하지 않도록 소스의 수정 시각은 추출 시점으로 설정합니다. ChatBotRs·TwentyQ·Hololive의 `crates/iris-shared-llm`을 같은 결과물로 갱신한 뒤 각 봇에서 잠금 파일과 공유 크레이트의 재컴파일 여부를 확인합니다.
+
+사본은 게시하지 않으며 `jsonv`는 crates.io에서 가져옵니다. `iris-shared-llm`이 게시되면 먼저 각 봇의 의존성을 게시 버전으로 전환하고 잠금 파일을 갱신한 뒤 사본과 해당 워크스페이스 항목을 제거합니다.
+
+`llm::sse::Decoder`는 Gemini 이벤트 원문을 보존합니다. `feed` 후 `next_event`로 비우고 본문이 끝나면 `finish` 후 남은 이벤트를 읽습니다. 이벤트 한도에는 구분자를 넣지 않지만 스트림 한도에는 수신한 모든 바이트를 넣습니다. 이벤트 이름이 필요한 Responses·Messages에는 `llm::sse::named::Decoder`를 사용합니다.
+
+`llm::openai`와 `llm::anthropic`의 `structured_request`는 도구 없는 비스트리밍 요청을 만들고, `structured_response`는 정상 종료한 응답의 텍스트와 사용량을 돌려줍니다. Responses는 중간 설명을 포함한 모든 메시지의 형식을 검증하고, `final_answer`가 있으면 그 메시지만 답으로 선택합니다. 거절·출력 한도 초과 시에도 사용량을 기록하려면 `structured_response_with_usage`에 콜백을 넘깁니다. 유효한 사용량이 있으면 결과 판정 전에 한 번 호출합니다. Messages의 입력과 캐시 토큰 합계가 `i64` 범위를 넘으면 사용량을 전달하지 않습니다. 누락된 토큰 수는 추정하지 않습니다.
+
+호출자가 텍스트를 업무 스키마로 검증해야 합니다. 특히 Messages에서는 일부 길이·개수 제약이 설명으로 바뀝니다. 인증, HTTP 전송, 기한, 재시도, 비용 계산과 지표는 각 서비스가 맡습니다.
 
 ### 메시지 템플릿과 SQLite 게시 이력
 

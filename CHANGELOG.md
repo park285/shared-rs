@@ -2,6 +2,10 @@
 
 ## 미출시
 
+- `iris-shared-llm` 0.1.0에 Gemini·Vertex AI와 OpenAI Responses·Anthropic Messages 프로토콜을 모았습니다. `iris-shared-gemini` 사용자는 [모듈 경로와 사용량 확인 방법](README.md#llm-프로토콜-전환)을 변경해야 합니다.
+- `make llm-snapshot`으로 사본을 갱신해도 Cargo가 이전 소스로 만든 바이너리를 계속 쓰던 문제를 고쳤습니다.
+- Gemini SSE 이벤트가 한도에 정확히 맞을 때 줄 구분자가 여러 조각으로 나뉘어도 더 이상 초과로 판정하지 않습니다.
+
 ## v0.4.6 - 2026-12-31
 
 - `iris-shared-logging` 0.4.0은 실행 파일에 넣는 시간대 DB를 `tzdb-bundle` 기능으로 나눕니다. 기본으로 켜지므로 기본 기능을 쓰는 소비자는 고칠 것이 없습니다.
