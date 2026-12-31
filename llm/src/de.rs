@@ -11,8 +11,6 @@ use serde::de::{Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::Number;
 
-use crate::DecodeError;
-
 #[derive(Debug)]
 pub(crate) struct Object<T>(pub(crate) T);
 
@@ -36,12 +34,6 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
     }
 }
 
-pub(crate) fn object<'de, T: Deserialize<'de>>(raw: &'de [u8]) -> Result<Option<T>, DecodeError> {
-    serde_json::from_slice::<Option<Object<T>>>(raw)
-        .map(|value| value.map(|Object(value)| value))
-        .map_err(|error| DecodeError::from_json(&error))
-}
-
 pub(crate) fn nullable<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
@@ -62,20 +54,22 @@ pub(crate) fn optional_int32<'de, D: Deserializer<'de>>(
     };
     number
         .as_i64()
-        .map_or_else(
-            || number.as_f64().and_then(whole_int32),
-            |integer| i32::try_from(integer).ok(),
-        )
+        .or_else(|| {
+            number
+                .as_f64()
+                .filter(|value| value.fract() == 0.0)
+                .and_then(truncate_i64)
+        })
+        .and_then(|integer| i32::try_from(integer).ok())
         .map(Some)
         .ok_or_else(|| D::Error::custom(format_args!("{number} is not an int32 token count")))
 }
 
-fn whole_int32(value: f64) -> Option<i32> {
-    let whole =
-        value.fract() == 0.0 && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&value);
+pub(crate) fn truncate_i64(value: f64) -> Option<i64> {
+    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "소수부가 없고 i32 범위 안인 값만 변환한다"
+        reason = "범위 안의 부동소수점 입력에서 소수부를 버린다"
     )]
-    whole.then_some(value as i32)
+    (-LIMIT..LIMIT).contains(&value).then_some(value as i64)
 }

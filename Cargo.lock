@@ -537,16 +537,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "iris-shared-gemini"
-version = "0.1.2"
-dependencies = [
- "http",
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
 name = "iris-shared-h3"
 version = "0.4.1"
 dependencies = [
@@ -617,6 +607,17 @@ name = "iris-shared-kakaoformat"
 version = "0.2.3"
 dependencies = [
  "pulldown-cmark",
+]
+
+[[package]]
+name = "iris-shared-llm"
+version = "0.1.0"
+dependencies = [
+ "http",
+ "iris-shared-jsonv",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]

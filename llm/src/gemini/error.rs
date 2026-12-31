@@ -1,7 +1,8 @@
 use serde::Deserialize;
 use serde_json::error::Category;
 
-use crate::de::{Object, nullable, object};
+use super::object;
+use crate::de::{Object, nullable};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
@@ -39,6 +40,13 @@ pub enum DecodeError {
 }
 
 impl DecodeError {
+    pub const fn kind(&self) -> crate::ErrorKind {
+        match self {
+            Self::Syntax | Self::Shape | Self::Field => crate::ErrorKind::InvalidResponse,
+            Self::Api(_) => crate::ErrorKind::Provider,
+        }
+    }
+
     pub(crate) fn from_json(error: &serde_json::Error) -> Self {
         if error.classify() == Category::Data {
             Self::Shape
