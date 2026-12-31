@@ -40,6 +40,7 @@ use state::Stamp;
 pub use builder::{Builder, Config, Error, Guard, LogLevel, Stats, install, stats};
 pub use console::Console;
 pub use filter::{FilterError, rust_log_filter};
+pub use json::civil_date;
 pub use layer::JsonLayer;
 #[cfg(feature = "file")]
 pub use perm::PermError;

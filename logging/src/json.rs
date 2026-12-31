@@ -1,6 +1,9 @@
 use std::fmt::Write as _;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(test)]
+mod tests;
+
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
 const fn needs_escape(byte: u8) -> bool {
@@ -95,10 +98,13 @@ pub fn timestamp(at: SystemTime, offset_seconds: i32) -> String {
     text
 }
 
-const fn civil_date(days: i64) -> (i64, i64, i64) {
-    let shifted = days + 719_468;
-    let era = shifted.div_euclid(146_097);
-    let day_of_era = shifted.rem_euclid(146_097);
+const DAYS_PER_ERA: i64 = 146_097;
+const DAYS_FROM_ERA_START_TO_EPOCH: i64 = 719_468;
+
+pub const fn civil_date(days: i64) -> (i64, i64, i64) {
+    let shifted = days.rem_euclid(DAYS_PER_ERA) + DAYS_FROM_ERA_START_TO_EPOCH;
+    let era = days.div_euclid(DAYS_PER_ERA) + shifted / DAYS_PER_ERA;
+    let day_of_era = shifted % DAYS_PER_ERA;
     let year_of_era =
         (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
     let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);

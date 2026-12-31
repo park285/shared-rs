@@ -16,8 +16,9 @@ name = "logging"
 path = "src/lib.rs"
 
 [features]
-default = ["file"]
-file = ["dep:flate2", "dep:jiff", "jiff/tz-system", "jiff/tzdb-zoneinfo", "jiff/tzdb-bundle-always"]
+default = ["file", "tzdb-bundle"]
+file = ["dep:flate2", "dep:jiff", "jiff/tz-system", "jiff/tzdb-zoneinfo"]
+tzdb-bundle = ["file", "jiff/tzdb-bundle-always"]
 
 [dependencies]
 bytes.workspace = true

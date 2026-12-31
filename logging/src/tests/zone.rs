@@ -6,7 +6,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use jiff::tz::TimeZone;
+use jiff::tz::{TimeZone, TimeZoneDatabase};
 
 use super::super::Policy;
 use super::super::state::{Clock, Stamp, Zone};
@@ -45,6 +45,21 @@ fn iana_zones_support_dst_transitions() {
     let seoul = local_zone(Some(OsStr::new("Asia/Seoul"))).expect("Asia/Seoul");
     assert!(stamped(winter, &seoul).ends_with("+09:00"));
     assert!(stamped(summer, &seoul).ends_with("+09:00"));
+}
+
+#[cfg(feature = "tzdb-bundle")]
+#[test]
+fn default_features_bundle_the_time_zone_database() {
+    let seoul = TimeZoneDatabase::bundled()
+        .get("Asia/Seoul")
+        .expect("bundled Asia/Seoul");
+    assert_eq!(seoul.iana_name(), Some("Asia/Seoul"));
+}
+
+#[cfg(not(feature = "tzdb-bundle"))]
+#[test]
+fn file_feature_without_tzdb_bundle_omits_the_bundled_database() {
+    assert!(TimeZoneDatabase::bundled().get("Asia/Seoul").is_err());
 }
 
 #[test]
