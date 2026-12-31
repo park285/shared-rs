@@ -173,13 +173,15 @@ async fn maintenance_analyzes_tables_hourly() {
 
 type Written = tokio::task::JoinHandle<Result<(), WriteError<rusqlite::Error>>>;
 
-fn spawn_write(db: &Arc<Db<Owner>>, value: i64, entered: Option<oneshot::Sender<()>>) -> Written {
+type Hold = (oneshot::Sender<()>, std::sync::mpsc::Receiver<()>);
+
+fn spawn_write(db: &Arc<Db<Owner>>, value: i64, hold: Option<Hold>) -> Written {
     let db = Arc::clone(db);
     tokio::spawn(async move {
         db.write(WriteOptions::default(), move |transaction| {
-            if let Some(entered) = entered {
+            if let Some((entered, held)) = hold {
                 entered.send(()).expect("entered");
-                std::thread::sleep(Duration::from_millis(300));
+                held.recv().ok();
             }
             transaction.execute("INSERT INTO t (v) VALUES (?1)", [value])?;
             Ok(())
@@ -205,11 +207,20 @@ async fn close_skips_maintenance_queued_behind_writes() {
     let db = Arc::new(open(&path, &opts).await);
     exec(&db, TABLE).await;
     let (entered, started) = oneshot::channel();
-    let holder = spawn_write(&db, 0, Some(entered));
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let holder = spawn_write(&db, 0, Some((entered, held)));
     started.await.expect("started");
     let queued: Vec<_> = (1..=3).map(|value| spawn_write(&db, value, None)).collect();
     waiting(&db, 4).await;
-    db.close().await.expect("close");
+    let closing = tokio::spawn({
+        let db = Arc::clone(&db);
+        async move { db.close().await }
+    });
+    while db.inner.gate.waiting_high() == 0 {
+        tokio::task::yield_now().await;
+    }
+    drop(release);
+    closing.await.expect("close task").expect("close");
     let mut refused = 0;
     for write in queued {
         refused += usize::from(matches!(

@@ -69,13 +69,15 @@ fn read_request(stream: &mut std::net::TcpStream) {
     }
 }
 
-fn failing_later(delay: Duration) -> (String, thread::JoinHandle<()>) {
+fn failing_later(ready: mpsc::Receiver<()>) -> (String, thread::JoinHandle<()>) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("listen");
     let url = format!("http://{}/health", listener.local_addr().expect("address"));
     let server = thread::spawn(move || {
         let (mut stream, _) = listener.accept().expect("accept");
         read_request(&mut stream);
-        thread::sleep(delay);
+        ready
+            .recv_timeout(Duration::from_secs(3))
+            .expect("HTTPS request reached the QUIC server");
         stream
             .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             .expect("write");
@@ -88,6 +90,7 @@ type ClosedBy = thread::JoinHandle<Option<quinn::ConnectionError>>;
 fn silent_quic_server(
     name: &str,
     directory: &std::path::Path,
+    requested: mpsc::Sender<()>,
 ) -> (SocketAddr, std::path::PathBuf, ClosedBy) {
     let mut ca_params = CertificateParams::new(Vec::<String>::new()).expect("CA params");
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -132,9 +135,15 @@ fn silent_quic_server(
                     .send(endpoint.local_addr().expect("address"))
                     .expect("bound");
                 let connection = endpoint.accept().await?.await.ok()?;
-                tokio::time::timeout(Duration::from_secs(6), connection.closed())
-                    .await
-                    .ok()
+                tokio::time::timeout(Duration::from_secs(6), async {
+                    let request = connection.accept_bi().await;
+                    requested.send(()).ok();
+                    let closed = connection.closed().await;
+                    drop(request);
+                    closed
+                })
+                .await
+                .ok()
             })
     });
     (address.recv().expect("address"), cert_file, server)
@@ -144,8 +153,9 @@ fn silent_quic_server(
 fn a_check_stopped_by_another_failure_still_closes_its_connection() {
     let name = "healthprobe-close.local";
     let directory = tempfile::tempdir().expect("tempdir");
-    let (address, cert_file, quic) = silent_quic_server(name, directory.path());
-    let (failing, http) = failing_later(Duration::from_millis(300));
+    let (requested, ready) = mpsc::channel();
+    let (address, cert_file, quic) = silent_quic_server(name, directory.path(), requested);
+    let (failing, http) = failing_later(ready);
     let https = format!("https://127.0.0.1:{}/ready", address.port());
     let env = Env::from_pairs([
         (
@@ -180,7 +190,7 @@ fn a_check_stopped_by_another_failure_still_closes_its_connection() {
 fn a_check_cut_off_by_the_deadline_still_closes_its_connection() {
     let name = "healthprobe-deadline.local";
     let directory = tempfile::tempdir().expect("tempdir");
-    let (address, cert_file, quic) = silent_quic_server(name, directory.path());
+    let (address, cert_file, quic) = silent_quic_server(name, directory.path(), mpsc::channel().0);
     let https = format!("https://127.0.0.1:{}/ready", address.port());
     let env = Env::from_pairs([
         (

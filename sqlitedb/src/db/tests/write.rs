@@ -241,18 +241,30 @@ async fn a_deadline_ends_with_its_write() {
     db.close().await.expect("close");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_write_past_its_deadline_is_rolled_back() {
     let dir = TempDir::new().expect("dir");
-    let db = open(&db_path(&dir), &options()).await;
+    let db = Arc::new(open(&db_path(&dir), &options()).await);
     exec(&db, "CREATE TABLE t (v INTEGER) STRICT").await;
-    let written = db
-        .write(within(Duration::from_millis(30)), |transaction| {
+    let (started, entered) = std::sync::mpsc::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let writer = Arc::clone(&db);
+    let caller = tokio::spawn(async move {
+        let apply = move |transaction: &Transaction<'_>| {
             transaction.execute("INSERT INTO t VALUES (1)", [])?;
-            std::thread::sleep(Duration::from_millis(80));
+            started.send(()).expect("started");
+            released.recv().expect("released");
             Ok::<_, rusqlite::Error>(())
-        })
-        .await;
+        };
+        writer.write(within(Duration::from_millis(30)), apply).await
+    });
+    tokio::task::spawn_blocking(move || entered.recv())
+        .await
+        .expect("join")
+        .expect("entered");
+    tokio::time::advance(Duration::from_millis(31)).await;
+    release.send(()).expect("release");
+    let written = caller.await.expect("caller");
     assert_matches!(written, Err(WriteError::Expired));
     assert_eq!(count(&db, "t").await, 0);
     db.close().await.expect("close");
