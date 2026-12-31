@@ -2,9 +2,11 @@
 
 ## 미출시
 
-- `iris-shared-logging`은 실행 파일에 넣는 시간대 DB를 `tzdb-bundle` 기능으로 나눕니다. 기본으로 켜지므로 기본 기능을 쓰는 소비자는 고칠 것이 없습니다.
+## v0.4.6 - 2026-12-31
+
+- `iris-shared-logging` 0.4.0은 실행 파일에 넣는 시간대 DB를 `tzdb-bundle` 기능으로 나눕니다. 기본으로 켜지므로 기본 기능을 쓰는 소비자는 고칠 것이 없습니다.
   - `default-features = false`에 `file`만 켜면 시간대 DB를 넣지 않고 시스템 zoneinfo만 읽습니다. 전처럼 쓰려면 `tzdb-bundle`도 켭니다.
-- `iris-shared-logging`이 `civil_date`를 공개합니다. 1970-01-01부터 센 일수를 `(연, 월, 일)`로 바꾸는 `const fn`이며 `i64` 전 범위를 받습니다.
+- `iris-shared-logging` 0.4.0이 `civil_date`를 공개합니다. 1970-01-01부터 센 일수를 `(연, 월, 일)`로 바꾸는 `const fn`이며 `i64` 전 범위를 받습니다.
 - 내부 구현을 Rust 1.101 표준 API(`DropGuard`, `array_windows` 등)로 정리했습니다. 공개 API와 동작은 같습니다.
 - `healthprobe`, `iris-h3`, `logging`, `sqlitedb` 시험의 고정 대기를 신호 대기와 가상 시계로 바꿨습니다. 공개 API와 동작은 같습니다.
 
@@ -31,7 +33,3 @@
   - 헤더가 너무 크다는 431 응답을 다 보내지 못하면 스트림을 재설정합니다. 예전에는 빈 응답으로 정상 종료했습니다.
   - `TrustAnchors::PinnedLeaves`는 `x509` 기능을 꺼도 있습니다. 이 기능 없이 `client_config`에 넘기면 `Kind::Config` 오류를 냅니다. `x509`를 끄고 이 타입을 직접 `match`하던 코드만 분기를 추가합니다.
 - `iris-shared-gemini` 0.1.1의 `Chunk::from_event`는 데이터가 비었거나 공백뿐인 SSE 이벤트에 `None`을 돌려줍니다. 예전에는 이런 이벤트 하나로 응답 해석이 실패했습니다. `Event::data`는 그대로 빈 데이터를 돌려줍니다.
-
-## v0.4.3 - 2026-12-30
-
-- `iris-shared-workercontract` 0.2.6은 프로필의 작업자를 하나씩 넣어 실행 파일 크기를 줄입니다. 해석 결과와 오류 문구는 같습니다.
