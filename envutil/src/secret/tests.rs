@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
@@ -79,28 +80,26 @@ fn group_write_exec_other_and_special_mode_bits_are_refused() {
         let path = secret_file(&dir, &format!("m_{mode:o}"), SECRET, mode);
         let err = read_secret(&path).expect_err("refused");
         assert!(!err.to_string().contains(SECRET), "{err}");
-        assert!(
-            matches!(
-                err,
-                Error::Secret {
-                    problem: SecretProblem::Permissions { .. },
-                    ..
-                }
-            ),
-            "mode {mode:o} produced {err:?}"
+        assert_matches!(
+            err,
+            Error::Secret {
+                problem: SecretProblem::Permissions { .. },
+                ..
+            },
+            "mode {mode:o} produced {err:?}",
         );
     }
     let write_only = secret_file(&dir, "m_200", SECRET, 0o200);
     let err = read_secret(&write_only).expect_err("write-only refused");
     assert!(!err.to_string().contains(SECRET), "{err}");
-    assert!(matches!(
+    assert_matches!(
         err,
         Error::Io { .. }
             | Error::Secret {
                 problem: SecretProblem::Permissions { .. },
                 ..
-            }
-    ));
+            },
+    );
 }
 
 #[test]

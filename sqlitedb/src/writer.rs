@@ -172,11 +172,6 @@ impl Writer {
     fn lock(&self) -> MutexGuard<'_, Slot> {
         self.slot.lock().unwrap_or_else(PoisonError::into_inner)
     }
-
-    #[cfg(test)]
-    pub fn is_open(&self) -> bool {
-        matches!(*self.lock(), Slot::Idle { .. })
-    }
 }
 
 impl Slot {

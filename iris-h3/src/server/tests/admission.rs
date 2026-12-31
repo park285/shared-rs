@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -48,13 +49,11 @@ async fn requests_after_goaway_are_rejected_without_holding_shutdown() {
     let _ = running.stop.send(());
     tokio::time::sleep(Duration::from_millis(200)).await;
     let rejected = late_request(&quic).await;
-    assert!(
-        matches!(
-            rejected,
-            Err(quinn::ReadError::Reset(code))
-                if code.into_inner() == h3::error::Code::H3_REQUEST_REJECTED.value()
-        ),
-        "{rejected:?}"
+    assert_matches!(
+        rejected,
+        Err(quinn::ReadError::Reset(code))
+            if code.into_inner() == h3::error::Code::H3_REQUEST_REJECTED.value(),
+        "{rejected:?}",
     );
     release.notify_one();
     let response = held.recv_response().await.expect("held response");

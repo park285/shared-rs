@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::fs::{self, DirBuilder, File};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
@@ -46,10 +47,10 @@ fn directories_reject_symlinks_and_files() {
     let root = tempfile::tempdir().expect("tempdir");
     let link = root.path().join("link");
     symlink(root.path(), &link).expect("symlink");
-    assert!(matches!(ensure_dir(&link), Err(PermError::Symlink)));
+    assert_matches!(ensure_dir(&link), Err(PermError::Symlink));
     let file = root.path().join("file");
     File::create(&file).expect("file");
-    assert!(matches!(ensure_dir(&file), Err(PermError::NotDirectory)));
+    assert_matches!(ensure_dir(&file), Err(PermError::NotDirectory));
 }
 
 #[test]
@@ -72,14 +73,11 @@ fn log_files_reject_symlinks_directories_and_special_files() {
     File::create(&target).expect("file");
     let link = root.path().join("link.log");
     symlink(&target, &link).expect("symlink");
-    assert!(matches!(ensure_file(&link), Err(PermError::Symlink)));
-    assert!(matches!(
-        ensure_file(root.path()),
-        Err(PermError::Directory)
-    ));
+    assert_matches!(ensure_file(&link), Err(PermError::Symlink));
+    assert_matches!(ensure_file(root.path()), Err(PermError::Directory));
     let socket = root.path().join("socket.log");
     let _listener = UnixListener::bind(&socket).expect("socket");
-    assert!(matches!(ensure_file(&socket), Err(PermError::NotRegular)));
+    assert_matches!(ensure_file(&socket), Err(PermError::NotRegular));
 }
 
 #[test]
@@ -93,9 +91,6 @@ fn a_path_swapped_for_a_symlink_is_not_followed_by_chmod() {
     fs::set_permissions(&victim, fs::Permissions::from_mode(0o600)).expect("chmod");
     fs::remove_file(&path).expect("remove");
     symlink(&victim, &path).expect("symlink");
-    assert!(matches!(
-        set_mode(&path, &observed, 0o640),
-        Err(PermError::Changed)
-    ));
+    assert_matches!(set_mode(&path, &observed, 0o640), Err(PermError::Changed));
     assert_eq!(mode(&victim), 0o600);
 }

@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -83,13 +84,13 @@ fn missing_file_is_skipped_and_directory_or_symlink_dir_is_refused() {
     for target in [dir.path(), linked.as_path()] {
         let mut env = Env::default();
         let err = apply(&mut env, Some(target), DotenvOptions::default()).expect_err("refused");
-        assert!(matches!(
+        assert_matches!(
             err,
             Error::Dotenv {
                 problem: DotenvProblem::Directory,
                 ..
-            }
-        ));
+            },
+        );
     }
 }
 
@@ -124,33 +125,33 @@ fn long_lines_above_64kib_work_while_files_stop_at_1_mib() {
     let fits = loaded(block.as_bytes(), &[], false).expect("1 MiB fits");
     let over = loaded(format!("{block}B=1\n").as_bytes(), &[], false).expect_err("over 1 MiB");
     assert_eq!(fits.get("A").map(str::len), Some(1021));
-    assert!(matches!(
+    assert_matches!(
         over,
         Error::Dotenv {
             problem: DotenvProblem::TooLarge { limit: 1_048_576 },
             ..
-        }
-    ));
+        },
+    );
 }
 
 #[test]
 fn nul_bytes_and_invalid_utf8_are_refused() {
     let nul = loaded(b"A=1\0\n", &[], false).expect_err("nul");
     let utf8 = loaded(&[b'A', b'=', 0xff, b'\n'], &[], false).expect_err("utf8");
-    assert!(matches!(
+    assert_matches!(
         nul,
         Error::Dotenv {
             problem: DotenvProblem::Nul { ref key },
             ..
-        } if key == "A"
-    ));
-    assert!(matches!(
+        } if key == "A",
+    );
+    assert_matches!(
         utf8,
         Error::Dotenv {
             problem: DotenvProblem::NotUtf8,
             ..
-        }
-    ));
+        },
+    );
 }
 
 #[test]
@@ -170,12 +171,12 @@ fn devices_and_fifos_are_refused_without_blocking() {
         .recv_timeout(Duration::from_secs(5))
         .expect("dotenv loading returned");
     for outcome in outcomes {
-        assert!(matches!(
+        assert_matches!(
             outcome,
             Err(Error::Dotenv {
                 problem: DotenvProblem::NotRegular,
                 ..
-            })
-        ));
+            }),
+        );
     }
 }

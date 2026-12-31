@@ -33,13 +33,11 @@ async fn a_request_whose_headers_time_out_is_rejected_without_closing_the_connec
     let read = tokio::time::timeout(Duration::from_secs(2), answer.read(&mut buffer))
         .await
         .expect("an answer before the deadline");
-    assert!(
-        matches!(
-            read,
-            Err(quinn::ReadError::Reset(code))
-                if code.into_inner() == Code::H3_REQUEST_REJECTED.value()
-        ),
-        "{read:?}"
+    assert_matches!(
+        read,
+        Err(quinn::ReadError::Reset(code))
+            if code.into_inner() == Code::H3_REQUEST_REJECTED.value(),
+        "{read:?}",
     );
     let mut after = sender
         .send_request(post_head(running.address, "/after"))
@@ -81,12 +79,10 @@ async fn a_panicking_handler_fails_only_its_own_request() {
         .expect("panicking request");
     failing.finish().await.expect("finish panicking request");
     let failed = failing.recv_response().await.err();
-    assert!(
-        matches!(
-            failed,
-            Some(StreamError::RemoteTerminate { code, .. }) if code == Code::H3_INTERNAL_ERROR
-        ),
-        "{failed:?}"
+    assert_matches!(
+        failed,
+        Some(StreamError::RemoteTerminate { code, .. }) if code == Code::H3_INTERNAL_ERROR,
+        "{failed:?}",
     );
     release.notify_one();
     let response = held.recv_response().await.expect("held response");
@@ -405,13 +401,11 @@ async fn a_headers_frame_past_the_encoded_limit_closes_the_connection_before_dec
     let closed = tokio::time::timeout(Duration::from_secs(5), quic.closed())
         .await
         .expect("the connection closes before the deadline");
-    assert!(
-        matches!(
-            &closed,
-            quinn::ConnectionError::ApplicationClosed(close)
-                if close.error_code.into_inner() == Code::H3_EXCESSIVE_LOAD.value()
-        ),
-        "{closed:?}"
+    assert_matches!(
+        &closed,
+        quinn::ConnectionError::ApplicationClosed(close)
+            if close.error_code.into_inner() == Code::H3_EXCESSIVE_LOAD.value(),
+        "{closed:?}",
     );
     driving.abort();
     let _ = running.stop.send(());

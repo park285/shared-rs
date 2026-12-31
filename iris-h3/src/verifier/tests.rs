@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::sync::Arc;
 
 use rcgen::{
@@ -80,10 +81,10 @@ fn a_listed_leaf_is_trusted_as_root() {
 #[test]
 fn a_listed_leaf_still_needs_its_name_validity_and_server_purpose() {
     let (pem, der) = issued(&leaf_params("127.0.0.1"));
-    assert!(matches!(
+    assert_matches!(
         rejected(verify(&pem, &der, "127.0.0.2").expect_err("other IP")),
-        CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. }
-    ));
+        CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
+    );
     let mut expired = leaf_params("127.0.0.1");
     expired.not_before = rcgen::date_time_ymd(2000, 1, 1);
     expired.not_after = rcgen::date_time_ymd(2001, 1, 1);
@@ -148,14 +149,11 @@ fn trust_anchors_from_der_defaults_to_webpki_and_rejects_non_ca_leaf() {
     let ca_cert = ca.self_signed(&ca_key).expect("CA cert");
     let default_anchors =
         TrustAnchors::from_der(std::slice::from_ref(ca_cert.der())).expect("default anchors");
-    assert!(matches!(default_anchors, TrustAnchors::WebPki(_)));
+    assert_matches!(default_anchors, TrustAnchors::WebPki(_));
     let error = verify_with(&default_anchors, &der, "127.0.0.1").expect_err("unrelated leaf");
     assert_eq!(rejected(error), CertificateError::UnknownIssuer);
     let empty = TrustAnchors::from_der(&[]).map(|anchors| anchors.len());
-    assert!(
-        matches!(&empty, Err(error) if error.kind() == Kind::Config),
-        "{empty:?}"
-    );
+    assert_matches!(&empty, Err(error) if error.kind() == Kind::Config, "{empty:?}");
 }
 
 #[test]
@@ -165,10 +163,10 @@ fn verifier_rejects_empty_roots_and_leaves() {
         Vec::new(),
         Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
     );
-    assert!(matches!(
+    assert_matches!(
         empty_verifier,
         Err(rustls::client::VerifierBuilderError::NoRootAnchors)
-    ));
+    );
 }
 
 #[test]
@@ -178,10 +176,7 @@ fn trust_anchors_pinned_leaves_from_der_trusts_listed_leaf() {
     verify_with(&pinned, &der, "127.0.0.1").expect("listed leaf from DER");
     let empty_pinned =
         TrustAnchors::pinned_leaves_from_der(Vec::new()).map(|anchors| anchors.len());
-    assert!(
-        matches!(&empty_pinned, Err(error) if error.kind() == Kind::Config),
-        "{empty_pinned:?}"
-    );
+    assert_matches!(&empty_pinned, Err(error) if error.kind() == Kind::Config, "{empty_pinned:?}");
 }
 
 #[test]
@@ -210,20 +205,20 @@ fn a_listed_leaf_rejects_ca_only_key_usage_and_unhandled_critical_extension() {
     ext.set_criticality(true);
     unknown_critical.custom_extensions = vec![ext];
     let (pem, der) = issued(&unknown_critical);
-    assert!(matches!(
+    assert_matches!(
         rejected(verify(&pem, &der, "127.0.0.1").expect_err("unhandled critical extension")),
-        CertificateError::UnhandledCriticalExtension | CertificateError::Other(_)
-    ));
+        CertificateError::UnhandledCriticalExtension | CertificateError::Other(_),
+    );
 
     let mut policy_critical = leaf_params("127.0.0.1");
     let mut policy_ext = CustomExtension::from_oid_content(&[2, 5, 29, 32], vec![0x30, 0x00]);
     policy_ext.set_criticality(true);
     policy_critical.custom_extensions = vec![policy_ext];
     let (pem, der) = issued(&policy_critical);
-    assert!(matches!(
+    assert_matches!(
         rejected(verify(&pem, &der, "127.0.0.1").expect_err("critical certificatePolicies")),
-        CertificateError::UnhandledCriticalExtension | CertificateError::Other(_)
-    ));
+        CertificateError::UnhandledCriticalExtension | CertificateError::Other(_),
+    );
 }
 
 #[test]

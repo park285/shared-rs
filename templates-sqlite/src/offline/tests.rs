@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::fs::{self, File, Permissions};
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
@@ -71,7 +72,7 @@ async fn closed_store_reads_active_and_older_publications_without_writing() {
     let store = OfflineStore::open(&path).unwrap();
     assert_eq!(store.load(None).unwrap(), (2, bundle("next")));
     assert_eq!(store.load(Some(1)).unwrap(), (1, bundle("first")));
-    assert!(matches!(store.load(Some(9)), Err(Error::NotFound)));
+    assert_matches!(store.load(Some(9)), Err(Error::NotFound));
     drop(store);
     assert_eq!(fs::read(&path).unwrap(), before);
     assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 2);
@@ -81,10 +82,10 @@ async fn closed_store_reads_active_and_older_publications_without_writing() {
 async fn running_store_reports_lock_contention() {
     let dir = TempDir::new().unwrap();
     let (path, store) = create(&dir).await;
-    assert!(matches!(
+    assert_matches!(
         OfflineStore::open(&path),
-        Err(Error::File(error)) if error.kind() == ErrorKind::WouldBlock
-    ));
+        Err(Error::File(error)) if error.kind() == ErrorKind::WouldBlock,
+    );
     store.close().await.unwrap();
 }
 
@@ -94,25 +95,19 @@ async fn unsafe_files_and_pending_recovery_are_rejected() {
     let path = closed(&dir).await;
     let parent = path.parent().unwrap();
     fs::set_permissions(parent, Permissions::from_mode(0o750)).unwrap();
-    assert!(matches!(
-        OfflineStore::open(&path),
-        Err(Error::SnapshotFile)
-    ));
+    assert_matches!(OfflineStore::open(&path), Err(Error::SnapshotFile));
     fs::set_permissions(parent, Permissions::from_mode(0o700)).unwrap();
     let link = parent.join("hard-link");
     fs::hard_link(&path, &link).unwrap();
-    assert!(matches!(
-        OfflineStore::open(&path),
-        Err(Error::SnapshotFile)
-    ));
+    assert_matches!(OfflineStore::open(&path), Err(Error::SnapshotFile));
     fs::remove_file(link).unwrap();
     for suffix in ["-wal", "-shm", "-journal"] {
         let companion = parent.join(format!("templates.db{suffix}"));
         File::create(&companion).unwrap();
-        assert!(matches!(
+        assert_matches!(
             OfflineStore::open(&path),
-            Err(Error::File(error)) if error.to_string().contains("template recovery required")
-        ));
+            Err(Error::File(error)) if error.to_string().contains("template recovery required"),
+        );
         fs::remove_file(companion).unwrap();
     }
     assert!(OfflineStore::open(&path).is_ok());

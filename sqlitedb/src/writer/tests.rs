@@ -1,10 +1,11 @@
+use std::assert_matches;
 use std::time::Duration;
 
 use rusqlite::{Connection, ffi};
 use tempfile::TempDir;
 use tokio::time::Instant;
 
-use super::{Bound, Budget};
+use super::{Bound, Budget, Slot, Writer};
 use crate::{DbPath, Error, Options, connect};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -32,27 +33,25 @@ fn begin_failures_become_deadlines_only_when_the_wait_ran_out() {
         expired.begin_error(failure(ffi::SQLITE_IOERR)),
         pending.begin_error(failure(ffi::SQLITE_BUSY)),
     ];
-    assert!(
-        matches!(
-            errors,
-            [
-                Error::Deadline,
-                Error::Deadline,
-                Error::Sqlite {
-                    action: "begin",
-                    ..
-                },
-                Error::Sqlite {
-                    action: "begin",
-                    ..
-                },
-                Error::Sqlite {
-                    action: "begin",
-                    ..
-                },
-            ]
-        ),
-        "{errors:?}"
+    assert_matches!(
+        errors,
+        [
+            Error::Deadline,
+            Error::Deadline,
+            Error::Sqlite {
+                action: "begin",
+                ..
+            },
+            Error::Sqlite {
+                action: "begin",
+                ..
+            },
+            Error::Sqlite {
+                action: "begin",
+                ..
+            },
+        ],
+        "{errors:?}",
     );
 }
 
@@ -92,4 +91,10 @@ fn lock_free_bound_interrupts_only_when_armed_and_past_deadline() {
     assert!(bound.interrupt());
     bound.clear();
     assert!(!bound.interrupt());
+}
+
+impl Writer {
+    pub fn is_open(&self) -> bool {
+        matches!(*self.lock(), Slot::Idle { .. })
+    }
 }

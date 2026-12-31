@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::fs;
 use std::time::Duration;
 
@@ -90,28 +91,19 @@ async fn rejected_files_do_not_regress_or_replace_the_last_valid_snapshot() {
     store.publish(op("edit", 1), bundle("next")).await.unwrap();
     let reader = TemplateReader::open(&public, contract()).await.unwrap();
     fs::write(&file, &first).unwrap();
-    assert!(matches!(
-        reader.refresh().await,
-        Err(Error::Conflict { .. })
-    ));
+    assert_matches!(reader.refresh().await, Err(Error::Conflict { .. }));
     fs::write(&file, b"truncated").unwrap();
-    assert!(matches!(
-        reader.refresh().await,
-        Err(Error::InvalidSnapshot)
-    ));
+    assert_matches!(reader.refresh().await, Err(Error::InvalidSnapshot));
     store.reconcile().await.unwrap();
     assert_eq!(reader.refresh().await.unwrap(), 2);
     let mut draft: serde_json::Value = serde_json::from_slice(&first).unwrap();
     draft["generation"] = json!(2);
     fs::write(&file, serde_json::to_vec(&draft).unwrap()).unwrap();
-    assert!(matches!(
-        reader.refresh().await,
-        Err(Error::InvalidSnapshot)
-    ));
+    assert_matches!(reader.refresh().await, Err(Error::InvalidSnapshot));
     draft["generation"] = json!(3);
     draft["bundle"]["entries"][0]["body"] = json!("{secret}");
     fs::write(&file, serde_json::to_vec(&draft).unwrap()).unwrap();
-    assert!(matches!(reader.refresh().await, Err(Error::Template(_))));
+    assert_matches!(reader.refresh().await, Err(Error::Template(_)));
     assert_eq!(reader.refresh_failures(), 4);
     assert_eq!(render(&reader.snapshot()), "next room {x}");
 }
@@ -244,15 +236,15 @@ async fn fresh_publisher_recovers_corrupted_snapshot_and_rejects_downgrade() {
     newer["generation"] = json!(9);
     fs::write(&file, serde_json::to_vec(&newer).unwrap()).unwrap();
     let reopened = SqliteStore::open(&path(&dir), contract()).await.unwrap();
-    assert!(matches!(
+    assert_matches!(
         reopened
             .attach_publisher(SnapshotPublisher::open(&public).await.unwrap())
             .await,
         Err(Error::Conflict {
             expected: 2,
             actual: 9
-        })
-    ));
+        }),
+    );
     reopened.close().await.unwrap();
 }
 
@@ -274,15 +266,15 @@ async fn snapshot_open_and_publish_reject_symlink_file() {
     fs::remove_file(&file).unwrap();
     std::os::unix::fs::symlink(&external, &file).unwrap();
     let reopened = SqliteStore::open(&path(&dir), contract()).await.unwrap();
-    assert!(matches!(
+    assert_matches!(
         reopened
             .attach_publisher(SnapshotPublisher::open(&public).await.unwrap())
             .await,
-        Err(Error::SnapshotFile)
-    ));
-    assert!(matches!(
+        Err(Error::SnapshotFile),
+    );
+    assert_matches!(
         TemplateReader::open(&public, contract()).await,
         Err(Error::SnapshotFile)
-    ));
+    );
     reopened.close().await.unwrap();
 }

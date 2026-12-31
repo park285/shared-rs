@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::mem::DropGuard;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::oneshot;
@@ -30,7 +31,6 @@ pub struct Permit(Arc<Gate>);
 struct Waiting {
     gate: Arc<Gate>,
     grant: oneshot::Receiver<()>,
-    granted: bool,
 }
 
 impl Gate {
@@ -39,13 +39,13 @@ impl Gate {
             let Some(grant) = self.enqueue(priority) else {
                 return Permit(Arc::clone(self));
             };
-            let mut waiting = Waiting {
+            let waiting = Waiting {
                 gate: Arc::clone(self),
                 grant,
-                granted: false,
             };
+            let mut waiting = DropGuard::new(waiting, Waiting::abandon);
             if (&mut waiting.grant).await.is_ok() {
-                waiting.granted = true;
+                drop(DropGuard::dismiss(waiting));
                 return Permit(Arc::clone(self));
             }
         }
@@ -84,17 +84,6 @@ impl Gate {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
-
-    #[cfg(test)]
-    pub fn waiting(&self) -> usize {
-        let state = self.lock();
-        state.high.len() + state.normal.len()
-    }
-
-    #[cfg(test)]
-    pub fn is_held(&self) -> bool {
-        self.lock().held
-    }
 }
 
 impl State {
@@ -109,11 +98,8 @@ impl Drop for Permit {
     }
 }
 
-impl Drop for Waiting {
-    fn drop(&mut self) {
-        if self.granted {
-            return;
-        }
+impl Waiting {
+    fn abandon(mut self) {
         self.grant.close();
         if self.grant.try_recv().is_ok() {
             self.gate.release();

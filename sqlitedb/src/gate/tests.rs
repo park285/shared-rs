@@ -137,3 +137,14 @@ fn cancelled_grant_rechecks_priority_before_handoff() {
     assert!(poll_once(next.as_mut()).is_ready());
     assert!(!gate.is_held());
 }
+
+impl Gate {
+    pub fn waiting(&self) -> usize {
+        let state = self.lock();
+        state.high.len() + state.normal.len()
+    }
+
+    pub fn is_held(&self) -> bool {
+        self.lock().held
+    }
+}

@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
@@ -100,19 +101,16 @@ fn ignored_decode_failures_remain_undecoded_and_cannot_be_retried() {
     let result = loaded.decode_settings(|set| {
         assert!(set.decode::<u8>("inbox").is_err());
         let retry = set.decode::<Inner>("inbox").unwrap_err();
-        assert!(matches!(
+        assert_matches!(
             retry,
             crate::Error::Settings {
                 problem: crate::SettingsProblem::AlreadyDecoded,
                 ..
-            }
-        ));
+            },
+        );
         Ok(())
     });
-    assert!(matches!(
-        result,
-        Err(crate::Error::UndecodedSettings(missing)) if missing == ["inbox"]
-    ));
+    assert_matches!(result, Err(crate::Error::UndecodedSettings(missing)) if missing == ["inbox"]);
 }
 
 #[test]
@@ -127,10 +125,7 @@ fn only_successful_workers_count_toward_complete_settings() {
         assert!(set.decode::<u8>("zeta").is_err());
         Ok(())
     });
-    assert!(matches!(
-        result,
-        Err(crate::Error::UndecodedSettings(missing)) if missing == ["zeta"]
-    ));
+    assert_matches!(result, Err(crate::Error::UndecodedSettings(missing)) if missing == ["zeta"]);
 }
 
 #[derive(Debug, Deserialize)]

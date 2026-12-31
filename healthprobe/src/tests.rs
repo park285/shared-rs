@@ -1,5 +1,6 @@
 pub mod server;
 
+use std::assert_matches;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::sync::{Arc, mpsc};
@@ -168,8 +169,9 @@ fn a_check_stopped_by_another_failure_still_closes_its_connection() {
     );
     http.join().expect("http server");
     let closed = quic.join().expect("quic server");
-    assert!(
-        matches!(closed, Some(quinn::ConnectionError::ApplicationClosed(_))),
+    assert_matches!(
+        closed,
+        Some(quinn::ConnectionError::ApplicationClosed(_)),
         "{closed:?}"
     );
 }
@@ -198,8 +200,9 @@ fn a_check_cut_off_by_the_deadline_still_closes_its_connection() {
     assert_eq!(code, ExitCode::Failed, "{stderr}");
     assert!(stderr.contains("deadline exceeded"), "{stderr}");
     let closed = quic.join().expect("quic server");
-    assert!(
-        matches!(closed, Some(quinn::ConnectionError::ApplicationClosed(_))),
+    assert_matches!(
+        closed,
+        Some(quinn::ConnectionError::ApplicationClosed(_)),
         "{closed:?}"
     );
 }

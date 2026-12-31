@@ -2,6 +2,8 @@
 
 ## 미출시
 
+- 내부 구현을 Rust 1.101 표준 API(`DropGuard`, `array_windows` 등)로 정리했습니다. 공개 API와 동작은 같습니다.
+
 ## v0.4.5 - 2026-12-30
 
 - `iris-shared-gemini` 0.1.2의 `Chunk::from_event`는 데이터가 0바이트인 SSE 이벤트만 건너뜁니다. 0.1.1은 공백이나 줄바꿈만 있는 데이터까지 건너뛰어 손상된 스트림을 알아채지 못할 수 있었습니다. 이런 데이터는 0.1.0처럼 `DecodeError::Syntax`입니다.
