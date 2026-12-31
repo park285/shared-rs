@@ -1,5 +1,8 @@
 use std::borrow::Cow;
 use std::fmt;
+use std::ops::Range;
+
+pub mod named;
 
 #[cfg(test)]
 mod tests;
@@ -22,11 +25,56 @@ pub enum LimitError {
 #[error("event stream block has an unknown field")]
 pub struct UnknownField;
 
+#[derive(Default)]
+struct Lines {
+    bytes: Vec<u8>,
+    cursor: usize,
+    searched: usize,
+}
+
+impl Lines {
+    const fn new() -> Self {
+        Self {
+            bytes: Vec::new(),
+            cursor: 0,
+            searched: 0,
+        }
+    }
+
+    fn discard(&mut self, count: usize) {
+        if count != 0 {
+            self.bytes.drain(..count);
+            self.cursor -= count;
+            self.searched -= count;
+        }
+    }
+
+    fn next_line(&mut self, limit: usize) -> Option<Range<usize>> {
+        let end = self.bytes.len().min(self.cursor.saturating_add(limit));
+        let Some(offset) = self.bytes[self.searched..end]
+            .iter()
+            .position(|byte| *byte == b'\n')
+        else {
+            self.searched = end;
+            return None;
+        };
+        let newline = self.searched + offset;
+        let line = self.cursor..newline;
+        self.cursor = newline + 1;
+        self.searched = self.cursor;
+        Some(line)
+    }
+}
+
+fn field(line: &[u8]) -> (&[u8], &[u8]) {
+    let (name, value) = line.split_once(|byte| *byte == b':').unwrap_or((line, &[]));
+    (name, value.trim_prefix(b" "))
+}
+
 pub struct Decoder {
     limits: Limits,
-    buffer: Vec<u8>,
+    lines: Lines,
     start: usize,
-    searched: usize,
     received: usize,
     finished: bool,
 }
@@ -46,9 +94,8 @@ impl Decoder {
     pub const fn new(limits: Limits) -> Self {
         Self {
             limits,
-            buffer: Vec::new(),
+            lines: Lines::new(),
             start: 0,
-            searched: 0,
             received: 0,
             finished: false,
         }
@@ -61,10 +108,9 @@ impl Decoder {
             .checked_add(chunk.len())
             .filter(|received| *received <= limit)
             .ok_or(LimitError::Stream(limit))?;
-        self.buffer.drain(..self.start);
-        self.searched -= self.start;
+        self.lines.discard(self.start);
         self.start = 0;
-        self.buffer.extend_from_slice(chunk);
+        self.lines.bytes.extend_from_slice(chunk);
         Ok(())
     }
 
@@ -73,47 +119,40 @@ impl Decoder {
     }
 
     pub fn next_event(&mut self) -> Result<Option<Event<'_>>, LimitError> {
-        if let Some((end, next)) = self.separator() {
-            return self.take(end, next).map(Some);
+        while let Some(line) = self.lines.next_line(usize::MAX) {
+            if line.start > self.start
+                && self.lines.bytes[line.clone()].trim_suffix(b"\r").is_empty()
+            {
+                return self.take(line.start - 1).map(Some);
+            }
         }
-        let end = self.buffer.len();
+        let end = self.lines.bytes.len();
         if self.finished && self.start < end {
-            return self.take(end, end).map(Some);
+            self.lines.cursor = end;
+            return self.take(end).map(Some);
         }
-        if end - self.start > self.limits.event_bytes {
+        let pending = self.lines.bytes[self.start..].trim_suffix(b"\r");
+        let content = pending
+            .strip_suffix(b"\n")
+            .map_or(pending, |line| line.trim_suffix(b"\r"));
+        if content.len() > self.limits.event_bytes {
             return Err(LimitError::Event(self.limits.event_bytes));
         }
         Ok(None)
     }
 
-    fn take(&mut self, end: usize, next: usize) -> Result<Event<'_>, LimitError> {
-        let start = self.start;
-        if end - start > self.limits.event_bytes {
+    fn take(&mut self, end: usize) -> Result<Event<'_>, LimitError> {
+        let block = &self.lines.bytes[self.start..end];
+        let content = if end < self.lines.cursor {
+            block.trim_suffix(b"\r")
+        } else {
+            block
+        };
+        if content.len() > self.limits.event_bytes {
             return Err(LimitError::Event(self.limits.event_bytes));
         }
-        self.start = next;
-        self.searched = next;
-        Ok(Event(&self.buffer[start..end]))
-    }
-
-    fn separator(&mut self) -> Option<(usize, usize)> {
-        while let Some(offset) = self.buffer[self.searched..]
-            .iter()
-            .position(|byte| *byte == b'\n')
-        {
-            let newline = self.searched + offset;
-            match &self.buffer[newline + 1..] {
-                [b'\n', ..] => return Some((newline, newline + 2)),
-                [b'\r', b'\n', ..] => return Some((newline, newline + 3)),
-                [] | [b'\r'] => {
-                    self.searched = newline;
-                    return None;
-                }
-                _ => self.searched = newline + 1,
-            }
-        }
-        self.searched = self.buffer.len();
-        None
+        self.start = self.lines.cursor;
+        Ok(Event(block))
     }
 }
 
@@ -138,9 +177,9 @@ impl<'a> Event<'a> {
             if line.is_empty() || line.starts_with(b":") {
                 continue;
             }
-            let (field, value) = line.split_once(|byte| *byte == b':').unwrap_or((line, &[]));
-            match field {
-                b"data" => append(&mut data, value.trim_prefix(b" ")),
+            let (name, value) = field(line);
+            match name {
+                b"data" => append(&mut data, value),
                 b"event" | b"id" | b"retry" => {}
                 _ => return Err(UnknownField),
             }

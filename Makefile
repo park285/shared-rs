@@ -28,6 +28,19 @@ rust:
 	fi; \
 	exec cargo test --locked $(RUST_PACKAGE_ARGS)
 
+.PHONY: llm-snapshot
+llm-snapshot:
+	@set -eo pipefail; \
+	: "$${OUT:?set OUT to a new directory for iris-shared-llm}"; \
+	cargo package --locked --allow-dirty --no-verify -p iris-shared-llm; \
+	archive="$$(cargo metadata --locked --no-deps --format-version 1 | jq -er \
+		'.target_directory + "/package/iris-shared-llm-" + (.packages[] | select(.name == "iris-shared-llm") | .version) + ".crate"')"; \
+	mkdir -- "$$OUT"; \
+	tar -xzf "$$archive" -C "$$OUT" --touch --strip-components=1 --wildcards '*/src/*'; \
+	tar -xzOf "$$archive" --wildcards '*/Cargo.toml' | \
+		sed -e '1,/^\[package\]/{ /^\[package\]/!d; }' -e 's/^publish = true$$/publish = false/' \
+			-e 's/^readme = "README.md"$$/readme = false/' > "$$OUT/Cargo.toml"
+
 .PHONY: rust-audit
 rust-audit:
 	cargo audit -D warnings

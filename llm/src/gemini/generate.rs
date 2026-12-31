@@ -1,9 +1,9 @@
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::de::{Object, int32, nullable, object, optional_int32};
+use super::{ApiError, DecodeError, object};
+use crate::de::{Object, int32, nullable, optional_int32};
 use crate::sse::Event;
-use crate::{ApiError, DecodeError};
 
 #[cfg(test)]
 mod tests;
@@ -220,8 +220,15 @@ impl UsageMetadata {
         .sum()
     }
 
-    pub const fn reported(&self) -> bool {
-        matches!(self.prompt_token_count, Some(0..))
-            && matches!(self.candidates_token_count, Some(0..))
+    pub fn usage(&self) -> crate::Usage {
+        crate::Usage {
+            input: self.prompt_token_count.map(i64::from),
+            output: self.candidates_token_count.map(i64::from),
+            total: self.total_token_count.map(i64::from),
+            cached_input: self.cached_content_token_count.map(i64::from),
+            cache_write: None,
+            reasoning_output: self.thoughts_token_count.map(i64::from),
+            tool_use_input: self.tool_use_prompt_token_count.map(i64::from),
+        }
     }
 }

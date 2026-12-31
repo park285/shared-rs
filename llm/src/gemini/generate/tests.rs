@@ -1,8 +1,8 @@
 use std::assert_matches;
 
 use super::{Chunk, TokenCount, UsageMetadata};
+use crate::gemini::{ApiError, DecodeError};
 use crate::sse::{Decoder, Limits};
-use crate::{ApiError, DecodeError};
 
 fn stream(body: &[u8]) -> Decoder {
     let mut decoder = Decoder::new(Limits {
@@ -97,6 +97,29 @@ fn malformed_chunks_are_told_apart() {
 }
 
 #[test]
+fn whitespace_data_is_a_syntax_error_even_before_a_valid_chunk() {
+    let body = b"data: \r\r\n\r\ndata: {\"modelVersion\":\"ok\"}\n\n";
+    for split in 0..=body.len() {
+        let mut decoder = Decoder::new(Limits {
+            event_bytes: 64,
+            stream_bytes: body.len(),
+        });
+        let mut results = Vec::new();
+        for bytes in [&body[..split], &body[split..]] {
+            decoder.feed(bytes).unwrap();
+            while let Some(event) = decoder.next_event().unwrap() {
+                results.push(Chunk::from_event(event).map(|chunk| chunk.map(|c| c.model_version)));
+            }
+        }
+        assert_eq!(
+            results,
+            [Err(DecodeError::Syntax), Ok(Some("ok".to_owned()))],
+            "split {split}"
+        );
+    }
+}
+
+#[test]
 fn empty_data_does_not_interrupt_a_stream() {
     let body = b"data:\n\n: ping\n\ndata: {\"modelVersion\":\"ok\"}\n\ndata: \r\n\r\n";
     let mut decoder = stream(body);
@@ -161,10 +184,25 @@ fn later_counts_replace_earlier_ones_and_drop_a_stale_total() {
     ));
     assert_eq!(merged.component_total(), 17);
     assert_eq!(merged.total_token_count, None);
-    assert!(merged.reported());
+    assert!(merged.usage().reported());
 
     let mut kept = usage(r#"{"promptTokenCount":10,"totalTokenCount":30}"#);
     kept.merge_counts(&usage(r#"{"candidatesTokenCount":5}"#));
     assert_eq!(kept.total_token_count, Some(30));
-    assert!(!usage(r#"{"promptTokenCount":10}"#).reported());
+    assert!(!usage(r#"{"promptTokenCount":10}"#).usage().reported());
+}
+
+#[test]
+fn normalized_counts_preserve_zero_missing_and_separate_thinking() {
+    let metadata = usage(
+        r#"{"promptTokenCount":0,"candidatesTokenCount":3,"thoughtsTokenCount":9,"cachedContentTokenCount":0}"#,
+    );
+    let counts = metadata.usage();
+    assert!(counts.reported());
+    assert_eq!(counts.input, Some(0));
+    assert_eq!(counts.output, Some(3));
+    assert_eq!(counts.reasoning_output, Some(9));
+    assert_eq!(counts.cached_input, Some(0));
+    assert_eq!(counts.total, None);
+    assert_eq!(metadata.component_total(), 12);
 }
