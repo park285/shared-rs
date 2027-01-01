@@ -3,11 +3,10 @@ use std::error::Error;
 use std::fmt::{self, NumBuffer, Write as _};
 
 use bytes::Bytes;
-use tracing::Level;
 use tracing::field::{Field, Visit};
 
-use super::Policy;
 use super::json;
+use super::policy::Policy;
 use super::redact::{KeyClass, REDACTED, redact_diagnostic, redact_message, redact_rendered};
 
 pub const VALUE_LIMIT: usize = 256 << 10;
@@ -549,20 +548,6 @@ impl Header<'_> {
         capture.text("level", self.level);
         capture.text("msg", self.msg);
         capture
-    }
-}
-
-pub fn level_text(level: Level) -> &'static str {
-    if level == Level::ERROR {
-        "ERROR"
-    } else if level == Level::WARN {
-        "WARN"
-    } else if level == Level::INFO {
-        "INFO"
-    } else if level == Level::DEBUG {
-        "DEBUG"
-    } else {
-        "TRACE"
     }
 }
 

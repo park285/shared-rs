@@ -4,11 +4,11 @@ use std::time::Instant;
 
 use tokio::time::{MissedTickBehavior, interval, timeout};
 
-use super::{
+use super::snapshot::{
     Observation, QUEUE_SAMPLE_INTERVAL, QUEUE_SAMPLE_TIMEOUT, QueueSnapshot,
     QueueSnapshotErrorCode, QueueValues,
 };
-use crate::SampleTime;
+use crate::time::SampleTime;
 
 #[derive(Debug)]
 struct SampleHistory {

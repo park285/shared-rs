@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use tokio::sync::Semaphore;
 
-use crate::Error;
+use crate::error::Error;
 
 #[cfg(test)]
 mod tests;

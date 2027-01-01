@@ -6,10 +6,11 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout_at};
 
-use crate::db::{Inner, OPTIMIZE_SQL, blocking};
+use crate::db::inner::{Inner, blocking};
 use crate::gate::Priority;
 use crate::writer::Writer;
 
+pub const OPTIMIZE_SQL: &str = include_str!("../queries/optimize.sql");
 pub const OPTIMIZE_INTERVAL: Duration = Duration::from_secs(3600);
 const SWEEP_FLOOR: Duration = Duration::from_secs(1);
 

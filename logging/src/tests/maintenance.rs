@@ -9,8 +9,8 @@ use flate2::read::GzDecoder;
 use jiff::Timestamp;
 
 use super::super::archive::move_and_prune;
-use super::super::backup::Names;
-use super::super::maintenance::{Plan, compress};
+use super::super::backup::{Names, Plan};
+use super::super::maintenance::compress;
 use super::clock;
 
 fn stamp(ago: Duration) -> String {

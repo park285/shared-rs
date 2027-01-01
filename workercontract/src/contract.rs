@@ -1,0 +1,13 @@
+pub const CONTRACT_VERSION: u32 = 1;
+
+pub const PROFILE_FILE_ENV: &str = "STACK_WORKER_PROFILE_FILE";
+
+pub const PROFILE_SOURCE_FILE_ENV: &str = "STACK_WORKER_PROFILE_SOURCE_FILE";
+
+pub const MAX_PROFILE_BYTES: usize = 64 * 1024;
+
+pub const MAX_CONFIGURED_WORKERS: usize = 4096;
+
+pub const MAX_QUEUE_CAPACITY_ITEMS: usize = 1_048_576;
+
+pub const MAX_FIXED_DURATION_MS: u64 = 86_400_000;

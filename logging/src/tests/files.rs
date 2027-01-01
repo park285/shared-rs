@@ -10,8 +10,8 @@ use std::time::{Duration, SystemTime};
 use bytes::Bytes;
 use flate2::read::GzDecoder;
 
-use super::super::Counters;
 use super::super::file::{FILE_QUEUE_DEPTH, FileLane, FileQueue};
+use super::super::lanes::Counters;
 use super::super::maintenance::Trigger;
 use super::super::perm;
 use super::{Sink, clock, config, start};

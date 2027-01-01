@@ -1,7 +1,10 @@
 use sqlitedb::rusqlite::{self, Connection, OptionalExtension, Row, params};
 use templates::{Bundle, Entry, Key, Scope};
 
-use crate::{Action, Error, Publication};
+use crate::{
+    error::Error,
+    publication::{Action, Publication},
+};
 
 pub fn initialized(conn: &Connection) -> Result<bool, Error> {
     Ok(

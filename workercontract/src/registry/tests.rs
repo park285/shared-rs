@@ -6,7 +6,7 @@ use http::StatusCode;
 use http::header::CONTENT_TYPE;
 use serde_json::Value;
 
-use super::{QueueScope, QueueTarget, Registration, Registry, RegistryBuilder, Totals};
+use super::{Registration, Registry, RegistryBuilder, Totals};
 use crate::counters::{AdmissionTotals, AttemptTotals, DiscardTotals, WorkerTotals};
 use crate::diagnostics::QueueDiagnostics;
 use crate::profile::load_profile_file;
@@ -14,6 +14,7 @@ use crate::sampler::{QueueSnapshot, QueueSnapshotErrorCode, QueueSnapshotStatus,
 use crate::tests::{CHATBOT, at, fixture, load_workers, sample_at, valid_profile_path, worker};
 use crate::tracker::ExecutorSnapshot;
 use crate::{LoadedProfile, ProfileFileChecker, SampleTime};
+use crate::{QueueScope, QueueTarget};
 
 pub const OBSERVED: i64 = 1_787_126_400_000;
 

@@ -10,7 +10,7 @@ use rustls::server::danger::ClientCertVerifier;
 use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject;
 
-use super::ServerOptions;
+use super::options::ServerOptions;
 use crate::certificate::Certificates;
 use crate::error::{Error, Kind, Source};
 use crate::pemfile;

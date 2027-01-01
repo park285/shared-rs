@@ -1,29 +1,24 @@
 mod cli;
 #[cfg(target_os = "linux")]
 mod container;
+mod execution;
 mod probe;
 #[cfg(test)]
 mod tests;
 
 use std::io::Write;
-use std::sync::Arc;
-use std::time::Duration;
 
-use bytes::Bytes;
 use envutil::Env;
-use http::HeaderValue;
-use iris_h3::ClientEndpoint;
 use tokio::time::Instant;
 
 pub use cli::{CliCommand, CliError, ExitCode};
 #[cfg(target_os = "linux")]
 pub use container::ContainerProbe;
+use execution::{CLI_TIMEOUT, execute};
 pub use probe::{
     Cause, ClientError, ClientKey, ClientPool, Error, Settings, TargetUrl, UrlError, fetch,
     redact_raw_target,
 };
-
-const CLI_TIMEOUT: Duration = Duration::from_secs(4);
 
 pub fn run_main(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> ExitCode {
     run_with(args, &Env::from_process(), out, err)
@@ -51,39 +46,4 @@ fn run_with(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
     });
     runtime.shutdown_background();
     cli::report(outcome, out, err)
-}
-
-async fn execute(
-    args: &[String],
-    env: &Env,
-    endpoint: Option<&ClientEndpoint>,
-    deadline: Instant,
-) -> Result<Option<Bytes>, CliError> {
-    let settings = Arc::new(
-        Settings::from_env(env)
-            .map_err(|error| CliError::Failed(render(&error)))?
-            .with_endpoint(endpoint),
-    );
-    let fetch = |target: String, key: Option<HeaderValue>| {
-        let settings = Arc::clone(&settings);
-        async move {
-            fetch(&target, key.as_ref(), &settings, deadline)
-                .await
-                .map_err(|error| format!("fetch URL: {}", render(&error)))
-        }
-    };
-    let outcome = cli::execute(args, env, fetch).await;
-    settings.close().await;
-    outcome
-}
-
-fn render(error: &(dyn std::error::Error + 'static)) -> String {
-    let mut text = error.to_string();
-    let mut source = error.source();
-    while let Some(cause) = source {
-        text.push_str(": ");
-        text.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    text
 }

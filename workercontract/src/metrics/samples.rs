@@ -1,11 +1,11 @@
 use std::fmt::NumBuffer;
 
-use super::{Family, MetricValue};
+use super::descriptor::{Family, MetricValue};
 use crate::diagnostics::{DiagnosticsEnvelope, WorkerDiagnostics};
 use crate::profile::{Profile, WorkerProfile};
 use crate::registry::{RUNTIME, Registry, worker_diagnostics};
 use crate::sampler::QueueSnapshotStatus;
-use crate::{CONTRACT_VERSION, SampleTime};
+use crate::{contract::CONTRACT_VERSION, time::SampleTime};
 
 pub(super) type Label<'a> = (&'static str, &'a str);
 pub(super) const QUEUE_BACKEND: &str = "queue_backend";

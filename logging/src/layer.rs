@@ -10,9 +10,9 @@ use tracing_subscriber::filter::Targets;
 use tracing_subscriber::layer::{Context, Layer};
 use tracing_subscriber::registry::LookupSpan;
 
-use super::Stamp;
-use super::record::{Capture, Entry, Header, JsonMerger, Visitor, level_text, source_text};
+use super::record::{Capture, Entry, Header, JsonMerger, Visitor, source_text};
 use super::span::SpanFields;
+use super::state::Stamp;
 
 pub trait Lane: Debug + Send + Sync {
     fn emit(&self, level: Level, line: Bytes, capture: &Capture);
@@ -76,7 +76,7 @@ where
         let source = source_text(metadata.file(), metadata.line());
         let header = Header {
             time: &time,
-            level: level_text(*metadata.level()),
+            level: metadata.level().as_str(),
             source: source.as_deref(),
             target: self.shows_target.then(|| metadata.target()),
             msg: &message,

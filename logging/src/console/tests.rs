@@ -1,5 +1,6 @@
 #![cfg(not(shuttle))]
 
+use crate::guard::lock;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Write};
@@ -11,7 +12,7 @@ use serde_json::{Value, json};
 use tracing::subscriber::with_default;
 use tracing_subscriber::filter::{LevelFilter, Targets};
 
-use super::super::{Policy, lock, rust_log_filter};
+use super::super::{Policy, rust_log_filter};
 use super::{Console, is_journal};
 
 const POLICY: Policy = Policy {

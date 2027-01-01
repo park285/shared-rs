@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use jsonv::Syntax;
 use serde::de::DeserializeOwned;
 
+use crate::error::{Error, SettingsProblem};
 use crate::profile::{LoadedProfile, WorkerProfile};
-use crate::{Error, SettingsProblem};
 
 #[derive(Debug)]
 pub struct Settings<'a> {

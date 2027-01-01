@@ -9,7 +9,7 @@ use sqlitedb::rusqlite::Connection;
 use templates::Bundle;
 
 use crate::store::MIGRATIONS;
-use crate::{Error, read};
+use crate::{error::Error, read};
 
 #[cfg(test)]
 mod tests;

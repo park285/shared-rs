@@ -8,7 +8,11 @@ use http_body_util::Empty;
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpStream;
 
-use super::{API_KEY, BODY_LIMIT, Cause, Error, TargetUrl, read_error, request_error, succeeded};
+use super::{
+    error::{Cause, Error},
+    exchange::{API_KEY, BODY_LIMIT, read_error, request_error, succeeded},
+    target::TargetUrl,
+};
 
 fn request(target: &TargetUrl, key: Option<&HeaderValue>) -> Result<Request<Empty<Bytes>>, Error> {
     let path = target.path_and_query();

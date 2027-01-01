@@ -13,21 +13,20 @@ use tracing_subscriber::Registry;
 use tracing_subscriber::filter::Targets;
 use tracing_subscriber::layer::SubscriberExt;
 
+use super::backup::{ARCHIVE_DIR, Plan};
 use super::console::ConsoleLane;
 use super::file::{FileLane, FileQueue};
+use super::lanes::{CLOSE_TIMEOUT, Counters, Stats, Stopped, summary_line};
 use super::layer::{JsonLayer, Lane};
-use super::maintenance::{self, Plan, Trigger};
+use super::maintenance::{self, Trigger};
 use super::perm::{self, PermError};
-use super::record::{self, Capture, Entry, Header, JsonMerger, encode_unsigned};
+use super::record::{self, Capture, Entry, Header, JsonMerger};
 use super::state::{Clock, Stamp, SystemClock, Zone};
-use super::stdout::{CLOSE_TIMEOUT, Queued, StdoutLane, Stopped};
-use super::sync::atomic::{AtomicU64, Ordering};
+use super::stdout::{Queued, StdoutLane};
 use super::sync::thread::JoinHandle;
 use super::zone::{self, ZoneError};
-use super::{Policy, Subscriber};
+use super::{policy::Policy, subscriber::Subscriber};
 
-pub const ARCHIVE_DIR: &str = "archive";
-pub const COMPRESS_SUFFIX: &str = ".gz";
 const MEGABYTE: u64 = 1024 * 1024;
 const STARTUP: &str = "file_logging_enabled";
 const LANE_FAILED: &str = "stdout lane write failed";
@@ -55,66 +54,10 @@ pub struct Config {
 
 static INSTALLED: OnceLock<Arc<Counters>> = OnceLock::new();
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Stats {
-    pub stdout_dropped: u64,
-    pub stdout_truncated: u64,
-    pub file_write_failed: u64,
-    pub file_dropped: u64,
-}
-
-#[derive(Debug, Default)]
-pub struct Counters {
-    pub stdout_dropped: AtomicU64,
-    pub stdout_truncated: AtomicU64,
-    pub file_write_failed: AtomicU64,
-    pub file_dropped: AtomicU64,
-}
-
-impl Counters {
-    pub fn snapshot(&self) -> Stats {
-        Stats {
-            stdout_dropped: self.stdout_dropped.load(Ordering::Relaxed),
-            stdout_truncated: self.stdout_truncated.load(Ordering::Relaxed),
-            file_write_failed: self.file_write_failed.load(Ordering::Relaxed),
-            file_dropped: self.file_dropped.load(Ordering::Relaxed),
-        }
-    }
-}
-
 pub fn stats() -> Stats {
     INSTALLED
         .get()
         .map_or_else(Stats::default, |counters| counters.snapshot())
-}
-
-pub fn summary_line(stamp: &Stamp, msg: &str, dropped: u64, truncated: u64) -> Bytes {
-    let time = stamp.text();
-    let (d_val, d_slot) = encode_unsigned("dropped", u128::from(dropped), stamp.policy);
-    let (t_val, t_slot) = encode_unsigned("truncated", u128::from(truncated), stamp.policy);
-    let entries = [
-        Entry {
-            name: "dropped",
-            value: d_val,
-            capture: d_slot,
-        },
-        Entry {
-            name: "truncated",
-            value: t_val,
-            capture: t_slot,
-        },
-    ];
-    let mut merger = JsonMerger::new(stamp.policy, Capture::default());
-    merger.insert_entries(entries);
-    let (obj, _) = merger.finish();
-    let header = Header {
-        time: &time,
-        level: "WARN",
-        source: None,
-        target: None,
-        msg,
-    };
-    header.line(&obj)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -354,7 +297,7 @@ impl Paths {
         let source = record::source_text(Some(file!()), Some(line!()));
         let header = Header {
             time: &time,
-            level: record::level_text(Level::INFO),
+            level: Level::INFO.as_str(),
             source: source.as_deref(),
             target: None,
             msg: STARTUP,
@@ -364,12 +307,6 @@ impl Paths {
         let (obj, capture) = merger.finish();
         layer.lane.emit(Level::INFO, header.line(&obj), &capture);
     }
-}
-
-pub fn dir_of(path: &Path) -> &Path {
-    path.parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
 }
 
 fn clean(path: &Path) -> PathBuf {

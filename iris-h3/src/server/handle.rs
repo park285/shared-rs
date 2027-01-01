@@ -3,17 +3,9 @@ use std::sync::Arc;
 
 use rustls_pki_types::CertificateDer;
 
-use super::quic::Pending;
+use super::quic::{Pending, ServerActivity};
 use crate::certificate::Certificates;
 use crate::error::Error;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct ServerActivity {
-    pub connections: usize,
-    pub rejected_heads: u64,
-    pub timed_out_writes: u64,
-}
 
 #[derive(Clone)]
 pub struct ServerHandle {

@@ -65,10 +65,7 @@ impl quic::Connection<Bytes> for Requests<h3_quinn::Connection> {
     }
 }
 
-pub struct RequestStream {
-    send: RequestSend,
-    recv: h3_quinn::RecvStream,
-}
+type RequestStream = crate::duplex::Duplex<RequestSend, h3_quinn::RecvStream>;
 
 impl RequestStream {
     fn new(stream: h3_quinn::BidiStream<Bytes>) -> Self {
@@ -89,47 +86,6 @@ impl quic::BidiStream<Bytes> for RequestStream {
 
     fn split(self) -> (RequestSend, h3_quinn::RecvStream) {
         (self.send, self.recv)
-    }
-}
-
-impl quic::SendStream<Bytes> for RequestStream {
-    fn poll_ready(&mut self, context: &mut Context<'_>) -> Poll<Result<(), StreamErrorIncoming>> {
-        self.send.poll_ready(context)
-    }
-
-    fn send_data<T: Into<WriteBuf<Bytes>>>(&mut self, data: T) -> Result<(), StreamErrorIncoming> {
-        self.send.send_data(data)
-    }
-
-    fn poll_finish(&mut self, context: &mut Context<'_>) -> Poll<Result<(), StreamErrorIncoming>> {
-        self.send.poll_finish(context)
-    }
-
-    fn reset(&mut self, reset_code: u64) {
-        self.send.reset(reset_code);
-    }
-
-    fn send_id(&self) -> StreamId {
-        self.send.send_id()
-    }
-}
-
-impl quic::RecvStream for RequestStream {
-    type Buf = Bytes;
-
-    fn poll_data(
-        &mut self,
-        context: &mut Context<'_>,
-    ) -> Poll<Result<Option<Bytes>, StreamErrorIncoming>> {
-        self.recv.poll_data(context)
-    }
-
-    fn stop_sending(&mut self, error_code: u64) {
-        self.recv.stop_sending(error_code);
-    }
-
-    fn recv_id(&self) -> StreamId {
-        self.recv.recv_id()
     }
 }
 

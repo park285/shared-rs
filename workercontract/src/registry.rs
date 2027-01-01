@@ -16,45 +16,21 @@ use http::{
 use crate::checker::{ProfileFileChecker, ProfileFileStatus};
 use crate::counters::{Counters, WorkerTotals};
 use crate::diagnostics::{
-    DiagnosticsEnvelope, ExecutorDiagnostics, QueueDiagnostics, WorkerDiagnostics,
+    DiagnosticsEnvelope, ExecutorDiagnostics, QueueDiagnostics, QueueTarget, WorkerDiagnostics,
 };
-pub use crate::diagnostics::{QueueBackend, QueueScope};
 use crate::profile::{DurationMode, LoadedProfile, WorkerProfile};
 use crate::sampler::{QueueSnapshot, QueueValues};
 use crate::tracker::ExecutorSnapshot;
-use crate::{Error, RegistrationProblem, SampleTime};
+use crate::{
+    error::{Error, RegistrationProblem},
+    time::SampleTime,
+};
 
 pub const RUNTIME: &str = "rust";
 
 pub type ExecutorSource = Box<dyn Fn() -> Option<ExecutorSnapshot> + Send + Sync>;
 pub type QueueSource = Box<dyn Fn() -> QueueSnapshot + Send + Sync>;
 pub type TotalsSource = Box<dyn Fn() -> WorkerTotals + Send + Sync>;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum QueueTarget {
-    Memory,
-    Sqlite(QueueScope),
-    Postgres(QueueScope),
-    Valkey(QueueScope),
-}
-
-impl QueueTarget {
-    pub const fn backend(self) -> QueueBackend {
-        match self {
-            Self::Memory => QueueBackend::Memory,
-            Self::Sqlite(_) => QueueBackend::Sqlite,
-            Self::Postgres(_) => QueueBackend::Postgres,
-            Self::Valkey(_) => QueueBackend::Valkey,
-        }
-    }
-
-    pub const fn scope(self) -> QueueScope {
-        match self {
-            Self::Memory => QueueScope::Process,
-            Self::Sqlite(scope) | Self::Postgres(scope) | Self::Valkey(scope) => scope,
-        }
-    }
-}
 
 pub enum Totals {
     Counters(Arc<Counters>),

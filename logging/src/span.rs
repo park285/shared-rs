@@ -1,6 +1,6 @@
 use tracing::field::Visit;
 
-use super::Policy;
+use super::policy::Policy;
 use super::record::{Entry, Visitor};
 
 pub struct SpanFields {

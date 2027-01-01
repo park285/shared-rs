@@ -7,7 +7,7 @@ use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior};
 use tokio::time::Instant;
 
 use crate::gate::Priority;
-use crate::{DbPath, Error, Options, connect};
+use crate::{connect, error::Error, options::Options, path::DbPath};
 
 const NO_BUSY_WAIT_SQL: &str = include_str!("../queries/no_busy_wait.sql");
 const WAL_CHECKPOINT_SQL: &str = include_str!("../queries/wal_checkpoint.sql");

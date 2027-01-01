@@ -123,7 +123,7 @@ impl CliCommand {
 fn api_key(name: &str, env: &Env) -> Result<HeaderValue, CliError> {
     let value = env.require(name).map_err(|error| match error {
         envutil::Error::Missing { .. } => CliError::Failed(format!("{name} is empty or not set")),
-        other => CliError::Failed(crate::render(&other)),
+        other => CliError::Failed(render(&other)),
     })?;
     let mut header = HeaderValue::from_str(value)
         .map_err(|_| CliError::Failed(format!("{name} is not a valid header value")))?;
@@ -207,4 +207,15 @@ pub fn report(
         return ExitCode::Failed;
     }
     failure.exit_code()
+}
+
+pub fn render(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
 }

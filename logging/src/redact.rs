@@ -1,13 +1,13 @@
 use std::borrow::Cow;
 
-use super::Policy;
+use super::policy::Policy;
 
 mod mask;
+pub use mask::REDACTED;
+use mask::end_of;
 
 #[cfg(test)]
 mod tests;
-
-pub const REDACTED: &str = "***REDACTED***";
 
 const SENSITIVE_KEYS: [&str; 21] = [
     "token",
@@ -339,13 +339,6 @@ fn quoted_literals(text: &str) -> impl Iterator<Item = &str> {
         };
         Some(&text[open + 1..close])
     })
-}
-
-fn end_of(bytes: &[u8], start: usize, stop: impl Fn(&u8) -> bool) -> usize {
-    bytes[start..]
-        .iter()
-        .position(stop)
-        .map_or(bytes.len(), |offset| start + offset)
 }
 
 const fn quoted_end(bytes: &[u8], start: usize) -> usize {

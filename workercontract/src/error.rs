@@ -1,4 +1,7 @@
-use crate::profile::{PROFILE_FILE_ENV, PROFILE_SOURCE_FILE_ENV, ProfileFileErrorCode};
+use crate::{
+    contract::{PROFILE_FILE_ENV, PROFILE_SOURCE_FILE_ENV},
+    profile::file::ProfileFileErrorCode,
+};
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]

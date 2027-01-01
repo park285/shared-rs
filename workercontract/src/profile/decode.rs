@@ -5,11 +5,11 @@ use std::num::NonZeroUsize;
 use jsonv::{RawJson, Syntax};
 use serde::Deserialize;
 
-use super::{
+use super::model::{
     AttemptTimeout, ExecutorProfile, Identity, PositiveDuration, Profile, QueueCapacity,
     QueueMaxAge, QueueProfile, WorkerProfile,
 };
-use crate::{
+use crate::contract::{
     CONTRACT_VERSION, MAX_CONFIGURED_WORKERS, MAX_FIXED_DURATION_MS, MAX_QUEUE_CAPACITY_ITEMS,
 };
 

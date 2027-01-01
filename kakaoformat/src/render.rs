@@ -9,7 +9,7 @@ use pulldown_cmark::{CowStr, Event, LinkType, Parser, Tag, TagEnd};
 
 use self::script::{ScriptStack, raw_inline_html};
 use self::table::{MAX_TABLE_OUTPUT_LINES, TableOutput, TableState};
-use crate::parser_options;
+use crate::options::parser_options;
 use crate::spacing::cleanup_spacing;
 
 pub const MAX_NESTING: usize = 128;

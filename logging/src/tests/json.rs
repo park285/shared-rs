@@ -2,8 +2,9 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use jiff::Timestamp;
 
-use super::super::json;
-use super::super::record::{last_segments, level_text, source_text};
+use super::super::record::{last_segments, source_text};
+use super::super::{Console, json, rust_log_filter};
+use super::{POLICY, Sink};
 
 fn quoted(text: &str) -> String {
     let mut out = Vec::new();
@@ -133,9 +134,23 @@ fn source_text_joins_the_segments_and_line() {
 
 #[test]
 fn levels_use_upper_case_names() {
-    assert_eq!(level_text(tracing::Level::ERROR), "ERROR");
-    assert_eq!(level_text(tracing::Level::WARN), "WARN");
-    assert_eq!(level_text(tracing::Level::INFO), "INFO");
-    assert_eq!(level_text(tracing::Level::DEBUG), "DEBUG");
-    assert_eq!(level_text(tracing::Level::TRACE), "TRACE");
+    let sink = Sink::default();
+    let filter = rust_log_filter(Some("trace"))
+        .expect("filter")
+        .expect("set");
+    let subscriber = Console::writer(filter, POLICY, sink.clone()).build();
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::error!("error");
+        tracing::warn!("warn");
+        tracing::info!("info");
+        tracing::debug!("debug");
+        tracing::trace!("trace");
+    });
+    let lines = sink.lines();
+    let expected = ["ERROR", "WARN", "INFO", "DEBUG", "TRACE"];
+    assert_eq!(lines.len(), expected.len());
+    for (line, level) in lines.iter().zip(expected) {
+        let record: serde_json::Value = serde_json::from_str(line).expect("JSON");
+        assert_eq!(record["level"], level);
+    }
 }

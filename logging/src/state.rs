@@ -6,7 +6,7 @@ use std::time::SystemTime;
 #[cfg(feature = "file")]
 use jiff::{Timestamp, tz::TimeZone};
 
-use super::{Policy, json};
+use super::{json, policy::Policy};
 
 pub trait Clock: Send + Sync + fmt::Debug + 'static {
     fn now(&self) -> SystemTime;
