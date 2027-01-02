@@ -9,6 +9,8 @@
 - `iris-shared-templates-sqlite`는 첫 게시의 커밋 결과를 알 수 없거나 다른 작업과 충돌하면 DB 파일을 지우지 않습니다. 게시가 확실히 실패했을 때만 만들던 파일을 정리합니다. Fallback delta: none.
 - `iris-shared-llm`은 Anthropic 스키마를 변환할 때 `const`, `enum`, `default`, `examples`의 값과 이름이 `type`인 속성을 바꾸지 않습니다.
 - 모듈의 소유 관계를 정리해 서로 참조하던 모듈을 나눴습니다. 공개 API는 같습니다.
+- `iris-shared-logging`은 회전할 로그 파일을 열지 못해 잠그지 못하면 이름을 바꾸지 않습니다. 그 줄은 쓰기 실패로 세고 다음 기록에서 다시 시도합니다. 쓰기 권한이 없는 파일은 전처럼 옮기고 새 파일에 씁니다. Fallback delta: none.
+- `iris-shared-templates-sqlite`는 실패한 첫 게시의 파일을 지우지 못하면 경고를 남깁니다.
 
 ## v0.4.6 - 2026-12-31
 

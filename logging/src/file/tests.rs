@@ -1,5 +1,3 @@
-#[cfg(not(shuttle))]
-use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 #[cfg(not(shuttle))]
@@ -9,15 +7,17 @@ use std::thread;
 use std::time::SystemTime;
 #[cfg(not(shuttle))]
 use std::time::{Duration, Instant};
+#[cfg(not(shuttle))]
+use std::{fs, io};
 
 #[cfg(not(shuttle))]
 use bytes::Bytes;
 
 #[cfg(not(shuttle))]
 use super::super::lanes::CLOSE_TIMEOUT;
-#[cfg(not(shuttle))]
-use super::lock;
 use super::{Counters, FileLane, FileQueue, Trigger};
+#[cfg(not(shuttle))]
+use super::{lock, open_append, share_writable};
 
 const fn clock() -> SystemTime {
     SystemTime::UNIX_EPOCH
@@ -212,4 +212,28 @@ mod shuttle_tests {
             100,
         );
     }
+}
+
+#[cfg(not(shuttle))]
+#[test]
+fn a_log_is_moved_only_while_locked_or_when_it_cannot_be_written() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("app.log");
+    fs::write(&path, b"old\n").expect("log");
+    let observed = fs::symlink_metadata(&path).expect("metadata");
+
+    let shared = share_writable(open_append(&path, &observed)).expect("lock");
+    let rollup = fs::File::open(&path).expect("rollup");
+    assert!(shared.is_some() && rollup.try_lock().is_err());
+    drop(shared);
+    rollup.try_lock().expect("released");
+
+    let denied = Err(io::ErrorKind::PermissionDenied.into());
+    assert!(share_writable(denied).expect("unwritable").is_none());
+    let exhausted = io::Error::from_raw_os_error(rustix::io::Errno::MFILE.raw_os_error());
+    let refused = share_writable(Err(exhausted)).expect_err("descriptor limit");
+    assert_eq!(
+        refused.raw_os_error(),
+        Some(rustix::io::Errno::MFILE.raw_os_error())
+    );
 }

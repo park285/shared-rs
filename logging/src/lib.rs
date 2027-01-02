@@ -27,9 +27,9 @@ mod tests;
 #[cfg(feature = "file")]
 mod zone;
 
-mod guard;
 #[cfg(feature = "file")]
 mod lanes;
+mod mutex;
 mod policy;
 mod subscriber;
 

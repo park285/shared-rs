@@ -14,7 +14,7 @@ use super::layer::{JsonLayer, Lane};
 use super::record::Capture;
 use super::state::{Clock, Stamp, SystemClock, Zone};
 use super::sync::Mutex;
-use super::{guard::lock, policy::Policy, subscriber::Subscriber};
+use super::{mutex::lock, policy::Policy, subscriber::Subscriber};
 
 #[cfg(test)]
 mod tests;

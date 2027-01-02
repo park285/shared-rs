@@ -1,6 +1,6 @@
 #![cfg(not(shuttle))]
 
-use crate::guard::lock;
+use crate::mutex::lock;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Write};

@@ -16,7 +16,7 @@ use jiff::Timestamp;
 
 use super::backup::{COMPRESS_SUFFIX, Entry, Names, Plan, sorted_entries};
 use super::lanes::Stopped;
-use super::{archive, guard::lock};
+use super::{archive, mutex::lock};
 
 pub const PERIOD: Duration = Duration::from_hours(1);
 
