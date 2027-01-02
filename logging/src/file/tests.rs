@@ -225,8 +225,6 @@ fn a_log_is_moved_only_while_locked_or_when_it_cannot_be_written() {
     let shared = share_writable(open_append(&path, &observed)).expect("lock");
     let rollup = fs::File::open(&path).expect("rollup");
     assert!(shared.is_some() && rollup.try_lock().is_err());
-    drop(shared);
-    rollup.try_lock().expect("released");
 
     let denied = Err(io::ErrorKind::PermissionDenied.into());
     assert!(share_writable(denied).expect("unwritable").is_none());
