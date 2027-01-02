@@ -7,7 +7,9 @@ use serde_json::Value;
 
 use crate::simple::{Simple, identifier};
 use crate::{
-    Bundle, Engine, Entry, Error, Key, Message, Problem, RenderRequest, Scope, Spec, valid,
+    error::{Error, Problem},
+    key::{Key, Scope},
+    model::{Bundle, Engine, Entry, Message, RenderRequest, Spec, valid},
 };
 
 trait KeyLookup {
@@ -253,7 +255,7 @@ impl Program {
         index: usize,
         #[cfg(feature = "minijinja")] register: Option<crate::jinja::Register>,
         #[cfg(feature = "minijinja")] jinja_env: &mut Option<minijinja::Environment<'static>>,
-    ) -> crate::Parsed<Self> {
+    ) -> crate::error::Parsed<Self> {
         match engine {
             Engine::Simple => {
                 let _ = index;

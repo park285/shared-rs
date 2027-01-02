@@ -15,8 +15,11 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Instant, sleep, timeout};
 
-use crate::probe::SETTINGS_ENV;
-use crate::{CLI_TIMEOUT, CliCommand, CliError, TargetUrl, execute};
+use crate::probe::{SETTINGS_ENV, TargetUrl};
+use crate::{
+    cli::{CliCommand, CliError},
+    execution::{CLI_TIMEOUT, execute},
+};
 
 const SOCKET: &str = "\0iris-healthprobe-v1";
 const MAX_CHECKS: usize = 4;

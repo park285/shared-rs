@@ -1,3 +1,4 @@
+use crate::contract::MAX_PROFILE_BYTES;
 use std::os::unix::fs::symlink;
 use std::sync::mpsc;
 use std::thread;
@@ -11,7 +12,7 @@ use super::{PROFILE_FILE_ENV, PROFILE_SOURCE_FILE_ENV, load_profile_file, load_p
 use crate::tests::{
     CHATBOT, VALID_HASH, load_workers, valid_profile_path, valid_profile_text, worker, write_file,
 };
-use crate::{LoadedProfile, MAX_PROFILE_BYTES, PositiveDuration, QueueMaxAge};
+use crate::{LoadedProfile, PositiveDuration, QueueMaxAge};
 
 fn load_text(text: &str) -> Result<LoadedProfile, crate::Error> {
     let dir = TempDir::new().unwrap();

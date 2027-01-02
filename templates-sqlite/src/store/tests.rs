@@ -354,6 +354,53 @@ async fn uncertain_outcomes_require_a_matching_durable_operation() {
 }
 
 #[tokio::test]
+async fn unknown_initial_commit_can_be_reconciled_after_reopening() {
+    let dir = TempDir::new().unwrap();
+    let path = path(&dir);
+    let store = create(&path).await;
+    let request = super::prepare(
+        Arc::clone(&store.inner.contract),
+        bundle("first"),
+        op("seed", 0),
+        None,
+    )
+    .await
+    .unwrap();
+    store.close().await.unwrap();
+    let error = request
+        .recover(&store.inner.db, sqlitedb::rusqlite::Error::InvalidQuery)
+        .await
+        .unwrap_err();
+    let error =
+        super::failed_creation(sqlitedb::DbPath::try_from(path.as_path()).unwrap(), error).await;
+    assert_matches!(error, Error::CommitUnknown { operation_id, .. } if operation_id == "seed");
+    let reopened = SqliteStore::open(&path, contract()).await.unwrap();
+    assert_eq!(
+        reopened
+            .operation("seed")
+            .await
+            .unwrap()
+            .unwrap()
+            .generation,
+        1
+    );
+    assert_eq!(render(&reopened.snapshot()), "first room {x}");
+    reopened.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn aborted_initial_publication_releases_its_reservation() {
+    let dir = TempDir::new().unwrap();
+    let path = path(&dir);
+    let reserved = super::reserve(sqlitedb::DbPath::try_from(path.as_path()).unwrap()).unwrap();
+    let error = super::failed_creation(reserved, Error::Expired).await;
+    assert_matches!(error, Error::Expired);
+    let replacement = create(&path).await;
+    assert_eq!(replacement.snapshot().generation, 1);
+    replacement.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn failed_open_closes_database_without_leaving_wal_companions() {
     let dir = TempDir::new().unwrap();
     let db_path = path(&dir);

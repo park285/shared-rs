@@ -1,10 +1,9 @@
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::str::FromStr;
 
-use crate::dotenv::{self, DotenvOptions};
 use crate::error::Error;
 use crate::secret::{self, SecretString};
 
@@ -43,12 +42,6 @@ impl Env {
                 .map(|(key, value)| (key.into(), value.into()))
                 .collect(),
         }
-    }
-
-    pub fn load(path: Option<&Path>, dotenv: DotenvOptions<'_>) -> Result<Self, Error> {
-        let mut env = Self::from_process();
-        dotenv::apply(&mut env, path, dotenv)?;
-        Ok(env)
     }
 
     pub fn var_os(&self, key: &str) -> Option<&OsStr> {
@@ -140,24 +133,6 @@ impl Env {
             })?
             .trim();
         Ok((!value.is_empty()).then_some(value))
-    }
-}
-
-impl dotenv::Target for Env {
-    fn bool_flag(&self, key: &str) -> Result<Option<bool>, Error> {
-        self.bool(key)
-    }
-
-    fn path_value(&self, key: &str) -> Option<PathBuf> {
-        self.path(key)
-    }
-
-    fn contains_key(&self, key: &str) -> bool {
-        self.contains(key)
-    }
-
-    fn insert_pair(&mut self, key: &str, value: &str) {
-        self.insert(key, value);
     }
 }
 

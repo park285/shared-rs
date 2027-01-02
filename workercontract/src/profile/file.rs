@@ -6,7 +6,7 @@ use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 use serde::Serialize;
 
-use crate::MAX_PROFILE_BYTES;
+use crate::contract::MAX_PROFILE_BYTES;
 
 const READ_LIMIT: u64 = MAX_PROFILE_BYTES as u64 + 1;
 

@@ -4,10 +4,8 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use super::backup::Names;
-use super::maintenance::{Plan, sorted_entries};
+use super::backup::{ARCHIVE_DIR, COMPRESS_SUFFIX, Names, Plan, sorted_entries};
 use super::perm::{self, FILE_MODE};
-use super::{ARCHIVE_DIR, COMPRESS_SUFFIX};
 
 pub fn move_and_prune(plan: &Plan) -> io::Result<()> {
     let dir = plan.dir();

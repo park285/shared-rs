@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 
 #[cfg(not(shuttle))]
-use super::super::stdout::CLOSE_TIMEOUT;
+use super::super::lanes::CLOSE_TIMEOUT;
 #[cfg(not(shuttle))]
 use super::lock;
 use super::{Counters, FileLane, FileQueue, Trigger};

@@ -3,6 +3,7 @@ mod certificate;
 mod client;
 mod connection;
 mod dial;
+mod duplex;
 mod error;
 mod pemfile;
 mod roots;

@@ -1,3 +1,4 @@
+use crate::guard::lock;
 use std::assert_matches;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -10,7 +11,7 @@ use jiff::tz::TimeZone;
 
 use super::super::perm::PermError;
 use super::super::stdout::QUEUE_DEPTH;
-use super::super::{Builder, Error, Stats, lock};
+use super::super::{Builder, Error, Stats};
 use super::{Sink, clock, config, file_lines, start, without_source};
 
 #[test]

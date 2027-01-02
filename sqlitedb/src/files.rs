@@ -6,7 +6,7 @@ use std::path::Path;
 use rustix::fs::{FlockOperation, flock};
 use rustix::io::Errno;
 
-use crate::Error;
+use crate::error::Error;
 
 pub fn private_directory(directory: &Path) -> Result<(), Error> {
     if let Err(error) = DirBuilder::new().mode(0o700).create(directory)

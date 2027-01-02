@@ -1,3 +1,4 @@
+use crate::time::unix_milli;
 use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -10,7 +11,7 @@ use tempfile::TempDir;
 use crate::profile::load_profile_file;
 use crate::{
     AttemptTimeout, Error, ExecutorProfile, Identity, LoadedProfile, PositiveDuration,
-    QueueCapacity, QueueMaxAge, QueueProfile, SampleTime, unix_milli,
+    QueueCapacity, QueueMaxAge, QueueProfile, SampleTime,
 };
 
 pub const CHATBOT_WORKERS: [&str; 5] =

@@ -4,8 +4,10 @@ use http_body_util::Empty;
 use iris_h3::{ClientConfig, QuicSettings};
 
 use super::{
-    API_KEY, BODY_LIMIT, Cause, ClientError, ClientKey, Error, Settings, TargetUrl, read_error,
-    request_error, succeeded,
+    error::{Cause, ClientError, Error},
+    exchange::{API_KEY, BODY_LIMIT, read_error, request_error, succeeded},
+    settings::{ClientKey, Settings},
+    target::TargetUrl,
 };
 
 async fn config(settings: &Settings) -> Result<&ClientConfig, ClientError> {

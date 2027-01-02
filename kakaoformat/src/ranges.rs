@@ -1,6 +1,6 @@
 use pulldown_cmark::{Event, Parser, Tag};
 
-use crate::parser_options;
+use crate::options::parser_options;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CodeRange {

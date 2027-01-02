@@ -5,17 +5,17 @@ use std::sync::Arc;
 use crate::sync::atomic::Ordering;
 use crate::sync::mpsc::{self, Receiver, SyncSender};
 use crate::sync::{Mutex, thread};
-use std::time::Duration;
 
 use bytes::Bytes;
 
+use super::guard::lock;
 use super::json;
+use super::lanes::{Counters, Stopped, summary_line};
 use super::record::Capture;
-use super::{Counters, Stamp, lock, summary_line};
+use super::state::Stamp;
 
 pub const QUEUE_DEPTH: usize = 256;
 pub const MAX_LINE_BYTES: usize = 64 << 10;
-pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 const LOST_LINES: &str = "async stdout writer lost lines";
 
 pub struct Queued {
@@ -72,25 +72,6 @@ struct Ledger {
 pub struct StdoutLane {
     ledger: Arc<Mutex<Ledger>>,
     counters: Arc<Counters>,
-}
-
-#[derive(Debug)]
-pub struct Stopped(Mutex<Receiver<()>>);
-
-impl Stopped {
-    #[cfg(not(all(test, shuttle)))]
-    pub const fn from_receiver(receiver: Receiver<()>) -> Self {
-        Self(Mutex::new(receiver))
-    }
-
-    #[cfg(all(test, shuttle))]
-    pub fn from_receiver(receiver: Receiver<()>) -> Self {
-        Self(Mutex::new(receiver))
-    }
-
-    pub fn wait(&self, timeout: Duration) -> bool {
-        lock(&self.0).recv_timeout(timeout).is_ok()
-    }
 }
 
 impl StdoutLane {

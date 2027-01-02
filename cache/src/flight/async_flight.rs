@@ -9,7 +9,7 @@ use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
-use crate::flight::{FlightError, FlightOutcome};
+use crate::flight::outcome::{FlightError, FlightOutcome};
 
 type FlightResult<T> = Result<FlightOutcome<T>, FlightError>;
 type Shared<T> = Option<Result<T, FlightError>>;

@@ -4,7 +4,7 @@ use std::path::Path;
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags};
 
-use crate::{DbPath, Error, Options};
+use crate::{error::Error, options::Options, path::DbPath};
 
 const WRITER_SETTINGS_SQL: &str = include_str!("../queries/writer_settings.sql");
 const IMMUTABLE_READER_PRAGMAS_SQL: &str = include_str!("../queries/immutable_reader_pragmas.sql");

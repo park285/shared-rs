@@ -2,10 +2,9 @@ use std::fmt;
 use std::range::Range;
 use std::sync::LazyLock;
 
+use super::descriptor::{DESCRIPTORS, Descriptor, MetricValue, WORKER_FAMILIES, write_value};
+use super::escape::{escape_help, write_escaped};
 use super::samples::{self, Label, ProfileObservation, WorkerObservation};
-use super::{
-    DESCRIPTORS, Descriptor, MetricValue, WORKER_FAMILIES, escape_help, write_escaped, write_value,
-};
 
 static HEADERS: LazyLock<[String; DESCRIPTORS.len()]> = LazyLock::new(|| {
     DESCRIPTORS.map(|Descriptor(name, help, kind)| {

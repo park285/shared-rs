@@ -6,7 +6,11 @@ use sqlitedb::rusqlite::{Connection, Transaction, params};
 use sqlitedb::{Db, WriteError, WriteOptions};
 use templates::{Bundle, Catalog, Scope};
 
-use crate::{Action, Error, Operation, Publication, read};
+use crate::{
+    error::Error,
+    publication::{Action, Operation, Publication},
+    read,
+};
 
 pub struct Request {
     op: Operation,

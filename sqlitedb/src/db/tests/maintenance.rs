@@ -6,9 +6,8 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::{count, db_path, exec, hold_snapshot, open, options, query};
-use crate::db::OPTIMIZE_SQL;
 use crate::gate::Priority;
-use crate::maintenance::OPTIMIZE_INTERVAL;
+use crate::maintenance::{OPTIMIZE_INTERVAL, OPTIMIZE_SQL};
 use crate::writer::Writer;
 use crate::{Db, Error, Migration, Options, Owner, WriteError, WriteOptions};
 

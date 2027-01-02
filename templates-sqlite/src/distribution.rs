@@ -12,7 +12,7 @@ use templates::Bundle;
 use tokio::sync::broadcast;
 use tokio::task::spawn_blocking;
 
-use crate::{Error, Snapshot};
+use crate::{error::Error, snapshot::Snapshot};
 
 const VERSION: u8 = 1;
 const LIMIT: u64 = 64 * 1024 * 1024;

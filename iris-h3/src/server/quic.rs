@@ -13,7 +13,13 @@ use quinn::VarInt;
 use tokio::sync::oneshot;
 use tokio::time::Sleep;
 
-use super::ServerActivity;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ServerActivity {
+    pub connections: usize,
+    pub rejected_heads: u64,
+    pub timed_out_writes: u64,
+}
 
 pub(super) type Delivery = Pin<Box<dyn Future<Output = ()> + Send>>;
 type Opened = Result<(quinn::SendStream, quinn::RecvStream), quinn::ConnectionError>;
@@ -170,11 +176,25 @@ fn varint(code: u64) -> VarInt {
     VarInt::from_u64(code).expect("h3 error codes fit a QUIC varint")
 }
 
-pub(super) struct Connection {
+#[derive(Default)]
+pub(super) struct BidiSlot(Option<Opening>);
+
+impl BidiSlot {
+    fn poll(&mut self, context: &mut Context<'_>, start: impl FnOnce() -> Opening) -> Poll<Opened> {
+        let future = self.0.get_or_insert_with(start);
+        let result = ready!(future.as_mut().poll(context));
+        self.0 = None;
+        Poll::Ready(result)
+    }
+}
+
+pub(super) type Connection = Streams<h3_quinn::Connection, BidiSlot>;
+
+pub(super) struct Streams<U, A> {
     quic: quinn::Connection,
-    uni: h3_quinn::Connection,
-    accepting: Option<Opening>,
-    opening: Option<Opening>,
+    uni: U,
+    accepting: A,
+    opening: BidiSlot,
     deliveries: Deliveries,
     write_stall_timeout: Duration,
 }
@@ -188,52 +208,17 @@ impl Connection {
         Self {
             uni: h3_quinn::Connection::new(quic.clone()),
             quic,
-            accepting: None,
-            opening: None,
+            accepting: BidiSlot::default(),
+            opening: BidiSlot::default(),
             deliveries,
             write_stall_timeout,
         }
     }
 }
 
-fn opened(
-    slot: &mut Option<Opening>,
-    start: impl FnOnce() -> Opening,
-    context: &mut Context<'_>,
-) -> Poll<Opened> {
-    let future = slot.get_or_insert_with(start);
-    let result = ready!(future.as_mut().poll(context));
-    *slot = None;
-    Poll::Ready(result)
-}
-
-fn poll_open_bidi(
-    connection: &quinn::Connection,
-    slot: &mut Option<Opening>,
-    deliveries: &Deliveries,
-    write_stall_timeout: Duration,
-    context: &mut Context<'_>,
-) -> Poll<Result<Bidi, StreamErrorIncoming>> {
-    let result = ready!(opened(
-        slot,
-        || {
-            let quic = connection.clone();
-            Box::pin(async move { quic.open_bi().await })
-        },
-        context,
-    ));
-    let (send, recv) = result.map_err(stream_connection_error)?;
-    Poll::Ready(Ok(Bidi::new(
-        send,
-        recv,
-        deliveries.clone(),
-        write_stall_timeout,
-    )))
-}
-
 impl quic::Connection<Bytes> for Connection {
     type RecvStream = h3_quinn::RecvStream;
-    type OpenStreams = Opener;
+    type OpenStreams = Streams<h3_quinn::OpenStreams, ()>;
 
     fn poll_accept_recv(
         &mut self,
@@ -246,14 +231,10 @@ impl quic::Connection<Bytes> for Connection {
         &mut self,
         context: &mut Context<'_>,
     ) -> Poll<Result<Self::BidiStream, ConnectionErrorIncoming>> {
-        let accepted = ready!(opened(
-            &mut self.accepting,
-            || {
-                let quic = self.quic.clone();
-                Box::pin(async move { quic.accept_bi().await })
-            },
-            context,
-        ));
+        let accepted = ready!(self.accepting.poll(context, || {
+            let quic = self.quic.clone();
+            Box::pin(async move { quic.accept_bi().await })
+        }));
         let (send, recv) = accepted.map_err(connection_error)?;
         Poll::Ready(Ok(Bidi::new(
             send,
@@ -264,38 +245,43 @@ impl quic::Connection<Bytes> for Connection {
     }
 
     fn opener(&self) -> Self::OpenStreams {
-        Opener {
+        Streams {
             quic: self.quic.clone(),
             uni: quic::Connection::<Bytes>::opener(&self.uni),
-            opening: None,
+            accepting: (),
+            opening: BidiSlot::default(),
             deliveries: self.deliveries.clone(),
             write_stall_timeout: self.write_stall_timeout,
         }
     }
 }
 
-impl quic::OpenStreams<Bytes> for Connection {
+impl<U: quic::OpenStreams<Bytes>, A> quic::OpenStreams<Bytes> for Streams<U, A> {
     type BidiStream = Bidi;
-    type SendStream = h3_quinn::SendStream<Bytes>;
+    type SendStream = U::SendStream;
 
     fn poll_open_bidi(
         &mut self,
         context: &mut Context<'_>,
     ) -> Poll<Result<Self::BidiStream, StreamErrorIncoming>> {
-        poll_open_bidi(
-            &self.quic,
-            &mut self.opening,
-            &self.deliveries,
+        let result = ready!(self.opening.poll(context, || {
+            let quic = self.quic.clone();
+            Box::pin(async move { quic.open_bi().await })
+        }));
+        let (send, recv) = result.map_err(stream_connection_error)?;
+        Poll::Ready(Ok(Bidi::new(
+            send,
+            recv,
+            self.deliveries.clone(),
             self.write_stall_timeout,
-            context,
-        )
+        )))
     }
 
     fn poll_open_send(
         &mut self,
         context: &mut Context<'_>,
     ) -> Poll<Result<Self::SendStream, StreamErrorIncoming>> {
-        quic::OpenStreams::<Bytes>::poll_open_send(&mut self.uni, context)
+        self.uni.poll_open_send(context)
     }
 
     fn close(&mut self, code: Code, reason: &[u8]) {
@@ -303,47 +289,7 @@ impl quic::OpenStreams<Bytes> for Connection {
     }
 }
 
-pub(super) struct Opener {
-    quic: quinn::Connection,
-    uni: h3_quinn::OpenStreams,
-    opening: Option<Opening>,
-    deliveries: Deliveries,
-    write_stall_timeout: Duration,
-}
-
-impl quic::OpenStreams<Bytes> for Opener {
-    type BidiStream = Bidi;
-    type SendStream = h3_quinn::SendStream<Bytes>;
-
-    fn poll_open_bidi(
-        &mut self,
-        context: &mut Context<'_>,
-    ) -> Poll<Result<Self::BidiStream, StreamErrorIncoming>> {
-        poll_open_bidi(
-            &self.quic,
-            &mut self.opening,
-            &self.deliveries,
-            self.write_stall_timeout,
-            context,
-        )
-    }
-
-    fn poll_open_send(
-        &mut self,
-        context: &mut Context<'_>,
-    ) -> Poll<Result<Self::SendStream, StreamErrorIncoming>> {
-        quic::OpenStreams::<Bytes>::poll_open_send(&mut self.uni, context)
-    }
-
-    fn close(&mut self, code: Code, reason: &[u8]) {
-        self.quic.close(varint(code.value()), reason);
-    }
-}
-
-pub(super) struct Bidi {
-    send: Sending,
-    recv: Receiving,
-}
+pub(super) type Bidi = crate::duplex::Duplex<Sending, Receiving>;
 
 impl Bidi {
     const fn new(
@@ -378,47 +324,6 @@ impl quic::BidiStream<Bytes> for Bidi {
             self.send.stage = Stage::Handling;
         }
         (self.send, self.recv)
-    }
-}
-
-impl quic::SendStream<Bytes> for Bidi {
-    fn poll_ready(&mut self, context: &mut Context<'_>) -> Poll<Result<(), StreamErrorIncoming>> {
-        self.send.poll_ready(context)
-    }
-
-    fn send_data<T: Into<WriteBuf<Bytes>>>(&mut self, data: T) -> Result<(), StreamErrorIncoming> {
-        self.send.send_data(data)
-    }
-
-    fn poll_finish(&mut self, context: &mut Context<'_>) -> Poll<Result<(), StreamErrorIncoming>> {
-        self.send.poll_finish(context)
-    }
-
-    fn reset(&mut self, reset_code: u64) {
-        self.send.reset(reset_code);
-    }
-
-    fn send_id(&self) -> StreamId {
-        self.send.send_id()
-    }
-}
-
-impl quic::RecvStream for Bidi {
-    type Buf = Bytes;
-
-    fn poll_data(
-        &mut self,
-        context: &mut Context<'_>,
-    ) -> Poll<Result<Option<Bytes>, StreamErrorIncoming>> {
-        self.recv.poll_data(context)
-    }
-
-    fn stop_sending(&mut self, error_code: u64) {
-        self.recv.stop_sending(error_code);
-    }
-
-    fn recv_id(&self) -> StreamId {
-        self.recv.recv_id()
     }
 }
 
@@ -478,17 +383,20 @@ impl Drop for Sending {
 
 impl quic::SendStream<Bytes> for Sending {
     fn poll_ready(&mut self, context: &mut Context<'_>) -> Poll<Result<(), StreamErrorIncoming>> {
-        if let Some(data) = self.writing.as_mut() {
-            while data.has_remaining() {
-                let written = ready!(self.stall.guard(
-                    context,
-                    &self.deliveries.pending,
-                    |context| { Pin::new(&mut self.stream).poll_write(context, data.chunk()) }
-                ))?;
-                data.advance(written);
-            }
+        let Some(data) = self.writing.as_mut() else {
+            return Poll::Ready(Ok(()));
+        };
+        while data.has_remaining() {
+            let written = ready!(
+                self.stall
+                    .guard(context, &self.deliveries.pending, |context| {
+                        Pin::new(&mut self.stream).poll_write(context, data.chunk())
+                    })
+            )?;
+            data.advance(written);
         }
-        if self.writing.take().is_some() && matches!(self.stage, Stage::Unanswered) {
+        self.writing = None;
+        if matches!(self.stage, Stage::Unanswered) {
             self.stage = Stage::Settled;
         }
         Poll::Ready(Ok(()))

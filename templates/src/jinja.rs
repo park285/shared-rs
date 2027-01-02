@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
 use minijinja::syntax::SyntaxConfig;
@@ -6,7 +6,7 @@ use minijinja::value::Serde;
 use minijinja::{AutoEscape, Environment, UndefinedBehavior};
 use serde_json::Value;
 
-use crate::Problem;
+use crate::error::Problem;
 
 pub type Register = fn(&mut Environment<'_>);
 
@@ -38,7 +38,7 @@ impl Jinja {
         env: &mut Environment<'static>,
         template_id: String,
         body: &str,
-    ) -> crate::Parsed<Self> {
+    ) -> crate::error::Parsed<Self> {
         env.add_template_owned(template_id.clone(), body.to_owned())?;
         let names: BTreeSet<_> = env
             .get_template(&template_id)?
@@ -61,10 +61,10 @@ impl Jinja {
         args: &Value,
         limit: usize,
     ) -> Result<String, Problem> {
-        let context: Value = self
+        let context: BTreeMap<&str, &Value> = self
             .names
             .iter()
-            .filter_map(|name| args.get(name).map(|value| (name.clone(), value.clone())))
+            .filter_map(|name| args.get(name).map(|value| (name.as_str(), value)))
             .collect();
         let mut output = Limited {
             data: Vec::new(),

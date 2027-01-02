@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
-use crate::Problem;
+use crate::error::Problem;
 
 #[derive(Debug)]
 enum Part {
@@ -23,7 +23,7 @@ pub fn identifier(name: &str) -> bool {
 }
 
 impl Simple {
-    pub fn parse(mut body: &str) -> crate::Parsed<Self> {
+    pub fn parse(mut body: &str) -> crate::error::Parsed<Self> {
         let mut parts = Vec::new();
         let mut names = BTreeSet::new();
         while let Some(index) = body.find(['{', '}']) {

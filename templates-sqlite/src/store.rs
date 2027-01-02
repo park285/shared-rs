@@ -12,7 +12,14 @@ use tokio::sync::{Mutex, Notify};
 use tokio::task::{JoinHandle, spawn_blocking};
 
 use crate::write::Request;
-use crate::{Error, Operation, Publication, Snapshot, SnapshotPublisher, Status, read};
+use crate::{
+    distribution::SnapshotPublisher,
+    error::Error,
+    publication::{Operation, Publication},
+    read,
+    snapshot::Snapshot,
+    status::Status,
+};
 
 #[cfg(test)]
 mod tests;
@@ -68,10 +75,7 @@ impl SqliteStore {
             let path = spawn_blocking(move || reserve(path)).await??;
             let db = match Db::open(path.clone(), Options::default()).await {
                 Ok(db) => db,
-                Err(error) => {
-                    let _ = spawn_blocking(move || cleanup_reserved(path.as_path())).await;
-                    return Err(error.into());
-                }
+                Err(error) => return Err(failed_creation(path, error.into()).await),
             };
             let result = async {
                 db.migrate(MIGRATIONS).await?;
@@ -86,8 +90,7 @@ impl SqliteStore {
                 Ok(snapshot) => Ok(Self::start(db, contract, snapshot)),
                 Err(error) => {
                     let _ = db.close().await;
-                    let _ = spawn_blocking(move || cleanup_reserved(path.as_path())).await;
-                    Err(error)
+                    Err(failed_creation(path, error).await)
                 }
             }
         })
@@ -310,6 +313,19 @@ impl SqliteStore {
         *guard = None;
         Ok(self.inner.db.close().await?)
     }
+}
+
+async fn failed_creation(path: DbPath, error: Error) -> Error {
+    if !matches!(
+        error,
+        Error::CommitUnknown { .. }
+            | Error::Conflict { .. }
+            | Error::OperationConflict
+            | Error::Database(sqlitedb::Error::InUse)
+    ) {
+        let _ = spawn_blocking(move || cleanup_reserved(path.as_path())).await;
+    }
+    error
 }
 
 fn cleanup_reserved(path: &Path) {

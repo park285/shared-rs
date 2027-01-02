@@ -4,7 +4,7 @@ use std::time::SystemTime;
 use aws_lc_rs::digest::{Digest, SHA256, digest};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-use crate::Error;
+use crate::error::Error;
 
 const CREATE_LEDGER_SQL: &str = include_str!("../queries/create_migration_ledger.sql");
 const INSERT_MIGRATION_SQL: &str = include_str!("../queries/insert_migration.sql");

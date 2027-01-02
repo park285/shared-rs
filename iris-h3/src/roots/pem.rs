@@ -5,12 +5,28 @@ use rustls::RootCertStore;
 use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::{PemObject, SectionKind};
 
-use super::TrustAnchors;
+use super::anchors::TrustAnchors;
 use crate::error::{Error, Kind, Source};
 
 const BEGIN: &[u8] = b"-----BEGIN CERTIFICATE-----";
 const END: &[u8] = b"-----END CERTIFICATE-----";
 
+impl TrustAnchors {
+    pub fn from_der(certificates: &[CertificateDer<'static>]) -> Result<Self, Error> {
+        let store = validated_store(certificates, false)?;
+        Ok(Self::WebPki(Arc::new(store)))
+    }
+
+    pub fn pinned_leaves_from_der(
+        certificates: Vec<CertificateDer<'static>>,
+    ) -> Result<Self, Error> {
+        let store = validated_store(&certificates, true)?;
+        Ok(Self::PinnedLeaves {
+            roots: Arc::new(store),
+            leaves: certificates,
+        })
+    }
+}
 fn trim_space(bytes: &[u8]) -> &[u8] {
     let space = |byte: &u8| matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c);
     let start = bytes
@@ -36,7 +52,7 @@ fn caused(reason: &str, error: impl Into<Source>) -> Error {
     )
 }
 
-pub(super) fn validated_store(
+fn validated_store(
     certificates: &[CertificateDer<'static>],
     allow_pinned_leaves: bool,
 ) -> Result<RootCertStore, Error> {

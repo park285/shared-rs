@@ -11,7 +11,7 @@ use std::time::SystemTime;
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 
 use crate::profile::{LoadedProfile, ProfileFileErrorCode};
-use crate::{profile, sha256_hex, unix_milli};
+use crate::{digest::sha256_hex, profile, time::unix_milli};
 
 #[cfg(feature = "tokio")]
 pub const PROFILE_FILE_CHECK_INTERVAL: Duration = Duration::from_secs(60);

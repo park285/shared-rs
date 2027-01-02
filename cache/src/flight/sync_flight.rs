@@ -4,7 +4,7 @@ use std::hash::Hash;
 #[cfg(all(test, not(shuttle)))]
 use std::sync::{OnceLock, mpsc};
 
-use crate::flight::{FlightError, FlightOutcome};
+use crate::flight::outcome::{FlightError, FlightOutcome};
 use crate::sync::{Arc, Condvar, Mutex, PoisonError, lock, try_lock};
 
 type SlotState<T> = Mutex<Option<Result<T, FlightError>>>;

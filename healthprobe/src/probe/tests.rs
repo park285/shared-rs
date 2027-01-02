@@ -1,3 +1,4 @@
+use crate::probe::exchange::BODY_LIMIT;
 use std::assert_matches;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
@@ -12,9 +13,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use super::{
-    BODY_LIMIT, ClientError, Error, Settings, TargetUrl, UrlError, fetch, redact_raw_target,
-};
+use super::{ClientError, Error, Settings, TargetUrl, UrlError, fetch, redact_raw_target};
 use crate::tests::server::serve_h3;
 
 fn plain() -> Settings {
@@ -123,7 +122,7 @@ async fn non_success_statuses_fail_and_redirects_are_not_followed() {
     for (status, code) in [("500 Internal Server Error", 500), ("302 Found", 302)] {
         let (base, _server) = serve_once(response(status, b"boom")).await;
         let target = format!("{base}/ready");
-        let error = crate::render(
+        let error = crate::cli::render(
             &fetch(&target, None, &plain(), soon())
                 .await
                 .expect_err("non-2xx"),
@@ -141,7 +140,7 @@ async fn bodies_are_capped_at_64_kib() {
         .expect("at limit");
     assert_eq!(body.len(), limit);
     let (base, _server) = serve_once(response("200 OK", &vec![b'a'; limit + 1])).await;
-    let error = crate::render(
+    let error = crate::cli::render(
         &fetch(&base, None, &plain(), soon())
             .await
             .expect_err("over limit"),
@@ -157,7 +156,7 @@ async fn errors_name_the_target_without_its_userinfo() {
     let (base, _server) = serve_once(response("500 Internal Server Error", b"boom")).await;
     let shown = format!("{base}/ready");
     let target = shown.replacen("http://", "http://user:secret@", 1);
-    let error = crate::render(
+    let error = crate::cli::render(
         &fetch(&target, None, &plain(), soon())
             .await
             .expect_err("non-2xx"),
@@ -222,7 +221,7 @@ async fn a_large_error_body_still_reports_the_status() {
     let limit = usize::try_from(BODY_LIMIT).expect("limit");
     let reply = response("500 Internal Server Error", &vec![b'a'; limit + 1]);
     let (base, _server) = serve_once(reply).await;
-    let error = crate::render(
+    let error = crate::cli::render(
         &fetch(&base, None, &plain(), soon())
             .await
             .expect_err("non-2xx"),
@@ -300,7 +299,7 @@ async fn invalid_urls_are_rejected_before_any_request() {
         "https://probe.test/ready#frag",
         "/ready",
     ] {
-        let error = crate::render(&fetch(raw, None, &plain(), soon()).await.expect_err(raw));
+        let error = crate::cli::render(&fetch(raw, None, &plain(), soon()).await.expect_err(raw));
         assert!(error.starts_with("validate url: "), "{raw}: {error}");
     }
 }
@@ -312,7 +311,7 @@ async fn the_deadline_bounds_a_silent_server() {
         .expect("listen");
     let target = format!("http://{}/ready", listener.local_addr().expect("address"));
     let deadline = Instant::now() + Duration::from_millis(200);
-    let error = crate::render(
+    let error = crate::cli::render(
         &fetch(&target, None, &plain(), deadline)
             .await
             .expect_err("silent server"),
@@ -324,7 +323,7 @@ async fn the_deadline_bounds_a_silent_server() {
 #[tokio::test]
 async fn https_needs_a_ca_file_and_no_client_identity() {
     let target = "https://127.0.0.1:1/ready";
-    let missing = crate::render(
+    let missing = crate::cli::render(
         &fetch(target, None, &plain(), soon())
             .await
             .expect_err("no CA"),
@@ -338,7 +337,7 @@ async fn https_needs_a_ca_file_and_no_client_identity() {
         "/nonexistent/ca.pem",
     )]))
     .expect("settings");
-    let error = crate::render(
+    let error = crate::cli::render(
         &fetch(target, None, &absent, soon())
             .await
             .expect_err("absent CA"),
@@ -352,7 +351,7 @@ async fn https_needs_a_ca_file_and_no_client_identity() {
         "client.key",
     )]))
     .expect("settings");
-    let error = crate::render(
+    let error = crate::cli::render(
         &fetch(target, None, &identity, soon())
             .await
             .expect_err("mTLS"),
@@ -389,7 +388,7 @@ async fn https_trusts_the_certificate_named_by_the_ca_file_under_a_server_name()
         .await
         .expect("h3 health");
     assert_eq!(body, Bytes::from_static(b"ready"));
-    let error = crate::render(
+    let error = crate::cli::render(
         &fetch(&target, None, &settings, soon())
             .await
             .expect_err("no API key"),

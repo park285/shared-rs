@@ -6,13 +6,15 @@ use serde::Serialize;
 use crate::checker::ProfileFileStatus;
 use crate::counters::WorkerTotals;
 use crate::profile::{ExecutorProfile, LoadedProfile, ProfileFileErrorCode, QueueProfile};
-use crate::registry::QueueTarget;
 use crate::sampler::{
     QUEUE_SAMPLE_INTERVAL, QUEUE_SAMPLE_TIMEOUT, QueueSnapshot, QueueSnapshotErrorCode,
     QueueSnapshotStatus,
 };
 use crate::tracker::ExecutorSnapshot;
-use crate::{CONTRACT_VERSION, SampleTime, unix_milli};
+use crate::{
+    contract::CONTRACT_VERSION,
+    time::{SampleTime, unix_milli},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -46,6 +48,32 @@ impl QueueScope {
         match self {
             Self::Process => "process",
             Self::Shared => "shared",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueTarget {
+    Memory,
+    Sqlite(QueueScope),
+    Postgres(QueueScope),
+    Valkey(QueueScope),
+}
+
+impl QueueTarget {
+    pub const fn backend(self) -> QueueBackend {
+        match self {
+            Self::Memory => QueueBackend::Memory,
+            Self::Sqlite(_) => QueueBackend::Sqlite,
+            Self::Postgres(_) => QueueBackend::Postgres,
+            Self::Valkey(_) => QueueBackend::Valkey,
+        }
+    }
+
+    pub const fn scope(self) -> QueueScope {
+        match self {
+            Self::Memory => QueueScope::Process,
+            Self::Sqlite(scope) | Self::Postgres(scope) | Self::Valkey(scope) => scope,
         }
     }
 }

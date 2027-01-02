@@ -26,9 +26,10 @@ use tokio::task::{JoinError, JoinSet};
 use tokio::time::Instant;
 
 pub use self::body::RequestBody;
-pub use self::handle::{ServerActivity, ServerHandle};
+pub use self::handle::ServerHandle;
 pub use self::options::ServerOptions;
 use self::peers::{Admitted, HeadLimits, Peers};
+pub use self::quic::ServerActivity;
 use self::quic::{Deliveries, Pending};
 use self::response::Responder;
 use crate::certificate::{Certificates, Reload};

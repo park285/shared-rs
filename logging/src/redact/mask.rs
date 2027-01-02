@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use super::{REDACTED, end_of};
+pub const REDACTED: &str = "***REDACTED***";
 
 const BEARER: &[u8] = b"bearer";
 const SCHEME_END: &str = "://";
@@ -148,4 +148,11 @@ fn is_word_boundary(bytes: &[u8], index: usize) -> bool {
     let is_word = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
     let before = index.checked_sub(1).and_then(|index| bytes.get(index));
     before.is_some_and(is_word) != bytes.get(index).is_some_and(is_word)
+}
+
+pub(super) fn end_of(bytes: &[u8], start: usize, stop: impl Fn(&u8) -> bool) -> usize {
+    bytes[start..]
+        .iter()
+        .position(stop)
+        .map_or(bytes.len(), |offset| start + offset)
 }

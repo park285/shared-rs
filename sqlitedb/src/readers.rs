@@ -6,7 +6,7 @@ use rusqlite::Connection;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
-use crate::{DbPath, Error, Options, connect};
+use crate::{connect, error::Error, options::Options, path::DbPath};
 
 struct Idle {
     connection: Connection,

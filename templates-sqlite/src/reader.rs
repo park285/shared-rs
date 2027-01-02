@@ -8,7 +8,7 @@ use tokio::sync::Mutex;
 use tokio::task::spawn_blocking;
 
 use crate::distribution::Document;
-use crate::{Error, Snapshot};
+use crate::{error::Error, snapshot::Snapshot};
 
 #[derive(Clone, Debug)]
 pub struct TemplateReader {

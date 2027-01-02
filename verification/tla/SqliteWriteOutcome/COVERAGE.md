@@ -11,7 +11,7 @@ COMMIT 오류를 미시작으로 처리하면 반영됐을 수 있는 작업을 
 | `WaitTimeout`, `Take`, `Begin`, `NotStarted` | `writer.rs`의 `Writer::transact`, `take`, `Budget::arm`과 `run`의 IMMEDIATE 트랜잭션 진입이다. 대기 기한이 끝나면 권한을 받지 않고 종료할 수 있다. 기한 검사와 BEGIN을 분리해 검사 직후 기한이 지나는 경우도 포함한다. 시작 전 기한 만료·닫힌 슬롯·BEGIN 실패 등은 미시작 결과로 합친다. |
 | `Apply` | 콜백 결과와 `Budget::settle`을 반영한다. 기한 인터럽트 오류는 `Expired`, 일반 오류는 `Aborted`다. 성공 후 기한이 지났으면 `Expired`, 복원 실패는 `RolledBack`, 나머지는 커밋으로 진행한다. 롤백 실패 시 연결을 폐기한다. |
 | `Commit`, `Finish` | COMMIT 오류는 호출자에게 `CommitUnknown`으로 남는다. 실제 반영 여부를 별도 불리언으로 양쪽 모두 허용한다. 오류 연결은 돌려놓지 않는다. 성공한 DB 반영을 확정 실패로 바꾸지 않는다. |
-| `Panic`, `Unwind` | 콜백 패닉 시 트랜잭션과 연결이 소멸하고 `db.rs`의 블로킹 작업이 권한을 반환한다. `joined`는 패닉을 호출자에게 다시 전달한다. |
+| `Panic`, `Unwind` | 콜백 패닉 시 트랜잭션과 연결이 소멸하고 `db.rs`의 블로킹 작업이 권한을 반환한다. `db/inner.rs`의 `joined`가 패닉을 호출자에게 다시 전달한다. |
 | `Restore` | `Writer::transact`에서 재사용 가능한 연결에 두 번째 `Budget::settle`을 적용한다. 실패하면 연결을 폐기하고 이미 결정된 쓰기 결과는 보존한다. |
 | `Close` | `Db::close`의 진입 차단과 `Writer::close`의 슬롯 닫기를 분리한다. 먼저 진입해 대기하던 작업은 닫힌 슬롯을 만날 수 있다. |
 

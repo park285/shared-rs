@@ -15,11 +15,11 @@ use jiff::Timestamp;
 
 use rustix::fs::{Mode, OFlags};
 
-use super::backup::Names;
+use super::backup::{ARCHIVE_DIR, COMPRESS_SUFFIX, Names, dir_of};
+use super::lanes::{CLOSE_TIMEOUT, Counters, Stopped};
 use super::maintenance::Trigger;
 use super::perm::{self, FILE_MODE};
-use super::stdout::{CLOSE_TIMEOUT, Stopped};
-use super::{ARCHIVE_DIR, COMPRESS_SUFFIX, Clock, Counters, dir_of, lock};
+use super::{guard::lock, state::Clock};
 
 #[cfg(test)]
 mod tests;
@@ -224,7 +224,11 @@ impl FileLane {
             .file
             .as_mut()
             .ok_or_else(|| io::Error::other("log file is not open"))?;
-        file.write_all(line)?;
+        file.lock_shared()?;
+        let written = file.write_all(line);
+        let unlocked = file.unlock();
+        written?;
+        unlocked?;
         self.size += length;
         Ok(maintain)
     }
@@ -255,6 +259,13 @@ impl FileLane {
 
     fn open_new(&mut self) -> io::Result<()> {
         match fs::symlink_metadata(&self.path) {
+            Ok(observed) if observed.is_file() => {
+                let active = open_append(&self.path, &observed).ok();
+                if let Some(file) = &active {
+                    file.lock_shared()?;
+                }
+                fs::rename(&self.path, self.free_backup()?)?;
+            }
             Ok(_) => fs::rename(&self.path, self.free_backup()?)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),

@@ -11,6 +11,7 @@ mod redact;
 mod worst;
 mod zone;
 
+use crate::guard::lock;
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
@@ -19,7 +20,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jiff::tz::TimeZone;
 
-use super::{Builder, Config, Guard, LogLevel, Policy, Subscriber, lock};
+use super::{Builder, Config, Guard, LogLevel, Policy, Subscriber};
 
 pub const POLICY: Policy = Policy {
     privacy_keys: &["room", "room_name", "chat_id", "user_name", "thread_id"],
