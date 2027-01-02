@@ -25,7 +25,7 @@
 ```toml
 [dependencies]
 iris-shared-h3 = "0.4.1"
-iris-shared-logging = "0.4.0"
+iris-shared-logging = "0.4.1"
 ```
 
 ```rust
