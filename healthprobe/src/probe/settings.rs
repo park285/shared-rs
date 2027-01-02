@@ -8,13 +8,13 @@ use iris_h3::{Client, ClientConfig, ClientEndpoint, ClientOptions};
 use tokio::sync::OnceCell;
 use tokio::task::JoinSet;
 
-pub(super) const CA_CERT_FILE_ENV: &str = "HEALTHCHECK_CA_CERT_FILE";
+const CA_CERT_FILE_ENV: &str = "HEALTHCHECK_CA_CERT_FILE";
 
-pub(super) const SERVER_NAME_ENV: &str = "HEALTHCHECK_SERVER_NAME";
+const SERVER_NAME_ENV: &str = "HEALTHCHECK_SERVER_NAME";
 
-pub(super) const CLIENT_CERT_FILE_ENV: &str = "HEALTHCHECK_CLIENT_CERT_FILE";
+const CLIENT_CERT_FILE_ENV: &str = "HEALTHCHECK_CLIENT_CERT_FILE";
 
-pub(super) const CLIENT_KEY_FILE_ENV: &str = "HEALTHCHECK_CLIENT_KEY_FILE";
+const CLIENT_KEY_FILE_ENV: &str = "HEALTHCHECK_CLIENT_KEY_FILE";
 
 #[cfg(target_os = "linux")]
 pub const SETTINGS_ENV: [&str; 4] = [
@@ -41,7 +41,7 @@ impl ClientKey {
     }
 }
 
-pub(super) type ClientMap = HashMap<ClientKey, Arc<Client>>;
+type ClientMap = HashMap<ClientKey, Arc<Client>>;
 
 #[derive(Debug, Default)]
 pub struct ClientPool {

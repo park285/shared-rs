@@ -19,7 +19,7 @@ use super::backup::{ARCHIVE_DIR, COMPRESS_SUFFIX, Names, dir_of};
 use super::lanes::{CLOSE_TIMEOUT, Counters, Stopped};
 use super::maintenance::Trigger;
 use super::perm::{self, FILE_MODE};
-use super::{guard::lock, state::Clock};
+use super::{mutex::lock, state::Clock};
 
 #[cfg(test)]
 mod tests;
@@ -260,10 +260,7 @@ impl FileLane {
     fn open_new(&mut self) -> io::Result<()> {
         match fs::symlink_metadata(&self.path) {
             Ok(observed) if observed.is_file() => {
-                let active = open_append(&self.path, &observed).ok();
-                if let Some(file) = &active {
-                    file.lock_shared()?;
-                }
+                let _shared = share_writable(open_append(&self.path, &observed))?;
                 fs::rename(&self.path, self.free_backup()?)?;
             }
             Ok(_) => fs::rename(&self.path, self.free_backup()?)?,
@@ -324,6 +321,17 @@ fn taken(dir: &Path, name: &str) -> bool {
     ]
     .iter()
     .any(|path| fs::symlink_metadata(path).is_ok())
+}
+
+fn share_writable(opened: io::Result<File>) -> io::Result<Option<File>> {
+    match opened {
+        Ok(file) => {
+            file.lock_shared()?;
+            Ok(Some(file))
+        }
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn open_append(path: &Path, observed: &fs::Metadata) -> io::Result<File> {

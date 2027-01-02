@@ -8,9 +8,9 @@ use crate::sync::{Mutex, thread};
 
 use bytes::Bytes;
 
-use super::guard::lock;
 use super::json;
 use super::lanes::{Counters, Stopped, summary_line};
+use super::mutex::lock;
 use super::record::Capture;
 use super::state::Stamp;
 

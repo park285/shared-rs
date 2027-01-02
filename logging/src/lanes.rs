@@ -3,7 +3,7 @@ use std::time::Duration;
 use bytes::Bytes;
 
 use super::state::Stamp;
-use crate::guard::lock;
+use crate::mutex::lock;
 use crate::record::{Capture, Entry, Header, JsonMerger, encode_unsigned};
 use crate::sync::Mutex;
 use crate::sync::atomic::{AtomicU64, Ordering};

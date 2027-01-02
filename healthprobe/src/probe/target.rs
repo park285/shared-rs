@@ -69,7 +69,7 @@ impl TargetUrl {
     }
 }
 
-pub(super) fn without_userinfo(uri: Uri) -> Result<Uri, UrlError> {
+fn without_userinfo(uri: Uri) -> Result<Uri, UrlError> {
     let Some((_, host)) = uri
         .authority()
         .and_then(|authority| authority.as_str().rsplit_once('@'))
@@ -95,7 +95,7 @@ pub fn redact_raw_target(raw: &str) -> Cow<'_, str> {
     Cow::Owned(format!("{head}{}", &rest[at + 1..]))
 }
 
-pub(super) fn has_non_port_colon(authority: &str) -> bool {
+fn has_non_port_colon(authority: &str) -> bool {
     let after_literal = authority
         .rsplit_once(']')
         .map_or(authority, |(_, tail)| tail);
@@ -104,7 +104,7 @@ pub(super) fn has_non_port_colon(authority: &str) -> bool {
         .is_some_and(|(_, port)| !port.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-pub(super) fn userinfo_at(rest: &str) -> Option<usize> {
+fn userinfo_at(rest: &str) -> Option<usize> {
     let before_slash = rest.split('/').next().unwrap_or(rest);
     let before_qf = before_slash
         .split(['?', '#'])
@@ -124,7 +124,7 @@ pub(super) fn userinfo_at(rest: &str) -> Option<usize> {
     before_slash[..end].rfind('@')
 }
 
-pub(super) fn authority_start(raw: &str) -> usize {
+fn authority_start(raw: &str) -> usize {
     if raw.starts_with("//") {
         return 2;
     }

@@ -6,7 +6,6 @@ mod tests;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use envutil::Env;
 use serde::Serialize;
@@ -24,12 +23,6 @@ pub use model::{
 };
 
 const BOM: &[u8] = b"\xef\xbb\xbf";
-
-impl From<PositiveDuration> for Duration {
-    fn from(value: PositiveDuration) -> Self {
-        value.0
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoadedProfile {
