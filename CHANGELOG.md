@@ -4,8 +4,8 @@
 
 ## v0.4.7 - 2027-01-02
 
-- `iris-shared-llm` 0.1.0에 Gemini·Vertex AI와 OpenAI Responses·Anthropic Messages 프로토콜을 모았습니다. `iris-shared-gemini` 사용자는 [모듈 경로와 사용량 확인 방법](README.md#llm-프로토콜-전환)을 변경해야 합니다.
-- `make llm-snapshot`으로 사본을 갱신해도 Cargo가 이전 소스로 만든 바이너리를 계속 쓰던 문제를 고쳤습니다.
+- `iris-shared-llm` 0.1.0에 Gemini·Vertex AI와 OpenAI Responses·Anthropic Messages 프로토콜을 모아 2027-01-02에 게시했습니다. `iris-shared-gemini` 사용자는 [모듈 경로와 사용량 확인 방법](README.md#llm-프로토콜-전환)을 변경해야 합니다.
+- 게시 전에 봇 저장소의 `iris-shared-llm` 사본을 만들던 `make llm-snapshot`을 없앴습니다. ChatBotRs·TwentyQ·Hololive는 게시본을 사용합니다.
 - Gemini SSE 이벤트가 한도에 정확히 맞을 때 줄 구분자가 여러 조각으로 나뉘어도 더 이상 초과로 판정하지 않습니다.
 - `iris-shared-logging` 0.4.1은 로그 파일에 쓰거나 회전할 때 그 파일에 공유 잠금을 겁니다. 배타 잠금을 걸고 파일을 비우는 롤업 스크립트와 함께 쓰면 비우는 순간의 기록이 사라지지 않습니다.
 - `iris-shared-templates-sqlite` 0.1.3은 첫 게시의 커밋 결과를 알 수 없거나 다른 작업과 충돌하면 DB 파일을 지우지 않습니다. 게시가 확실히 실패했을 때만 만들던 파일을 정리합니다. Fallback delta: none.

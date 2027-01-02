@@ -68,10 +68,6 @@ bash scripts/ci/verify-tools.sh formal --require tla/SqliteWriterGate --require 
 
 `iris-shared-gemini` 대신 `iris-shared-llm`을 사용합니다. 기존 `gemini::sse`는 `llm::sse`로, 나머지 `gemini::…`는 `llm::gemini::…`로 옮겼습니다. `UsageMetadata::usage()`로 공통 사용량을 얻은 뒤 `reported()`로 입력과 출력이 모두 보고됐는지 확인합니다.
 
-게시 전에는 `make llm-snapshot OUT=<새 디렉터리>`로 Cargo 패키지에서 소스와 독립 빌드용 `Cargo.toml`을 추출합니다. Cargo가 이전 빌드를 재사용하지 않도록 소스의 수정 시각은 추출 시점으로 설정합니다. ChatBotRs·TwentyQ·Hololive의 `crates/iris-shared-llm`을 같은 결과물로 갱신한 뒤 각 봇에서 잠금 파일과 공유 크레이트의 재컴파일 여부를 확인합니다.
-
-사본은 게시하지 않으며 `jsonv`는 crates.io에서 가져옵니다. `iris-shared-llm`이 게시되면 먼저 각 봇의 의존성을 게시 버전으로 전환하고 잠금 파일을 갱신한 뒤 사본과 해당 워크스페이스 항목을 제거합니다.
-
 `llm::sse::Decoder`는 Gemini 이벤트 원문을 보존합니다. `feed` 후 `next_event`로 비우고 본문이 끝나면 `finish` 후 남은 이벤트를 읽습니다. 이벤트 한도에는 구분자를 넣지 않지만 스트림 한도에는 수신한 모든 바이트를 넣습니다. 이벤트 이름이 필요한 Responses·Messages에는 `llm::sse::named::Decoder`를 사용합니다.
 
 `llm::openai`와 `llm::anthropic`의 `structured_request`는 도구 없는 비스트리밍 요청을 만들고, `structured_response`는 정상 종료한 응답의 텍스트와 사용량을 돌려줍니다. Responses는 중간 설명을 포함한 모든 메시지의 형식을 검증하고, `final_answer`가 있으면 그 메시지만 답으로 선택합니다. 거절·출력 한도 초과 시에도 사용량을 기록하려면 `structured_response_with_usage`에 콜백을 넘깁니다. 유효한 사용량이 있으면 결과 판정 전에 한 번 호출합니다. Messages의 입력과 캐시 토큰 합계가 `i64` 범위를 넘으면 사용량을 전달하지 않습니다. 누락된 토큰 수는 추정하지 않습니다.
