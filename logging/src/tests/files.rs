@@ -253,3 +253,21 @@ fn a_write_that_cannot_open_the_file_is_counted_and_the_next_write_recovers() {
     assert_eq!(counters.file_write_failed.load(Ordering::Relaxed), 1);
     assert_eq!(fs::read(&path).expect("read"), line(b'b', 10));
 }
+
+#[test]
+fn a_file_without_write_permission_is_moved_aside_and_logging_continues() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut lane, counters, path) = lane(dir.path(), 1 << 20);
+    fs::write(&path, b"old\n").expect("old line");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).expect("read-only file");
+    lane.write(&line(b'a', 10));
+    assert_eq!(counters.file_write_failed.load(Ordering::Relaxed), 0);
+    assert_eq!(fs::read(&path).expect("read"), line(b'a', 10));
+    let moved: Vec<_> = fs::read_dir(dir.path())
+        .expect("list")
+        .map(|entry| entry.expect("entry").path())
+        .filter(|entry| *entry != path)
+        .collect();
+    assert_eq!(moved.len(), 1);
+    assert_eq!(fs::read(&moved[0]).expect("moved"), b"old\n");
+}

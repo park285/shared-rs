@@ -260,8 +260,10 @@ impl FileLane {
     fn open_new(&mut self) -> io::Result<()> {
         match fs::symlink_metadata(&self.path) {
             Ok(observed) if observed.is_file() => {
-                let active = open_append(&self.path, &observed)?;
-                active.lock_shared()?;
+                let active = open_append(&self.path, &observed).ok();
+                if let Some(file) = &active {
+                    file.lock_shared()?;
+                }
                 fs::rename(&self.path, self.free_backup()?)?;
             }
             Ok(_) => fs::rename(&self.path, self.free_backup()?)?,
