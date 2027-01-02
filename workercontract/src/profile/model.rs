@@ -16,7 +16,7 @@ pub struct Identity<'a> {
 pub struct ZeroDurationError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct PositiveDuration(pub(super) Duration);
+pub struct PositiveDuration(Duration);
 
 impl PositiveDuration {
     pub const fn new(duration: Duration) -> Option<Self> {
@@ -53,6 +53,12 @@ impl TryFrom<Duration> for PositiveDuration {
 
     fn try_from(value: Duration) -> Result<Self, Self::Error> {
         Self::new(value).ok_or(ZeroDurationError)
+    }
+}
+
+impl From<PositiveDuration> for Duration {
+    fn from(value: PositiveDuration) -> Self {
+        value.0
     }
 }
 

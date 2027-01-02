@@ -8,7 +8,7 @@ pub fn escape_label_value(text: &str) -> Cow<'_, str> {
     escape(text, true)
 }
 
-pub(super) fn next_escape(text: &str, quote: bool) -> Option<(usize, &'static str)> {
+fn next_escape(text: &str, quote: bool) -> Option<(usize, &'static str)> {
     text.bytes()
         .enumerate()
         .find_map(|(index, byte)| match byte {

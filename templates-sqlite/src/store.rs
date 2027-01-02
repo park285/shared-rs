@@ -316,25 +316,72 @@ impl SqliteStore {
 }
 
 async fn failed_creation(path: DbPath, error: Error) -> Error {
-    if !matches!(
-        error,
-        Error::CommitUnknown { .. }
-            | Error::Conflict { .. }
-            | Error::OperationConflict
-            | Error::Database(sqlitedb::Error::InUse)
-    ) {
-        let _ = spawn_blocking(move || cleanup_reserved(path.as_path())).await;
+    if keeps_database(&error) {
+        return error;
+    }
+    let cleaned = spawn_blocking(move || cleanup_reserved(path.as_path())).await;
+    if let Err(cleanup) = cleaned.map_err(Error::from).flatten() {
+        tracing::warn!(
+            error = %cleanup,
+            "templates-sqlite: reserved database files were not removed"
+        );
     }
     error
 }
 
-fn cleanup_reserved(path: &Path) {
-    let _ = fs::remove_file(path);
-    for suffix in ["-wal", "-shm", ".lock"] {
-        let mut companion = path.as_os_str().to_owned();
-        companion.push(suffix);
-        let _ = fs::remove_file(companion);
+const fn keeps_database(error: &Error) -> bool {
+    match error {
+        Error::CommitUnknown { .. } | Error::Conflict { .. } | Error::OperationConflict => true,
+        Error::Database(source) => database_in_use(source),
+        Error::Template(_)
+        | Error::Sql(_)
+        | Error::File(_)
+        | Error::NotFound
+        | Error::InvalidOperation
+        | Error::Encode(_)
+        | Error::InvalidSnapshot
+        | Error::SnapshotFile
+        | Error::SnapshotDirectory
+        | Error::Task(_)
+        | Error::Expired => false,
     }
+}
+
+const fn database_in_use(error: &sqlitedb::Error) -> bool {
+    match error {
+        sqlitedb::Error::InUse => true,
+        sqlitedb::Error::Options(_)
+        | sqlitedb::Error::InvalidPath(_)
+        | sqlitedb::Error::Io { .. }
+        | sqlitedb::Error::NotDirectory(_)
+        | sqlitedb::Error::SharedDirectory { .. }
+        | sqlitedb::Error::Settings(_)
+        | sqlitedb::Error::Sqlite { .. }
+        | sqlitedb::Error::Migrations(_)
+        | sqlitedb::Error::MigrationFailed { .. }
+        | sqlitedb::Error::MigrationDrift { .. }
+        | sqlitedb::Error::UnknownMigration { .. }
+        | sqlitedb::Error::ForeignKeyViolation { .. }
+        | sqlitedb::Error::CheckpointIncomplete { .. }
+        | sqlitedb::Error::Deadline
+        | sqlitedb::Error::Closed
+        | sqlitedb::Error::Shutdown
+        | sqlitedb::Error::Joined(_) => false,
+    }
+}
+
+fn cleanup_reserved(path: &Path) -> Result<(), Error> {
+    let mut removed = Ok(());
+    for suffix in ["", "-wal", "-shm", ".lock"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        if let Err(error) = fs::remove_file(file)
+            && error.kind() != ErrorKind::NotFound
+        {
+            removed = removed.and(Err(error.into()));
+        }
+    }
+    removed
 }
 
 fn reserve(path: DbPath) -> Result<DbPath, Error> {

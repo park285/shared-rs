@@ -11,7 +11,7 @@ mod redact;
 mod worst;
 mod zone;
 
-use crate::guard::lock;
+use crate::mutex::lock;
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;

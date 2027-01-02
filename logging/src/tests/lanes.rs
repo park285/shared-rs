@@ -1,4 +1,4 @@
-use crate::guard::lock;
+use crate::mutex::lock;
 use std::assert_matches;
 use std::collections::BTreeMap;
 use std::fmt;

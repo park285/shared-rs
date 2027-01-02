@@ -400,6 +400,24 @@ async fn aborted_initial_publication_releases_its_reservation() {
     replacement.close().await.unwrap();
 }
 
+#[test]
+fn a_reserved_file_that_stays_is_reported_and_the_rest_are_removed() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("templates.db");
+    let wal = dir.path().join("templates.db-wal");
+    let lock = dir.path().join("templates.db.lock");
+    for file in [&db_path, &lock] {
+        std::fs::write(file, b"reserved").unwrap();
+    }
+    std::fs::create_dir(&wal).unwrap();
+
+    assert_matches!(super::cleanup_reserved(&db_path), Err(Error::File(_)));
+    assert!(wal.exists() && !db_path.exists() && !lock.exists());
+
+    std::fs::remove_dir(&wal).unwrap();
+    super::cleanup_reserved(&db_path).unwrap();
+}
+
 #[tokio::test]
 async fn failed_open_closes_database_without_leaving_wal_companions() {
     let dir = TempDir::new().unwrap();
